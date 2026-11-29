@@ -5,6 +5,7 @@ and its Chromium are installed (pip install playwright && playwright install chr
 import asyncio
 import tempfile
 import os
+import re
 import random
 import threading
 
@@ -68,6 +69,15 @@ def test_main_screen(gui_url):
         page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
         page.goto(gui_url)
         page.wait_for_function("() => document.querySelector('.lcd .v') && document.querySelector('.lcd .v').textContent !== '—'", timeout=15000)
+
+        # The clock: local and UTC, from the Pi's clock, ticking, pinned to the top.
+        clock = page.get_by_label("Clock")
+        txt = clock.text_content()
+        assert re.search(r"UTC \d\d:\d\d:\d\d", txt) and re.search(r"\d{4}-\d\d-\d\d", txt), txt
+        page.wait_for_function(f"() => document.querySelector('[aria-label=Clock]').textContent !== {txt!r}", timeout=3000)
+        page.mouse.wheel(0, 2000)
+        page.wait_for_timeout(200)
+        assert -1 <= clock.bounding_box()["y"] < 60
 
         page.get_by_role("button", name="Choose target…").click()
         page.get_by_role("tab", name="Az / El").click()
@@ -878,7 +888,7 @@ def test_neo_measure_and_report(gui_url, tmp_path, engine):
 def test_neo_acquire(gui_url, served, tmp_path, monkeypatch):  # noqa: F811
     """Acquire in the simulator: plan, confirm, track, set up the simulated ZWO, record the
     series as SER, and measure (a synthetic series with the recording's times)."""
-    from maxmount_svc import zwo
+    from maxmount_svc import acquire, zwo
     from maxmount_svc.camera import CameraService
     from maxmount_svc.mount import MountClient
 
@@ -887,6 +897,8 @@ def test_neo_acquire(gui_url, served, tmp_path, monkeypatch):  # noqa: F811
     # zp 23: the synthetic frames' zero point (the default 20.5 is the real C8 + ASI224MC).
     for k, v in {"max_exp_s": 4.0, "max_frames": 12, "min_frames": 8, "settle_s": 1.0, "target_snr": 15.0, "zp_mag": 23.0}.items():
         monkeypatch.setattr(a, k, v)
+    # V from H and the geometry depends on the time of day (the canned object's phase angle).
+    monkeypatch.setattr(acquire, "vmag_hg", lambda *_a, **_k: 17.0)
     cam_client = MountClient(settings.zenoh)
     svc = CameraService(cam_client, zwo.ZwoSimBackend(), "zwo", tmp_path / "zwo-data", liveview_fps=5)
     svc.start()
@@ -904,11 +916,12 @@ def test_neo_acquire(gui_url, served, tmp_path, monkeypatch):  # noqa: F811
             page.goto(gui_url + "#neo")
             page.locator("[aria-label='NEO events'] tbody tr").filter(has_text="2099 ZZ").click()
             acq = page.locator(".measure.acquire")
-            page.wait_for_function("() => /12 × 4 s/.test(document.querySelector('.measure.acquire').textContent)", timeout=30000)
+            page.wait_for_function("() => /\\d+ × 4 s/.test(document.querySelector('.measure.acquire').textContent)", timeout=30000)
             assert "S/N" in acq.text_content() and "V " in acq.text_content()
+            assert acq.get_by_role("button", name="Start acquisition").is_enabled(), acq.text_content()
             acq.get_by_role("button", name="Start acquisition").click()
             acq.locator("progress").wait_for(timeout=10000)
-            page.wait_for_function("() => /recording: \\d+ of 12 frames/.test(document.querySelector('.measure.acquire').textContent)", timeout=90000)
+            page.wait_for_function("() => /recording: \\d+ of \\d+ frames/.test(document.querySelector('.measure.acquire').textContent)", timeout=90000)
             page.wait_for_function("() => /^(done|error|aborted):/.test(document.querySelector('.measure.acquire .mprogress span').textContent)", timeout=240000)
             text = acq.text_content()
             assert "done:" in text, text

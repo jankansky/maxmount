@@ -14,7 +14,9 @@ svc/.venv/bin/mount-svc --system $SYS gui           # http://<pi>:8080
 **Local network only for now:** there is no login yet. Bind it to the observatory network
 (`--host`), and use a VPN (WireGuard/Tailscale) for remote access.
 
-The header is shared by every screen:
+The header is shared by every screen and stays at the top of the window when scrolling:
+- a clock: local time (this browser's time zone), UTC and the UTC date, from the Pi's clock
+  (GPS-disciplined) via the telemetry, or this computer's clock until telemetry arrives;
 - status line with the latest event or reply;
 - chips for clock error (from chrony), site source, EtherCAT lost frames and Sun elevation;
 - **Imaging** profile picker: the active narrow-field configuration from `imaging.profiles`

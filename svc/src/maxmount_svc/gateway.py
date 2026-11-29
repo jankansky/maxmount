@@ -39,6 +39,7 @@ import math
 import os
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import erfa
@@ -54,6 +55,9 @@ from .proto import mpb
 from .targets import SatelliteTarget, SgpError
 
 log = logging.getLogger(__name__)
+
+# Job-status polls: answered on the event loop (no thread hop) so they always reply quickly.
+_INLINE_OPS = frozenset({"neo_measure_status", "neo_acquire_status"})
 DEG = math.pi / 180
 NS = 1_000_000_000
 REPO = Path(__file__).resolve().parents[3]
@@ -214,6 +218,9 @@ class Gateway:
         self.measurer = neomeasure.Measurer(settings, self.neo, tles=self._active_satellites)
         self.acquirer = self._make_acquirer()
         self.clients: set[web.WebSocketResponse] = set()
+        # Requests run in their own pool: some wait on the network or the mount (up to tens
+        # of seconds), and must not hold up the quick ones behind them.
+        self._pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="gw-req")
         self.loop: asyncio.AbstractEventLoop | None = None
         self.client: MountClient | None = None
         self._latest_tel = None
@@ -536,10 +543,17 @@ class Gateway:
 
     async def _handle(self, ws, req: dict) -> None:
         rid, op, args = req.get("id"), req.get("op"), req.get("args") or {}
+        t0 = time.monotonic()
         try:
-            ok, message, data = await asyncio.get_running_loop().run_in_executor(None, self._do, op, args)
+            if op in _INLINE_OPS:  # a dict lookup: answered at once, never queued behind slow requests
+                ok, message, data = self._do(op, args)
+            else:
+                ok, message, data = await asyncio.get_running_loop().run_in_executor(self._pool, self._do, op, args)
         except Exception as e:  # noqa: BLE001 - every request gets a reply
             ok, message, data = False, f"{type(e).__name__}: {e}", None
+        dt = time.monotonic() - t0
+        if dt > 10:
+            log.warning("request %s took %.1f s", op, dt)
         if not ws.closed:
             await ws.send_str(json.dumps({"type": "reply", "id": rid, "ok": ok, "message": message, "data": data}))
 
@@ -645,9 +659,11 @@ class Gateway:
                 return False, "synthetic frames are for the simulator only", None
             ev = self._neo_event(str(args.get("key", "")))
             r = self.measurer.synth(ev, str(args.get("camera") or "zwo"), int(args.get("n") or 12),
-                                    float(args.get("exp_s") or 10), float(args.get("cadence_s") or 15))
+                                    float(args.get("exp_s") or 10), float(args.get("cadence_s") or 15),
+                                    stretch=not args.get("cadence_s"))
             r = {**r, "paths": [str(x) for x in r["paths"]]}  # JSON for the browser
-            return True, f"wrote {r['files']} synthetic frames of {ev['des']} (V {r['mag']:.1f}, {r['stars']} Gaia stars) to {r['dir']}", r
+            return True, (f"wrote {r['files']} synthetic frames of {ev['des']} (V {r['mag']:.1f}, {r['stars']} Gaia stars, "
+                          f"every {r['cadence_s']:.0f} s over {r['span_min']:g} min) to {r['dir']}"), r
         return False, f"unknown op '{op}'", None
 
     # -- near-Earth objects (neo.py) ---------------------------------------------------------
@@ -1183,6 +1199,7 @@ class Gateway:
     async def stop(self) -> None:
         self._pump.cancel()
         self.neo.stop()
+        self._pool.shutdown(wait=False, cancel_futures=True)
         for ws in list(self.clients):
             await ws.close()
         if self._runner:

@@ -221,13 +221,24 @@ class Measurer:
 
     # simulator: a synthetic series of the selected object
     def synth(self, ev: dict, camera: str = "zwo", n: int = 12, exp_s: float = 10.0, cadence_s: float = 15.0,
-              say=lambda m: None, start_ns: int | None = None, subdir: str | None = None) -> dict:
+              say=lambda m: None, start_ns: int | None = None, subdir: str | None = None, stretch: bool = False) -> dict:
         """Frames as the camera on the C8 would take them tracking the object now: real Gaia
         stars around its predicted position, the object at its magnitude (V from the feeds,
-        else 18), written where the camera saves frames. For trying Measure & report."""
+        else 18), written where the camera saves frames. For trying Measure & report.
+        stretch: space the frames out (up to 2 min apart) so a slow object moves far enough
+        against the stars for the measurement (acquire.min_motion_fwhm seeing discs, x1.5)."""
         eph = self._ephem(ev, say)
         predict = self._predict(eph)
         now = start_ns or time.time_ns()
+        if stretch and n > 1:
+            ra2, dec2 = predict(np.array([now, now + 60 * NS]))
+            e, nn = am.sky_offset_arcsec(ra2[0], dec2[0], ra2[1], dec2[1])
+            rate_s = max(math.hypot(float(e), float(nn)) / 60, 1e-6)
+            need_s = 1.5 * self.s.acquire.min_motion_fwhm * self.s.acquire.seeing_arcsec / rate_s
+            # At most 18 min: the series ends now (taken just before), within the ephemeris (from now - 20 min).
+            cadence_s = max(cadence_s, exp_s + 1, min(need_s / (n - 1), 120.0, 18 * 60 / (n - 1)))
+            if start_ns is None:
+                now -= int(((n - 1) * cadence_s + exp_s) * NS)
         ra, dec = predict(np.array([now + int(n * cadence_s / 2 * NS)]))
         prof = [p for p in self.s.imaging.profiles.values() if p.camera_service == camera]
         if not prof:
@@ -251,7 +262,8 @@ class Measurer:
             p = d / f"synth_{tag}_{time.strftime('%H%M%S', time.gmtime(now / NS))}_{name.split('_')[-1]}"
             p.write_bytes(data)
             paths.append(p)
-        return {"files": len(files), "dir": str(d), "mag": mag, "stars": len(stars), "paths": paths}
+        return {"files": len(files), "dir": str(d), "mag": mag, "stars": len(stars), "paths": paths,
+                "cadence_s": cadence_s, "span_min": round((n - 1) * cadence_s / 60, 1)}
 
 
 def _default_fetch():

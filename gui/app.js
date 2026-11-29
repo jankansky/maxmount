@@ -77,6 +77,29 @@ function ImagingPicker({ imaging, send }) {
   </label>`;
 }
 
+// Local and UTC time, always in the header. The Pi's clock (GPS-disciplined, from the telemetry)
+// when there is one, else this computer's; the zone is this browser's.
+const LOCAL_FMT = new Intl.DateTimeFormat([], { hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
+function Clock({ tel }) {
+  const offset = useRef(null);
+  const [now, setNow] = useState(Date.now());
+  if (tel?.t_ns) offset.current = Number(tel.t_ns) / 1e6 - Date.now();
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 250);
+    return () => clearInterval(id);
+  }, []);
+  const piClock = offset.current != null && Math.abs(offset.current) < 3600e3;
+  const t = new Date(now + (piClock ? offset.current : 0));
+  const parts = Object.fromEntries(LOCAL_FMT.formatToParts(t).map((x) => [x.type, x.value]));
+  const lt = `${parts.hour}:${parts.minute}:${parts.second}`, zone = parts.timeZoneName;
+  const title = piClock ? `the Pi's clock${Math.abs(offset.current) > 2000 ? ` (this computer's is ${(-offset.current / 1000).toFixed(0)} s off)` : ''}` : "this computer's clock (no telemetry)";
+  return html`<div class="clock mono" role="timer" aria-label="Clock" title=${title}>
+    <span><span class="k">${zone || 'Local'}</span> ${lt}</span>
+    <span><span class="k">UTC</span> ${t.toISOString().slice(11, 19)}</span>
+    <span class="k">${t.toISOString().slice(0, 10)}</span>
+  </div>`;
+}
+
 function Header({ theme, setTheme, line, status, tel, hello, connected, screen, setScreen, imaging, send }) {
   const clk = status ? Number(status.clock_error_us) : -1;
   const maxClk = hello?.max_clock_error_us ?? 10;
@@ -88,6 +111,7 @@ function Header({ theme, setTheme, line, status, tel, hello, connected, screen, 
       ${SCREENS.map(([id, label]) => html`<button class=${screen === id ? 'active' : ''} aria-current=${screen === id ? 'page' : undefined} onClick=${() => setScreen(id)}>${label}</button>`)}
       ${LATER.map((n) => html`<button disabled title="not built yet">${n}</button>`)}
     </nav>
+    <${Clock} tel=${tel} />
     <div class="statusline mono" title=${line}>${line || '…'}</div>
     <div class="chips">
       ${!connected && html`<${Chip} cls="bad">gateway offline<//>`}

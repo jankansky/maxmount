@@ -27,7 +27,9 @@ button:disabled { cursor: not-allowed; opacity: 0.45; }
 input, select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; min-height: 30px; padding: 0 8px; }
 a { color: var(--accent); }
 
-header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 30; }
+.clock { display: flex; gap: 10px; align-items: baseline; padding: 5px 10px; border-radius: 6px; background: var(--lcd); color: var(--lcd-text); font-size: 15px; font-weight: 600; white-space: nowrap; }
+.clock .k { font-size: 11px; font-weight: 400; opacity: 0.7; }
 header .brand { font-weight: 700; font-size: 17px; margin-right: 8px; }
 header nav { display: flex; flex-wrap: wrap; gap: 2px; }
 header nav button { border: 0; background: transparent; color: var(--muted); padding: 8px 12px; border-radius: 6px; }

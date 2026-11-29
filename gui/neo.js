@@ -270,6 +270,16 @@ function MeasureResult({ res }) {
   </div>`;
 }
 
+// A job keeps running on the Pi whatever happens to the link: a status poll that gets no reply
+// (Wi-Fi drop, gateway busy) is retried, not taken as the job failing.
+const LINK_TROUBLE = /timed out|connection lost|not connected/;
+function nextJob(job, r) {
+  if (r.ok) return { ...r.data };
+  if (LINK_TROUBLE.test(r.message || '')) return { ...job, link: r.message, polls: (job.polls || 0) + 1 };
+  return { ...job, state: 'error', progress: r.message };
+}
+const linkNote = (job) => (job?.link ? html` <span class="warn">· gateway not answering (${job.link}): retrying</span>` : '');
+
 export function MeasurePanel({ ev, ask, sim }) {
   const [camera, setCamera] = useState(loadPref('measure_cam', 'zwo'));
   const [minutes, setMinutes] = useState(loadPref('measure_min', 60));
@@ -287,9 +297,8 @@ export function MeasurePanel({ ev, ask, sim }) {
     if (!job?.id || job.state !== 'running') return undefined;
     const t = setTimeout(async () => {
       const r = await ask('neo_measure_status', { job: job.id });
-      if (r.ok) setJob({ ...r.data });
-      else setJob({ ...job, state: 'error', progress: r.message });
-    }, 1500);
+      setJob(nextJob(job, r));
+    }, job.link ? 3000 : 1500);
     return () => clearTimeout(t);
   }, [job]);
   const measure = async () => {
@@ -320,7 +329,7 @@ export function MeasurePanel({ ev, ask, sim }) {
     ${busy && html`<span class="small">${busy}</span>`}
     ${job?.state === 'running' && html`<div class="mprogress" aria-live="polite">
       <progress max="100" value=${job.percent || 0} aria-label="Measurement progress"></progress>
-      <span class="small mono">${job.percent || 0}% · ${job.progress}${job.started ? ` · ${Math.round(Date.now() / 1000 - job.started)} s` : ''}</span>
+      <span class="small mono">${job.percent || 0}% · ${job.progress}${job.started ? ` · ${Math.round(Date.now() / 1000 - job.started)} s` : ''}${linkNote(job)}</span>
     </div>`}
     ${job?.state === 'error' && html`<div class="small warn">${job.progress}</div>`}
     ${res && html`<${MeasureResult} res=${res} />`}
@@ -347,8 +356,8 @@ export function AcquirePanel({ ev, ask, ready }) {
     if (!job?.id || job.state !== 'running') return undefined;
     const t = setTimeout(async () => {
       const r = await ask('neo_acquire_status', { job: job.id });
-      setJob(r.ok ? { ...r.data } : { ...job, state: 'error', progress: r.message });
-    }, 1000);
+      setJob(nextJob(job, r));
+    }, job.link ? 3000 : 1000);
     return () => clearTimeout(t);
   }, [job]);
   const p = plan?.ok ? plan.data : null;
@@ -376,7 +385,7 @@ export function AcquirePanel({ ev, ask, ready }) {
     </div>
     ${job && html`<div class="mprogress" aria-live="polite">
       ${job.state === 'running' && html`<progress max="100" value=${job.percent || 0} aria-label="Acquisition progress"></progress>`}
-      <span class=${'small mono' + (job.state === 'error' ? ' warn' : '')}>${job.state === 'running' ? `${job.percent || 0}% · ` : `${job.state}: `}${job.progress}</span>
+      <span class=${'small mono' + (job.state === 'error' ? ' warn' : '')}>${job.state === 'running' ? `${job.percent || 0}% · ` : `${job.state}: `}${job.progress}${job.state === 'running' ? linkNote(job) : ''}</span>
       ${job.log?.length ? html`<details><summary class="small">log</summary><pre class="small acqlog">${job.log.join('\n')}</pre></details>` : ''}
     </div>`}
     ${job?.result && html`<span class="small">${job.result.simulated_frames ? 'Simulator: measured a synthetic series with the recording\'s exposures and times. ' : ''}Recording: ${job.result.record_file || '—'} · centring ${job.result.centre}</span>`}
