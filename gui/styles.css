@@ -287,3 +287,20 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .neo-alert .btn { min-height: 28px; }
 @keyframes neo-pulse { 50% { filter: brightness(1.35); } }
 @media (max-width: 900px) { .neo-screen { grid-template-columns: 1fr; } }
+
+/* Measure & report (neo.js MeasurePanel). */
+.measure .toolbar { flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.measure .verdict { margin: 8px 0; padding: 6px 10px; border-radius: 6px; font-weight: 600; font-size: 13px; }
+.measure .verdict.ok { background: var(--ok-bg); color: var(--ok); }
+.measure .verdict.warn { background: var(--warn-bg); color: var(--warn); }
+.measure .verdict.bad { background: var(--stop); color: var(--stop-text); }
+.measure ul.checks { list-style: none; padding: 0; margin: 4px 0 8px; font-size: 12px; }
+.measure ul.checks li { padding: 2px 0; }
+.measure ul.checks li.pass b { color: var(--ok); }
+.measure ul.checks li.warn b { color: var(--warn); }
+.measure ul.checks li.fail b { color: var(--stop); }
+.measure ul.checks li span { color: var(--muted); }
+.measure .stampline { display: flex; gap: 10px; align-items: center; margin: 6px 0; }
+.measure img.stamp { width: 128px; height: 128px; image-rendering: pixelated; border: 1px solid var(--line); border-radius: 4px; }
+.measure textarea.ades { width: 100%; font-size: 11px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
+.measure table { font-size: 11px; }

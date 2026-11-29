@@ -2,6 +2,7 @@
 """GUI gateway end to end: mount-rt --serve (simulated) + MountService + Gateway, driven over the
 gateway's WebSocket like the browser does."""
 import asyncio
+import tempfile
 import json
 
 import aiohttp
@@ -13,6 +14,8 @@ from maxmount_svc.service import MountService
 
 from .test_e2e_mount_rt import served  # noqa: F401 - fixture
 from .test_satcat import SAMPLE
+from maxmount_svc.neomeasure import Measurer
+
 from . import neo_sample
 
 
@@ -31,6 +34,7 @@ async def _session(settings, port):
     gw = Gateway(settings, host="127.0.0.1", port=port)
     gw.satcat = SatCatalog.from_text(SAMPLE, overrides=OVERRIDES)  # no download in tests
     gw.neo = neo_sample.fake_feeds(settings)  # canned NEO feeds, no network
+    gw.measurer = Measurer(settings, gw.neo, tles=lambda: {}, fetch=gw.neo.fetch, data_root=tempfile.mkdtemp(prefix='mm-data-'))
     await gw.start()
     return gw
 

@@ -71,9 +71,36 @@ def _times(start, stop, step_min):
     return np.arange(t0, t1 + 1, step_min * 60 * 10**9, dtype=np.int64)
 
 
-def make_fetch(site, calls=None, now=None):
-    """The object is at AZ/EL at `now` (default: when this is called; fetch.now)."""
+SB_FIELDS = ["Object name", "Astrometric RA (hh:mm:ss)", "Astrometric Dec (dd mm'ss\")", "Dist. from center RA (\")",
+             "Dist. from center Dec (\")", "Dist. from center Norm (\")", "Visual magnitude (V)"]
+
+
+def vizier_tsv(ra_deg, dec_deg, radius_deg, seed=0):
+    """A Gaia-like star field (counts rising towards faint: N(<G) ~ 10^(0.35 G)), G 10-19,
+    1.5 stars per square arcminute (high galactic latitude), in VizieR's asu-tsv layout. The
+    sky is fixed: stars are drawn per 0.05 deg cell (seeded by the cell), so overlapping
+    queries see the same stars, as with the real catalogue."""
+    cell = 0.05
+    cosd = math.cos(math.radians(dec_deg))
+    rows = []
+    for j in range(int(math.floor((dec_deg - radius_deg) / cell)), int(math.floor((dec_deg + radius_deg) / cell)) + 1):
+        for i in range(int(math.floor((ra_deg - radius_deg / cosd) / cell)), int(math.floor((ra_deg + radius_deg / cosd) / cell)) + 1):
+            rng = np.random.default_rng([seed, i % 7200, j + 3600])
+            n = rng.poisson(1.5 * (cell * 60) ** 2 * math.cos(math.radians((j + 0.5) * cell)))
+            ra = (i + rng.uniform(0, 1, n)) * cell
+            dec = (j + rng.uniform(0, 1, n)) * cell
+            g = 19 + np.log10(rng.uniform(10 ** (-0.35 * 9), 1, n)) / 0.35
+            keep = np.hypot((ra - ra_deg) * cosd, dec - dec_deg) <= radius_deg
+            rows += [f"{a % 360:.9f}\t{d:+.9f}\t{m:.4f}\t0.0\t0.0" for a, d, m in zip(ra[keep], dec[keep], g[keep])]
+    return ("#\n# VizieR (synthetic)\nRA_ICRS\tDE_ICRS\tGmag\tpmRA\tpmDE\ndeg\tdeg\tmag\tmas/yr\tmas/yr\n"
+            "---\t---\t---\t---\t---\n" + "\n".join(rows) + "\n")
+
+
+def make_fetch(site, calls=None, now=None, known_rows=()):
+    """The object is at AZ/EL at `now` (default: when this is called; fetch.now).
+    known_rows: what sb_ident lists (default nothing)."""
     syn = Synthetic(site, now or time.time_ns())
+    known_rows = list(known_rows)
 
     def fetch(url, params, timeout):
         if calls is not None:
@@ -112,6 +139,11 @@ def make_fetch(site, calls=None, now=None):
                             "median": {"ra": med[0], "dec": med[1]}, "data": rows})
             return json.dumps({"signature": {"version": "1.3"}, "eph": eph,
                                "data-fields": ["ra", "dec", "rate", "pa", "vmag", "elong", "moon", "neo", "pha", "geo", "imp", "re", "rs"]})
+        if url.endswith("/viz-bin/asu-tsv"):
+            ra, dec = (float(v) for v in p["-c"].split())
+            return vizier_tsv(ra, dec, float(p["-c.rm"]) / 60)
+        if url.endswith("sb_ident.api"):
+            return json.dumps({"signature": {"version": "1.1"}, "fields_second": SB_FIELDS, "data_second_pass": known_rows})
         raise AssertionError(f"unexpected fetch {url} {urllib.parse.urlencode(p)}")
 
     fetch.now = syn.now

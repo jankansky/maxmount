@@ -86,6 +86,23 @@ neo:
   sentry_ps_min: -6.0    # Sentry objects listed from this Palermo value up
   sentry_ps_high: -3.0   # ... high priority from here (Torino >= 1: critical)
 
+# Measure & report (NEOs screen): the header of ADES reports for the Minor Planet Center and
+# the frames' timing. Reports are files on the Pi (<data_dir>/reports/); nothing is submitted.
+reporting:
+  mpc_code: ""             # your MPC observatory code, once assigned (reports say XXX until then)
+  submitter: ""            # e.g. "J. Doe"
+  institution: ""
+  observers: ""            # names separated by ;
+  measurers: ""
+  aperture_m: 0.203
+  design: Schmidt-Cassegrain
+  detector: CMO            # CMOS
+  mode: CMO
+  f_ratio: 6.3
+  latency_ms: 0            # camera time stamp minus the true end of exposure: measure it
+  gaia_g_max: 19.0         # Gaia DR3 stars for the plate solutions (VizieR cone search, cached)
+  pointing_err_arcsec: 600 # how far a frame's centre may be from the prediction
+
 # Zenoh bridge (needs mount-rt built with -DMAXMOUNT_WITH_ZENOH=ON). Keys: maxmount/<site>/mount/...
 zenoh:
   site: sim

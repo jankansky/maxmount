@@ -3,6 +3,7 @@
 gateway) driven by headless Chromium. Fails on any JavaScript error. Skipped unless Playwright
 and its Chromium are installed (pip install playwright && playwright install chromium)."""
 import asyncio
+import tempfile
 import os
 import random
 import threading
@@ -15,6 +16,8 @@ from maxmount_svc.service import MountService
 
 from .test_e2e_mount_rt import served  # noqa: F401 - fixture
 from .test_satcat import SAMPLE
+from maxmount_svc.neomeasure import Measurer
+
 from . import neo_sample
 
 playwright = pytest.importorskip("playwright.sync_api")
@@ -32,6 +35,7 @@ def gui_url(served, tmp_path, monkeypatch):  # noqa: F811
     gw = Gateway(settings, host="127.0.0.1", port=port)
     gw.satcat = SatCatalog.from_text(SAMPLE, overrides=OVERRIDES)  # no download in tests
     gw.neo = neo_sample.fake_feeds(settings)  # canned NEO feeds, no network
+    gw.measurer = Measurer(settings, gw.neo, tles=lambda: {}, fetch=gw.neo.fetch, data_root=tempfile.mkdtemp(prefix='mm-data-'))
 
     def run():
         asyncio.set_event_loop(loop)
@@ -833,5 +837,37 @@ def test_neo_screen_and_alerts(gui_url, tmp_path, engine):
         page.wait_for_timeout(1500)
         assert page.locator(".neo-alert").count() == 0
         page.get_by_role("button", name="Stop").first.click() if page.get_by_role("button", name="Stop").count() else None
+        browser.close()
+    assert not errors, errors
+
+
+@pytest.mark.parametrize("engine", ["chromium"])
+def test_neo_measure_and_report(gui_url, tmp_path, engine):
+    """Measure & report in the simulator: a synthetic series of a close approacher, measured
+    against (canned) Gaia, checked, and the ADES report shown."""
+    errors = []
+    with playwright.sync_playwright() as p:
+        try:
+            browser = getattr(p, engine).launch()
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"no {engine} for Playwright: {e}")
+        page = browser.new_page(viewport={"width": 1440, "height": 1300})
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+        page.goto(gui_url + "#neo")
+        page.locator("[aria-label='NEO events'] tbody tr").filter(has_text="2099 ZZ").click()
+        detail = page.locator("[aria-label='NEO details']")
+        page.wait_for_function("() => document.querySelector(\"[aria-label='NEO details']\").textContent.includes('against the stars')", timeout=20000)
+        detail.get_by_role("button", name="Synthesize a series").click()
+        page.wait_for_function("() => /wrote 12 synthetic frames/.test(document.querySelector('.measure').textContent)", timeout=60000)
+        page.wait_for_function("() => /12 frames from the zwo camera/.test(document.querySelector('.measure').textContent)", timeout=10000)
+        detail.get_by_role("button", name="Measure").click()
+        page.wait_for_function("() => document.querySelector('.measure .verdict')", timeout=120000)
+        text = page.locator(".measure").text_content()
+        assert "consistent" in page.locator(".measure .verdict").text_content(), text
+        assert page.locator(".measure ul.checks li").count() == 8
+        assert "Gaia3" in page.locator("textarea.ades").input_value() and "|2099 ZZ|" in page.locator("textarea.ades").input_value()
+        assert page.locator(".measure tbody tr").count() >= 3
+        page.screenshot(path=os.environ.get("MAXMOUNT_SHOT", str(tmp_path / "measure.png")), full_page=True)
         browser.close()
     assert not errors, errors

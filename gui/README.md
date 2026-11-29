@@ -227,6 +227,35 @@ Scout rating 1, a close approach within `close_ld` (1 LD), Sentry Palermo −3 o
 - A NEOCP object's ephemeris follows one of Scout's sampled orbits (the one nearest the median
   position); with a large uncertainty, image a mosaic or use the widefield finder.
 
+### Measure & report
+
+Below the selected object: turn a series of frames into a checked tracklet and an ADES report
+for the Minor Planet Center (gateway `neomeasure.py`, `astrometry.py`, `identify.py`).
+
+1. **Frames**: take 8–20 frames while tracking the object (camera **Capture**, FITS) or record
+   a series (**Record SER**). Pick the camera and the time window; **Find frames** lists what
+   is on the Pi. In the simulator, **Synthesize a series** writes frames with the real Gaia
+   stars around the object and the object at its magnitude, to try the step.
+2. **Measure**: every frame is plate-solved against Gaia DR3 (VizieR, cached; trailed stars are
+   re-centroided along their trail), reprojected onto one grid, and the median (the static
+   sky) is subtracted. The residuals are stacked along trial motions around the predicted
+   rate and direction; the strongest peak within 3σ of the prediction is the object. The
+   series is then measured in up to five groups: UTC mid-time, RA/Dec (topocentric
+   astrometric ICRS, Gaia-based), 1σ uncertainties and a G magnitude.
+3. **Checks** (✔ / ⚠ / ✖): detected, motion as predicted, straight line, near the
+   prediction, not a Gaia source, known asteroids (JPL `sb_ident`, geocentric), not an active
+   satellite (CelesTrak), and the orbit: O−C against Horizons for known objects, or against
+   each of Scout's sampled orbits for NEOCP objects. The verdict is *consistent* only with no
+   ✖ and at most one ⚠.
+4. **Report**: the ADES PSV text (Gaia3 catalogue, G band), downloadable and saved in
+   `<data_dir>/reports/` with a JSON record of the measurement. Fill in the `reporting:`
+   section of the system file (MPC code, names); validate the file with the MPC's ADES
+   tools and submit it yourself.
+
+Timing: mid-exposure = FITS `DATE-OBS` + half the exposure (SER: frame time stamp − half the
+exposure) − `reporting.latency_ms`. Measure the camera's latency before reporting fast
+movers. Rolling-shutter row timing is not corrected yet (under 0.1″ below ~100″/min).
+
 ## The Pointing model screen (`#pointing`)
 
 A pointing run in mount-svc (svc/README.md, "Pointing model"), through the gateway's

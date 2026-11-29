@@ -216,8 +216,100 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
             <button class="btn primary" disabled=${!s || detail?.state !== 'ok'} onClick=${track}>Go to & track</button>
           </div>
           ${reply && html`<span class=${'small' + (reply.ok ? '' : ' warn')}>${reply.message}</span>`}
+          <${MeasurePanel} ev=${ev} ask=${ask} sim=${hello?.backend === 'sim'} />
         `}
       </section>
     </div>
+  </div>`;
+}
+
+// ---- Measure & report ------------------------------------------------------------------------------
+// Frames the camera took of the selected object (on the Pi) -> plate solutions against Gaia,
+// the object found by stacking along its predicted motion, a tracklet with uncertainties, the
+// identification checks, and an ADES report saved on the Pi (gateway neomeasure.py). Nothing
+// is submitted from here.
+const MARK = { pass: '✔', warn: '⚠', fail: '✖' };
+function download(name, text) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'text/plain' }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+export function MeasurePanel({ ev, ask, sim }) {
+  const [camera, setCamera] = useState(loadPref('measure_cam', 'zwo'));
+  const [minutes, setMinutes] = useState(loadPref('measure_min', 60));
+  const [frames, setFrames] = useState(null);
+  const [job, setJob] = useState(null);
+  const [busy, setBusy] = useState('');
+  useEffect(() => { setJob(null); setFrames(null); }, [ev?.key]);
+  const find = async () => {
+    savePref('measure_cam', camera); savePref('measure_min', minutes);
+    setFrames(await ask('neo_frames', { camera, minutes: Number(minutes) }));
+  };
+  useEffect(() => { if (ev) find(); }, [ev?.key, camera]);
+  // Poll a running job.
+  useEffect(() => {
+    if (!job?.id || job.state !== 'running') return undefined;
+    const t = setTimeout(async () => {
+      const r = await ask('neo_measure_status', { job: job.id });
+      if (r.ok) setJob({ ...r.data });
+      else setJob({ ...job, state: 'error', progress: r.message });
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [job]);
+  const measure = async () => {
+    const r = await ask('neo_measure', { key: ev.key, camera, minutes: Number(minutes) });
+    setJob(r.ok ? { id: r.data.job, state: 'running', progress: r.message } : { state: 'error', progress: r.message });
+  };
+  const synth = async () => {
+    setBusy('writing a synthetic series…');
+    const r = await ask('neo_synth', { key: ev.key, camera });
+    setBusy(r.message);
+    find();
+  };
+  const res = job?.result;
+  const verdictCls = !res?.ok ? 'warn' : res.verdict.startsWith('consistent') ? 'ok' : res.verdict.startsWith('do not') ? 'bad' : 'warn';
+  return html`<div class="measure">
+    <h3 class="sub">Measure & report</h3>
+    <div class="toolbar">
+      <label>Camera <${Select} aria-label="Camera" value=${camera} onChange=${setCamera}
+        options=${[['zwo', 'ZWO (C8)'], ['dslr', 'D500 (C8)'], ['widefield', 'Widefield']]} /></label>
+      <label>Last <input type="number" aria-label="Minutes" min="1" max="1440" style="width:64px" value=${minutes}
+        onChange=${(e) => setMinutes(e.target.value)} /> min</label>
+      <button class="btn small" onClick=${find}>Find frames</button>
+    </div>
+    <span class="small">${frames ? frames.message : '…'}${frames?.ok && frames.data.count ? ` (${frames.data.files.slice(-3).join(', ')}${frames.data.count > 3 ? ', …' : ''})` : ''}</span>
+    <div class="toolbar">
+      ${sim && html`<button class="btn small" title="simulator only: frames with real Gaia stars and this object, as the camera would take them" onClick=${synth}>Synthesize a series</button>`}
+      <button class="btn primary" disabled=${!frames?.data?.count || job?.state === 'running'} onClick=${measure}>Measure</button>
+    </div>
+    ${busy && html`<span class="small">${busy}</span>`}
+    ${job && html`<div class=${'small' + (job.state === 'error' ? ' warn' : '')} aria-live="polite">${job.state === 'running' ? `⏳ ${job.progress}` : job.state === 'error' ? job.progress : ''}</div>`}
+    ${res && !res.ok && html`<div class="small warn">${res.message}</div>`}
+    ${res && res.frames && html`<span class="small">Plate solutions: ${res.frames.filter((f) => f.ok).length} of ${res.frames.length} frames
+      ${res.ref?.arcsec_per_px ? ` · ${res.ref.arcsec_per_px}″/px · FWHM ${res.fwhm_arcsec}″` : ''}
+      ${res.frames.some((f) => f.ok) ? ` · rms ${Math.min(...res.frames.filter((f) => f.ok).map((f) => f.rms_arcsec)).toFixed(2)}–${Math.max(...res.frames.filter((f) => f.ok).map((f) => f.rms_arcsec)).toFixed(2)}″ against Gaia DR3` : ''}</span>`}
+    ${res?.ok && html`
+      <div class=${'verdict ' + verdictCls} role="status">${res.verdict}</div>
+      <ul class="checks">${res.checks.map((c) => html`<li class=${c.status}><b>${MARK[c.status]} ${c.check}</b> <span>${c.detail}</span></li>`)}</ul>
+      <div class="stampline">
+        ${res.stamp_jpeg && html`<img class="stamp" alt="the object, stacked along its motion" src=${`data:image/jpeg;base64,${res.stamp_jpeg}`} />`}
+        <span class="small">Stack along the motion: ${res.detection.rate_arcsec_min}″/min (predicted ${res.detection.rate_pred_arcsec_min}),
+          S/N ${res.detection.snr}${res.detection.trail_arcsec ? `, trail ${res.detection.trail_arcsec}″ per exposure` : ''}${res.zp_mag != null ? ` · G zero point ${res.zp_mag}` : ''}</span>
+      </div>
+      <div class="tablewrap"><table class="mono">
+        <thead><tr><th>UTC (mid)</th><th>RA</th><th>Dec</th><th>σ″</th><th>G</th><th>S/N</th><th title="observed minus predicted, east and north">O−C″</th></tr></thead>
+        <tbody>${res.points.map((p) => html`<tr><td>${p.utc.slice(11)}</td><td>${p.ra}</td><td>${p.dec}</td><td>${p.sig_arcsec.toFixed(2)}</td>
+          <td>${p.mag ?? '—'}</td><td>${p.snr}</td><td>${p.o_c_east_arcsec.toFixed(1)}, ${p.o_c_north_arcsec.toFixed(1)}</td></tr>`)}</tbody>
+      </table></div>
+      <h3 class="sub">ADES report</h3>
+      ${!res.mpc_code_set && html`<div class="small warn">No MPC observatory code yet (system file reporting.mpc_code): the report says XXX.</div>`}
+      <textarea class="ades mono" readonly rows="8" aria-label="ADES report">${res.ades}</textarea>
+      <div class="toolbar">
+        <button class="btn small" onClick=${() => download(res.report_file.split('/').pop(), res.ades)}>Download .psv</button>
+        <span class="small">Saved on the Pi: ${res.report_file}. Check it with the MPC's ADES validator and submit it yourself.</span>
+      </div>`}
   </div>`;
 }

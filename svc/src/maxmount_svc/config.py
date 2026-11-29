@@ -188,6 +188,26 @@ class NeoSettings:
     sentry_ps_high: float = -3.0   # ... high priority from this value up (Torino >= 1: critical)
 
 
+@dataclass
+class ReportingSettings:
+    """Measure & report (NEOs screen): the ADES header for MPC reports, and the timing of the
+    frames. Nothing is sent anywhere; the reports are files on the Pi to check and submit."""
+    mpc_code: str = ""           # observatory code from the MPC ("XXX" in reports until assigned)
+    submitter: str = ""          # name, e.g. "J. Doe"
+    institution: str = ""
+    observers: str = ""          # names, separated by ;
+    measurers: str = ""
+    aperture_m: float = 0.203
+    design: str = "Schmidt-Cassegrain"
+    detector: str = "CMO"        # ADES detector/mode code: CMO (CMOS), CCD
+    mode: str = "CMO"
+    f_ratio: float = 6.3
+    comment: str = ""
+    latency_ms: float = 0.0      # camera time stamp minus the true exposure end (measure it)
+    gaia_g_max: float = 19.0     # Gaia stars down to this G for the plate solutions
+    pointing_err_arcsec: float = 600.0  # how far a frame's centre may be from the prediction
+
+
 RAD_AS = 206264.806
 
 
@@ -285,6 +305,7 @@ class SystemSettings:
     fieldbus: dict = field(default_factory=dict)
     adsb: AdsbSettings = field(default_factory=AdsbSettings)
     neo: NeoSettings = field(default_factory=NeoSettings)
+    reporting: ReportingSettings = field(default_factory=ReportingSettings)
     imaging: ImagingSettings = field(default_factory=ImagingSettings)
     dslr: DslrSettings = field(default_factory=DslrSettings)
     zwo: ZwoSettings = field(default_factory=ZwoSettings)
@@ -464,4 +485,5 @@ def load_system(path: str | Path) -> SystemSettings:
         adsb=AdsbSettings(**{k: (str(v) if k == "source" else float(v))
                              for k, v in (doc.get("adsb") or {}).items() if k in AdsbSettings.__dataclass_fields__}),
         neo=_typed(NeoSettings, doc.get("neo") or {}, "neo"),
+        reporting=_typed(ReportingSettings, doc.get("reporting") or {}, "reporting"),
     )

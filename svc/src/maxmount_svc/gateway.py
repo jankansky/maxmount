@@ -46,7 +46,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import adsb, astro, kinematics, neo, planner, satcat, socrates
+from . import adsb, astro, kinematics, neo, neomeasure, planner, satcat, socrates
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -210,6 +210,8 @@ class Gateway:
         # NEO alerts (neo.py): feeds polled in a thread; alerts pushed to every GUI.
         self.neo = neo.NeoFeeds(settings.neo)
         self._neo_alerts: list[dict] = []
+        # Measure & report (neomeasure.py): frames -> checked tracklet -> ADES file.
+        self.measurer = neomeasure.Measurer(settings, self.neo, tles=self._active_satellites)
         self.clients: set[web.WebSocketResponse] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.client: MountClient | None = None
@@ -615,9 +617,31 @@ class Gateway:
             return self._neo_detail(args)
         if op == "neo_track":
             return self._neo_track(args)
+        if op == "neo_frames":
+            m = self.measurer.frames_summary(str(args.get("camera") or "zwo"), float(args.get("minutes") or 60))
+            return True, f"{m['count']} frames from the {m['camera']} camera in the last {m['minutes']:g} min", m
+        if op == "neo_measure":
+            ev = self._neo_event(str(args.get("key", "")))
+            jid = self.measurer.start(ev, str(args.get("camera") or "zwo"), float(args.get("minutes") or 60))
+            return True, f"measuring {ev['des']}…", {"job": jid}
+        if op == "neo_measure_status":
+            j = self.measurer.status(int(args.get("job") or 0))
+            return True, j["progress"], j
+        if op == "neo_synth":
+            if self.settings.backend != "sim":
+                return False, "synthetic frames are for the simulator only", None
+            ev = self._neo_event(str(args.get("key", "")))
+            r = self.measurer.synth(ev, str(args.get("camera") or "zwo"), int(args.get("n") or 12),
+                                    float(args.get("exp_s") or 10), float(args.get("cadence_s") or 15))
+            return True, f"wrote {r['files']} synthetic frames of {ev['des']} (V {r['mag']:.1f}, {r['stars']} Gaia stars) to {r['dir']}", r
         return False, f"unknown op '{op}'", None
 
     # -- near-Earth objects (neo.py) ---------------------------------------------------------
+    def _active_satellites(self):
+        """Active satellites for the identification check (CelesTrak, cached 6 h)."""
+        sats, _note = self.tles.group("active")
+        return sats
+
     def _neo_updated(self) -> None:
         """Feed thread: push the alert list to every GUI when it changes."""
         try:
