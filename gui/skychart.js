@@ -317,7 +317,6 @@ function drawChart(canvas, st) {
     const v = [s.xyz[3 * i], s.xyz[3 * i + 1], s.xyz[3 * i + 2]];
     const p = toWorld(v);
     if (dot(p, V.c) < V.cosR) continue;
-    if (horizonMode && show.ground && p[2] < -0.01) continue;
     const q = V.proj(p);
     if (!q || q[0] < -5 || q[0] > w + 5 || q[1] < -5 || q[1] > h + 5) continue;
     const rad = Math.max(0.55, (0.45 + 0.62 * (lim - m)) * rScale * 0.85);
@@ -357,7 +356,9 @@ function drawChart(canvas, st) {
   const mask = (frame.mask_deg ?? 10) * DEG;
   if (show.ground) {
     fillBelow(ctx, V, zen, mask, cssVar('--mask'));
-    ctx.globalAlpha = horizonMode ? 1 : 0.55; // Equatorial: objects below the horizon stay visible
+    // A tint, not a cover: objects below the horizon stay visible, dimmed (rising objects,
+    // planning ahead).
+    ctx.globalAlpha = 0.5;
     fillBelow(ctx, V, zen, 0, cssVar('--ground-chart'));
     ctx.globalAlpha = 1;
   }
