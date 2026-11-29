@@ -141,21 +141,27 @@ class Measurer:
             return st
         return gaia_for, holder
 
-    def measure(self, ev: dict, camera: str, minutes: float, say=lambda m, f=None: None) -> dict:
+    def measure(self, ev: dict, camera: str, minutes: float, say=lambda m, f=None: None, files=None) -> dict:
         """say(text, fraction 0..1): progress. Shares: loading and the ephemeris 6 %, the
         measurement 74 % (astrometry.measure), the checks 20 % (JPL's known-object search is
         the slow one, up to a minute or two)."""
-        return self._measure(ev, camera, minutes, say)
+        return self._measure(ev, camera, minutes, say, files)
 
-    def _measure(self, ev: dict, camera: str, minutes: float, say) -> dict:
+    def pixel_um(self, camera: str) -> float:
+        if camera == "widefield":
+            return float(self.s.widefield.pixel_um)
+        cands = [p for p in self.s.imaging.profiles.values() if p.camera_service == camera]
+        return float(cands[0].pixel_um) if cands else 3.75
+
+    def _measure(self, ev: dict, camera: str, minutes: float, say, files=None) -> dict:
         rep = self.s.reporting
         if self.s.site is None:
             raise RuntimeError("no site position")
-        files = self.find_frames(camera, minutes)
+        files = [Path(f) for f in files] if files else self.find_frames(camera, minutes)
         if not files:
             raise RuntimeError(f"no frames from the {camera} camera in the last {minutes:g} min ({self.camera_dir(camera)})")
         say(f"loading {len(files)} files", 0.01)
-        frames = am.load_frames(files, self.focal_mm(camera), latency_ms=rep.latency_ms)
+        frames = am.load_frames(files, self.focal_mm(camera), latency_ms=rep.latency_ms, default_pixel_um=self.pixel_um(camera))
         eph = self._ephem(ev, lambda m: say(m, 0.03))
         predict = self._predict(eph)
         unc = 60 * float(ev["unc_arcmin"]) if ev.get("unc_arcmin") else (3.0 if ev.get("ephem") == "horizons" else 60.0)
@@ -215,13 +221,13 @@ class Measurer:
 
     # simulator: a synthetic series of the selected object
     def synth(self, ev: dict, camera: str = "zwo", n: int = 12, exp_s: float = 10.0, cadence_s: float = 15.0,
-              say=lambda m: None) -> dict:
+              say=lambda m: None, start_ns: int | None = None, subdir: str | None = None) -> dict:
         """Frames as the camera on the C8 would take them tracking the object now: real Gaia
         stars around its predicted position, the object at its magnitude (V from the feeds,
         else 18), written where the camera saves frames. For trying Measure & report."""
         eph = self._ephem(ev, say)
         predict = self._predict(eph)
-        now = time.time_ns()
+        now = start_ns or time.time_ns()
         ra, dec = predict(np.array([now + int(n * cadence_s / 2 * NS)]))
         prof = [p for p in self.s.imaging.profiles.values() if p.camera_service == camera]
         if not prof:
@@ -237,12 +243,15 @@ class Measurer:
         files = am.synth_series(self.s.site, eph.geocentric_km, stars, now, n=n, exp_s=exp_s, cadence_s=cadence_s,
                                 size=(h, w), pixel_um=p.pixel_um, focal_mm=p.focal_mm, obj_g=mag, track="object",
                                 point_err_arcsec=30.0, seed=int(now % 1000))
-        d = self.camera_dir(camera) / time.strftime("%Y%m%d", time.gmtime(now / NS))
+        d = self.camera_dir(camera) / (subdir or time.strftime("%Y%m%d", time.gmtime(now / NS)))
         d.mkdir(parents=True, exist_ok=True)
         tag = ev["des"].replace(" ", "_")
+        paths = []
         for name, data in files:
-            (d / f"synth_{tag}_{time.strftime('%H%M%S', time.gmtime(now / NS))}_{name.split('_')[-1]}").write_bytes(data)
-        return {"files": len(files), "dir": str(d), "mag": mag, "stars": len(stars)}
+            p = d / f"synth_{tag}_{time.strftime('%H%M%S', time.gmtime(now / NS))}_{name.split('_')[-1]}"
+            p.write_bytes(data)
+            paths.append(p)
+        return {"files": len(files), "dir": str(d), "mag": mag, "stars": len(stars), "paths": paths}
 
 
 def _default_fetch():

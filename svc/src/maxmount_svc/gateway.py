@@ -46,7 +46,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import adsb, astro, kinematics, neo, neomeasure, planner, satcat, socrates
+from . import acquire, adsb, astro, kinematics, neo, neomeasure, planner, satcat, socrates
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -212,6 +212,7 @@ class Gateway:
         self._neo_alerts: list[dict] = []
         # Measure & report (neomeasure.py): frames -> checked tracklet -> ADES file.
         self.measurer = neomeasure.Measurer(settings, self.neo, tles=self._active_satellites)
+        self.acquirer = self._make_acquirer()
         self.clients: set[web.WebSocketResponse] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.client: MountClient | None = None
@@ -327,7 +328,8 @@ class Gateway:
             cmd.record.max_frames = int(r.get("max_frames") or 0)
         else:
             return False, "empty camera command", None
-        out = self.client.query(f"camera/{cam}/cmd", cmd.SerializeToString(), timeout=20)
+        timeout = max(20.0, float(args.get("timeout_s") or 0))  # a capture waits for its exposure
+        out = self.client.query(f"camera/{cam}/cmd", cmd.SerializeToString(), timeout=timeout)
         if out is None:
             return False, f"no reply from the {cam} camera service: is 'mount-svc dslr' running?", None
         r = mpb.CameraReply()
@@ -627,16 +629,52 @@ class Gateway:
         if op == "neo_measure_status":
             j = self.measurer.status(int(args.get("job") or 0))
             return True, j["progress"], j
+        if op == "neo_acquire_plan":
+            return self._neo_acquire_plan(args)
+        if op == "neo_acquire":
+            ev = self._neo_event(str(args.get("key", "")))
+            jid = self.acquirer.start(ev)
+            return True, f"acquiring {ev['des']}…", {"job": jid}
+        if op == "neo_acquire_status":
+            j = self.acquirer.status(int(args.get("job") or 0))
+            return True, j["progress"], j
+        if op == "neo_acquire_abort":
+            return True, self.acquirer.abort(int(args.get("job") or 0)), None
         if op == "neo_synth":
             if self.settings.backend != "sim":
                 return False, "synthetic frames are for the simulator only", None
             ev = self._neo_event(str(args.get("key", "")))
             r = self.measurer.synth(ev, str(args.get("camera") or "zwo"), int(args.get("n") or 12),
                                     float(args.get("exp_s") or 10), float(args.get("cadence_s") or 15))
+            r = {**r, "paths": [str(x) for x in r["paths"]]}  # JSON for the browser
             return True, f"wrote {r['files']} synthetic frames of {ev['des']} (V {r['mag']:.1f}, {r['stars']} Gaia stars) to {r['dir']}", r
         return False, f"unknown op '{op}'", None
 
     # -- near-Earth objects (neo.py) ---------------------------------------------------------
+    def _make_acquirer(self):
+        def track(ev, duration_s):
+            return self._neo_track({"key": ev["key"], "duration_s": duration_s})
+
+        def offsets(d_az_arcsec, d_el_arcsec):
+            return self._target(mpb.TargetCommand(add_offsets=mpb.Offsets(az_arcsec=d_az_arcsec, el_arcsec=d_el_arcsec)))
+
+        return acquire.Acquirer(self.settings, self.neo, self.measurer, camera=self._camera_cmd,
+                                camera_status=lambda cid: self._cameras.get(cid), service_status=lambda: self._latest_status,
+                                track=track, offsets=offsets)
+
+    def _neo_acquire_plan(self, args: dict):
+        """The Acquire plan for an event (its ephemeris must be in: neo_detail first)."""
+        ev = self._neo_event(str(args.get("key", "")))
+        job = self.neo.ephemeris(ev)
+        if job.state != "ok":
+            return False, f"{ev['des']}: no ephemeris yet ({job.state})", None
+        now = time.time_ns()
+        sky = neo.sky_summary(self.settings.site, job.ephem, now, self.settings.tracking.horizon_min_el_deg)
+        p = self.acquirer.plan(ev, sky, job.ephem, now)
+        msg = (f"{p['frames']} x {p['exp_s']:g} s = {p['duration_s'] / 60:.1f} min, expected S/N {p['snr']}"
+               + (f"; {'; '.join(p['warnings'])}" if p["warnings"] else ""))
+        return True, msg, p
+
     def _active_satellites(self):
         """Active satellites for the identification check (CelesTrak, cached 6 h)."""
         sats, _note = self.tles.group("active")

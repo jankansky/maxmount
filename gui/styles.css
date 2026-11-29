@@ -306,3 +306,5 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .measure table { font-size: 11px; }
 .measure .mprogress { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
 .measure .mprogress progress { width: 100%; height: 10px; accent-color: var(--accent); }
+.measure ul.warnlist { margin: 4px 0; padding-left: 18px; color: var(--warn); }
+.measure pre.acqlog { max-height: 160px; overflow: auto; background: var(--bg); padding: 6px; border-radius: 4px; white-space: pre-wrap; }

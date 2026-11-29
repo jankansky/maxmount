@@ -216,6 +216,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
             <button class="btn primary" disabled=${!s || detail?.state !== 'ok'} onClick=${track}>Go to & track</button>
           </div>
           ${reply && html`<span class=${'small' + (reply.ok ? '' : ' warn')}>${reply.message}</span>`}
+          <${AcquirePanel} ev=${ev} ask=${ask} ready=${detail?.state === 'ok'} />
           <${MeasurePanel} ev=${ev} ask=${ask} sim=${hello?.backend === 'sim'} />
         `}
       </section>
@@ -235,6 +236,38 @@ function download(name, text) {
   a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+
+// The measurement's result: plate solutions, verdict, checks, stamp, tracklet, ADES.
+function MeasureResult({ res }) {
+  const verdictCls = !res?.ok ? 'warn' : res.verdict.startsWith('consistent') ? 'ok' : res.verdict.startsWith('do not') ? 'bad' : 'warn';
+  return html`<div>
+    ${res && !res.ok && html`<div class="small warn">${res.message}</div>`}
+    ${res && res.frames && html`<span class="small">Plate solutions: ${res.frames.filter((f) => f.ok).length} of ${res.frames.length} frames
+      ${res.ref?.arcsec_per_px ? ` · ${res.ref.arcsec_per_px}″/px · FWHM ${res.fwhm_arcsec}″` : ''}
+      ${res.frames.some((f) => f.ok) ? ` · rms ${Math.min(...res.frames.filter((f) => f.ok).map((f) => f.rms_arcsec)).toFixed(2)}–${Math.max(...res.frames.filter((f) => f.ok).map((f) => f.rms_arcsec)).toFixed(2)}″ against Gaia DR3` : ''}</span>`}
+    ${res?.ok && html`
+      <div class=${'verdict ' + verdictCls} role="status">${res.verdict}</div>
+      <ul class="checks">${res.checks.map((c) => html`<li class=${c.status}><b>${MARK[c.status]} ${c.check}</b> <span>${c.detail}</span></li>`)}</ul>
+      <div class="stampline">
+        ${res.stamp_jpeg && html`<img class="stamp" alt="the object, stacked along its motion" src=${`data:image/jpeg;base64,${res.stamp_jpeg}`} />`}
+        <span class="small">Stack along the motion: ${res.detection.rate_arcsec_min}″/min (predicted ${res.detection.rate_pred_arcsec_min}),
+          S/N ${res.detection.snr}${res.detection.trail_arcsec ? `, trail ${res.detection.trail_arcsec}″ per exposure` : ''}${res.zp_mag != null ? ` · G zero point ${res.zp_mag}` : ''}</span>
+      </div>
+      <div class="tablewrap"><table class="mono">
+        <thead><tr><th>UTC (mid)</th><th>RA</th><th>Dec</th><th>σ″</th><th>G</th><th>S/N</th><th title="observed minus predicted, east and north">O−C″</th></tr></thead>
+        <tbody>${res.points.map((p) => html`<tr><td>${p.utc.slice(11)}</td><td>${p.ra}</td><td>${p.dec}</td><td>${p.sig_arcsec.toFixed(2)}</td>
+          <td>${p.mag ?? '—'}</td><td>${p.snr}</td><td>${p.o_c_east_arcsec.toFixed(1)}, ${p.o_c_north_arcsec.toFixed(1)}</td></tr>`)}</tbody>
+      </table></div>
+      <h3 class="sub">ADES report</h3>
+      ${!res.mpc_code_set && html`<div class="small warn">No MPC observatory code yet (system file reporting.mpc_code): the report says XXX.</div>`}
+      <textarea class="ades mono" readonly rows="8" aria-label="ADES report">${res.ades}</textarea>
+      <div class="toolbar">
+        <button class="btn small" onClick=${() => download(res.report_file.split('/').pop(), res.ades)}>Download .psv</button>
+        <span class="small">Saved on the Pi: ${res.report_file}. Check it with the MPC's ADES validator and submit it yourself.</span>
+      </div>`}
+  </div>`;
 }
 
 export function MeasurePanel({ ev, ask, sim }) {
@@ -270,8 +303,7 @@ export function MeasurePanel({ ev, ask, sim }) {
     find();
   };
   const res = job?.result;
-  const verdictCls = !res?.ok ? 'warn' : res.verdict.startsWith('consistent') ? 'ok' : res.verdict.startsWith('do not') ? 'bad' : 'warn';
-  return html`<div class="measure">
+  return html`<div class="measure report">
     <h3 class="sub">Measure & report</h3>
     <div class="toolbar">
       <label>Camera <${Select} aria-label="Camera" value=${camera} onChange=${setCamera}
@@ -291,29 +323,63 @@ export function MeasurePanel({ ev, ask, sim }) {
       <span class="small mono">${job.percent || 0}% · ${job.progress}${job.started ? ` · ${Math.round(Date.now() / 1000 - job.started)} s` : ''}</span>
     </div>`}
     ${job?.state === 'error' && html`<div class="small warn">${job.progress}</div>`}
-    ${res && !res.ok && html`<div class="small warn">${res.message}</div>`}
-    ${res && res.frames && html`<span class="small">Plate solutions: ${res.frames.filter((f) => f.ok).length} of ${res.frames.length} frames
-      ${res.ref?.arcsec_per_px ? ` · ${res.ref.arcsec_per_px}″/px · FWHM ${res.fwhm_arcsec}″` : ''}
-      ${res.frames.some((f) => f.ok) ? ` · rms ${Math.min(...res.frames.filter((f) => f.ok).map((f) => f.rms_arcsec)).toFixed(2)}–${Math.max(...res.frames.filter((f) => f.ok).map((f) => f.rms_arcsec)).toFixed(2)}″ against Gaia DR3` : ''}</span>`}
-    ${res?.ok && html`
-      <div class=${'verdict ' + verdictCls} role="status">${res.verdict}</div>
-      <ul class="checks">${res.checks.map((c) => html`<li class=${c.status}><b>${MARK[c.status]} ${c.check}</b> <span>${c.detail}</span></li>`)}</ul>
-      <div class="stampline">
-        ${res.stamp_jpeg && html`<img class="stamp" alt="the object, stacked along its motion" src=${`data:image/jpeg;base64,${res.stamp_jpeg}`} />`}
-        <span class="small">Stack along the motion: ${res.detection.rate_arcsec_min}″/min (predicted ${res.detection.rate_pred_arcsec_min}),
-          S/N ${res.detection.snr}${res.detection.trail_arcsec ? `, trail ${res.detection.trail_arcsec}″ per exposure` : ''}${res.zp_mag != null ? ` · G zero point ${res.zp_mag}` : ''}</span>
-      </div>
-      <div class="tablewrap"><table class="mono">
-        <thead><tr><th>UTC (mid)</th><th>RA</th><th>Dec</th><th>σ″</th><th>G</th><th>S/N</th><th title="observed minus predicted, east and north">O−C″</th></tr></thead>
-        <tbody>${res.points.map((p) => html`<tr><td>${p.utc.slice(11)}</td><td>${p.ra}</td><td>${p.dec}</td><td>${p.sig_arcsec.toFixed(2)}</td>
-          <td>${p.mag ?? '—'}</td><td>${p.snr}</td><td>${p.o_c_east_arcsec.toFixed(1)}, ${p.o_c_north_arcsec.toFixed(1)}</td></tr>`)}</tbody>
-      </table></div>
-      <h3 class="sub">ADES report</h3>
-      ${!res.mpc_code_set && html`<div class="small warn">No MPC observatory code yet (system file reporting.mpc_code): the report says XXX.</div>`}
-      <textarea class="ades mono" readonly rows="8" aria-label="ADES report">${res.ades}</textarea>
-      <div class="toolbar">
-        <button class="btn small" onClick=${() => download(res.report_file.split('/').pop(), res.ades)}>Download .psv</button>
-        <span class="small">Saved on the Pi: ${res.report_file}. Check it with the MPC's ADES validator and submit it yourself.</span>
-      </div>`}
+    ${res && html`<${MeasureResult} res=${res} />`}
+  </div>`;
+}
+
+// ---- Acquire (ZWO) ---------------------------------------------------------------------------------
+// Plans a series for the selected object (exposure from the star-trail limit, frames from an
+// S/N model), and on Start: tracks it, sets up the ZWO, centres the object on a plate-solved
+// frame, records the series as SER and measures it (gateway acquire.py). Nothing is submitted.
+export function AcquirePanel({ ev, ask, ready }) {
+  const [plan, setPlan] = useState(null);
+  const [job, setJob] = useState(null);
+  useEffect(() => { setPlan(null); setJob(null); }, [ev?.key]);
+  useEffect(() => {
+    if (!ev || !ready) return undefined;
+    let live = true;
+    const get = async () => { const r = await ask('neo_acquire_plan', { key: ev.key }); if (live) setPlan(r); };
+    get();
+    const id = setInterval(get, 60000);
+    return () => { live = false; clearInterval(id); };
+  }, [ev?.key, ready]);
+  useEffect(() => {
+    if (!job?.id || job.state !== 'running') return undefined;
+    const t = setTimeout(async () => {
+      const r = await ask('neo_acquire_status', { job: job.id });
+      setJob(r.ok ? { ...r.data } : { ...job, state: 'error', progress: r.message });
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [job]);
+  const p = plan?.ok ? plan.data : null;
+  const start = async () => {
+    if (!window.confirm(`Acquire ${ev.des}: the mount will slew and track it, and the ZWO will record ${p.frames} × ${p.exp_s} s (${(p.duration_s / 60).toFixed(1)} min). Start?`)) return;
+    const r = await ask('neo_acquire', { key: ev.key });
+    setJob(r.ok ? { id: r.data.job, state: 'running', percent: 0, progress: r.message, log: [] } : { state: 'error', progress: r.message });
+  };
+  const abort = async () => { if (job?.id) await ask('neo_acquire_abort', { job: job.id }); };
+  const res = job?.result?.measure;
+  return html`<div class="measure acquire">
+    <h3 class="sub">Acquire (ZWO)</h3>
+    ${!ready ? html`<span class="small">Waiting for the ephemeris…</span>` : !plan ? html`<span class="small">Planning…</span>`
+      : !plan.ok ? html`<span class="small warn">${plan.message}</span>` : html`
+      <table class="kv mono"><tbody>
+        <tr><th>Series</th><td>${p.frames} × ${p.exp_s} s = ${(p.duration_s / 60).toFixed(1)} min · gain ${p.gain} · RAW16, full sensor</td></tr>
+        <tr><th>Expected</th><td>S/N ${p.snr} combined (${p.snr_frame} per frame) · V ${p.v} from ${p.v_source}</td></tr>
+        <tr><th>Motion</th><td>${p.rate_arcsec_min}″/min · stars trail ${p.star_trail_arcsec}″ per frame · ${p.motion_arcsec}″ over the series</td></tr>
+        <tr><th>Sky</th><td>el ${p.el_deg}°${p.up_for_min != null ? ` · above the mask for ${p.up_for_min} min` : ''}</td></tr>
+      </tbody></table>
+      ${p.warnings.length ? html`<ul class="small warnlist">${p.warnings.map((w) => html`<li>${w}</li>`)}</ul>` : ''}`}
+    <div class="toolbar">
+      <button class="btn primary" disabled=${!p?.ok || job?.state === 'running'} onClick=${start}>Start acquisition</button>
+      ${job?.state === 'running' && html`<button class="btn" onClick=${abort}>Abort</button>`}
+    </div>
+    ${job && html`<div class="mprogress" aria-live="polite">
+      ${job.state === 'running' && html`<progress max="100" value=${job.percent || 0} aria-label="Acquisition progress"></progress>`}
+      <span class=${'small mono' + (job.state === 'error' ? ' warn' : '')}>${job.state === 'running' ? `${job.percent || 0}% · ` : `${job.state}: `}${job.progress}</span>
+      ${job.log?.length ? html`<details><summary class="small">log</summary><pre class="small acqlog">${job.log.join('\n')}</pre></details>` : ''}
+    </div>`}
+    ${job?.result && html`<span class="small">${job.result.simulated_frames ? 'Simulator: measured a synthetic series with the recording\'s exposures and times. ' : ''}Recording: ${job.result.record_file || '—'} · centring ${job.result.centre}</span>`}
+    ${res && html`<${MeasureResult} res=${res} />`}
   </div>`;
 }

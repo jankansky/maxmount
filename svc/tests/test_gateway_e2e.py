@@ -35,6 +35,7 @@ async def _session(settings, port):
     gw.satcat = SatCatalog.from_text(SAMPLE, overrides=OVERRIDES)  # no download in tests
     gw.neo = neo_sample.fake_feeds(settings)  # canned NEO feeds, no network
     gw.measurer = Measurer(settings, gw.neo, tles=lambda: {}, fetch=gw.neo.fetch, data_root=tempfile.mkdtemp(prefix='mm-data-'))
+    gw.acquirer = gw._make_acquirer()  # with the canned feeds and this measurer
     await gw.start()
     return gw
 

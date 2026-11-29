@@ -208,6 +208,30 @@ class ReportingSettings:
     pointing_err_arcsec: float = 600.0  # how far a frame's centre may be from the prediction
 
 
+@dataclass
+class AcquireSettings:
+    """Acquire (NEOs screen): plan and take a series of the selected object with the ZWO on
+    the C8, then measure it. The exposure model: an object of magnitude zp_mag gives 1 e-/s
+    on the C8 + camera (sum over the PSF; colour sensors: summed 2x2); sky in mag/arcsec^2."""
+    seeing_arcsec: float = 3.0
+    sky_mag_arcsec2: float = 20.0      # suburban; 21.5 at a dark site
+    zp_mag: float = 20.5               # C8 f/6.3 + ASI224MC (colour) ~20.5; a mono camera ~21.3
+    read_noise_e: float = 0.8
+    gain: float = 200.0                # ZWO gain (0.1 dB units): low read noise
+    target_snr: float = 15.0           # combined over the series (five positions at S/N 4-6)
+    min_exp_s: float = 0.5
+    max_exp_s: float = 30.0
+    star_trail_max_arcsec: float = 12.0  # tracking the object: the stars trail at most this much
+    min_frames: int = 8
+    max_frames: int = 150              # what the Pi holds comfortably for the measurement
+    min_motion_fwhm: float = 4.0       # the object moves at least this many seeing discs
+    max_series_min: float = 30.0
+    settle_s: float = 8.0
+    slew_timeout_s: float = 240.0
+    center: bool = True                # plate-solve a first frame and centre the object
+    center_tolerance_arcsec: float = 45.0
+
+
 RAD_AS = 206264.806
 
 
@@ -306,6 +330,7 @@ class SystemSettings:
     adsb: AdsbSettings = field(default_factory=AdsbSettings)
     neo: NeoSettings = field(default_factory=NeoSettings)
     reporting: ReportingSettings = field(default_factory=ReportingSettings)
+    acquire: AcquireSettings = field(default_factory=AcquireSettings)
     imaging: ImagingSettings = field(default_factory=ImagingSettings)
     dslr: DslrSettings = field(default_factory=DslrSettings)
     zwo: ZwoSettings = field(default_factory=ZwoSettings)
@@ -486,4 +511,5 @@ def load_system(path: str | Path) -> SystemSettings:
                              for k, v in (doc.get("adsb") or {}).items() if k in AdsbSettings.__dataclass_fields__}),
         neo=_typed(NeoSettings, doc.get("neo") or {}, "neo"),
         reporting=_typed(ReportingSettings, doc.get("reporting") or {}, "reporting"),
+        acquire=_typed(AcquireSettings, doc.get("acquire") or {}, "acquire"),
     )

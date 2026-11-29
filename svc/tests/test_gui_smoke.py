@@ -36,6 +36,7 @@ def gui_url(served, tmp_path, monkeypatch):  # noqa: F811
     gw.satcat = SatCatalog.from_text(SAMPLE, overrides=OVERRIDES)  # no download in tests
     gw.neo = neo_sample.fake_feeds(settings)  # canned NEO feeds, no network
     gw.measurer = Measurer(settings, gw.neo, tles=lambda: {}, fetch=gw.neo.fetch, data_root=tempfile.mkdtemp(prefix='mm-data-'))
+    gw.acquirer = gw._make_acquirer()  # with the canned feeds and this measurer
 
     def run():
         asyncio.set_event_loop(loop)
@@ -859,16 +860,63 @@ def test_neo_measure_and_report(gui_url, tmp_path, engine):
         detail = page.locator("[aria-label='NEO details']")
         page.wait_for_function("() => document.querySelector(\"[aria-label='NEO details']\").textContent.includes('against the stars')", timeout=20000)
         detail.get_by_role("button", name="Synthesize a series").click()
-        page.wait_for_function("() => /wrote 12 synthetic frames/.test(document.querySelector('.measure').textContent)", timeout=60000)
-        page.wait_for_function("() => /12 frames from the zwo camera/.test(document.querySelector('.measure').textContent)", timeout=10000)
+        page.wait_for_function("() => /wrote 12 synthetic frames/.test(document.querySelector('.measure.report').textContent)", timeout=60000)
+        page.wait_for_function("() => /12 frames from the zwo camera/.test(document.querySelector('.measure.report').textContent)", timeout=10000)
         detail.get_by_role("button", name="Measure").click()
-        page.locator(".measure progress").wait_for(timeout=10000)  # a progress bar while it runs
-        page.wait_for_function("() => document.querySelector('.measure .verdict')", timeout=120000)
-        text = page.locator(".measure").text_content()
-        assert "consistent" in page.locator(".measure .verdict").text_content(), text
-        assert page.locator(".measure ul.checks li").count() == 8
+        page.locator(".measure.report progress").wait_for(timeout=10000)  # a progress bar while it runs
+        page.wait_for_function("() => document.querySelector('.measure.report .verdict')", timeout=120000)
+        text = page.locator(".measure.report").text_content()
+        assert "consistent" in page.locator(".measure.report .verdict").text_content(), text
+        assert page.locator(".measure.report ul.checks li").count() == 8
         assert "Gaia3" in page.locator("textarea.ades").input_value() and "|2099 ZZ|" in page.locator("textarea.ades").input_value()
-        assert page.locator(".measure tbody tr").count() >= 3
+        assert page.locator(".measure.report tbody tr").count() >= 3
         page.screenshot(path=os.environ.get("MAXMOUNT_SHOT", str(tmp_path / "measure.png")), full_page=True)
         browser.close()
+    assert not errors, errors
+
+
+def test_neo_acquire(gui_url, served, tmp_path, monkeypatch):  # noqa: F811
+    """Acquire in the simulator: plan, confirm, track, set up the simulated ZWO, record the
+    series as SER, and measure (a synthetic series with the recording's times)."""
+    from maxmount_svc import zwo
+    from maxmount_svc.camera import CameraService
+    from maxmount_svc.mount import MountClient
+
+    _client, settings = served
+    a = settings.acquire  # a short series for the test
+    # zp 23: the synthetic frames' zero point (the default 20.5 is the real C8 + ASI224MC).
+    for k, v in {"max_exp_s": 4.0, "max_frames": 12, "min_frames": 8, "settle_s": 1.0, "target_snr": 15.0, "zp_mag": 23.0}.items():
+        monkeypatch.setattr(a, k, v)
+    cam_client = MountClient(settings.zenoh)
+    svc = CameraService(cam_client, zwo.ZwoSimBackend(), "zwo", tmp_path / "zwo-data", liveview_fps=5)
+    svc.start()
+    errors = []
+    try:
+        with playwright.sync_playwright() as p:
+            try:
+                browser = p.chromium.launch()
+            except Exception as e:  # noqa: BLE001
+                pytest.skip(f"no Chromium for Playwright: {e}")
+            page = browser.new_page(viewport={"width": 1440, "height": 1300})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+            page.on("dialog", lambda d: d.accept())
+            page.goto(gui_url + "#neo")
+            page.locator("[aria-label='NEO events'] tbody tr").filter(has_text="2099 ZZ").click()
+            acq = page.locator(".measure.acquire")
+            page.wait_for_function("() => /12 × 4 s/.test(document.querySelector('.measure.acquire').textContent)", timeout=30000)
+            assert "S/N" in acq.text_content() and "V " in acq.text_content()
+            acq.get_by_role("button", name="Start acquisition").click()
+            acq.locator("progress").wait_for(timeout=10000)
+            page.wait_for_function("() => /recording: \\d+ of 12 frames/.test(document.querySelector('.measure.acquire').textContent)", timeout=90000)
+            page.wait_for_function("() => /^(done|error|aborted):/.test(document.querySelector('.measure.acquire .mprogress span').textContent)", timeout=240000)
+            text = acq.text_content()
+            assert "done:" in text, text
+            assert "Simulator: measured a synthetic series" in text and ".ser" in text
+            assert acq.locator(".verdict").count() == 1 or "no moving object" in text or "found a candidate" in text, text
+            page.screenshot(path=os.environ.get("MAXMOUNT_SHOT", str(tmp_path / "acquire.png")), full_page=True)
+            browser.close()
+    finally:
+        svc.close()
+        cam_client.close()
     assert not errors, errors

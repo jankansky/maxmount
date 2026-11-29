@@ -128,8 +128,8 @@ class Frame:
 
 def load_frames(paths, focal_mm: float, latency_ms: float = 0.0, default_pixel_um: float = 3.75,
                 max_frames: int = 400) -> list[Frame]:
-    """FITS (DATE-OBS = start, EXPTIME) and SER (per-frame arrival time; exposure from the
-    .json written beside it) files to mono frames, sorted by time. focal_mm gives the pixel
+    """FITS (DATE-OBS = start, EXPTIME) and SER (per-frame time = start of the exposure;
+    exposure from the .json written beside it) files to mono frames, sorted by time. focal_mm gives the pixel
     scale (with the pixel size, binning and Bayer superpixels of each file)."""
     from . import ser
 
@@ -164,7 +164,8 @@ def load_frames(paths, focal_mm: float, latency_ms: float = 0.0, default_pixel_u
                 pxi = px
                 if bayer:
                     img, pxi = superpixel(img), px * 2
-                t_mid = int(times[i]) - int(exp / 2 * NS) - int(latency_ms * 1e6)
+                # maxmount's SER time stamps are the start of each exposure (arrival - exposure).
+                t_mid = int(times[i]) + int(exp / 2 * NS) - int(latency_ms * 1e6)
                 out.append(Frame(t_mid, exp, img / max(exp, 1e-3), pxi, f"{p.name}#{i}"))
     out.sort(key=lambda f: f.t_mid_ns)
     for f in out:

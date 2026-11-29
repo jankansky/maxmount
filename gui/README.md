@@ -227,6 +227,28 @@ Scout rating 1, a close approach within `close_ld` (1 LD), Sentry Palermo −3 o
 - A NEOCP object's ephemeris follows one of Scout's sampled orbits (the one nearest the median
   position); with a large uncertainty, image a mosaic or use the widefield finder.
 
+### Acquire (ZWO)
+
+Plans and takes a series of the selected object with the ZWO on the C8, then measures it
+(gateway `acquire.py`).
+
+- **Plan** (shown as soon as the ephemeris is in, refreshed each minute): the exposure keeps
+  the star trails within `acquire.star_trail_max_arcsec` (12″) while the mount tracks the
+  object, between 0.5 and 30 s; the frame count reaches the combined S/N target (15) under a
+  simple model (zero point `zp_mag`, sky `sky_mag_arcsec2`, seeing, read noise) and makes the
+  object move at least four seeing discs over the series; at most 150 frames or 30 min, and
+  only while it stays above the horizon mask. V comes from the feed, else from H and the
+  geometry. Warnings say when it is too faint, too slow or sets too soon.
+- **Start acquisition** (after a confirmation): track the object; set the ZWO to RAW16, bin 1,
+  full sensor, the planned gain and exposure; settle; take one frame, plate-solve it against
+  Gaia and, if the object is more than 45″ off the centre, add az/el offsets to centre it;
+  record the series as SER; measure it as below. A progress bar, the current step and a log
+  show where it is; **Abort** stops the recording (the mount keeps tracking).
+- In the simulator the camera's frames show no real sky, so the measurement uses a synthetic
+  series with the recording's exposures and times (the result says so).
+- Calibrate the model on the sky: compare the expected S/N with what Measure reports and
+  adjust `acquire.zp_mag` and `sky_mag_arcsec2`.
+
 ### Measure & report
 
 Below the selected object: turn a series of frames into a checked tracklet and an ADES report
