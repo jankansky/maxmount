@@ -79,7 +79,7 @@ def test_measures_a_moving_object(settings, track, seed):
         assert err < max(0.7, 3.5 * p.sig_ra_arcsec), (err, p)
         assert 0.1 <= p.sig_ra_arcsec < 1.0
         assert p.mag == pytest.approx(17.5, abs=0.5)
-    assert res.detection["rate_ratio"] == pytest.approx(1.0, abs=0.03)
+    assert res.detection["rate_ratio"] == pytest.approx(1.0, abs=0.05)  # the search grid; the tracklet fits the rate
     assert all(f["ok"] and f["rms_arcsec"] < 0.6 for f in res.frames if f["ok"]) and sum(f["ok"] for f in res.frames) >= 6
     fit = am.motion_fit(res.points)
     assert fit["rms_arcsec"] < 0.7

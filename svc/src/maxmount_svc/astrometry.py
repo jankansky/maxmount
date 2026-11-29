@@ -602,8 +602,22 @@ def measure(frames: list[Frame], predict, gaia_for, *, unc_arcsec: float = 60.0,
 
 def detect(img: np.ndarray, max_stars: int = 80, merge_px: float = 6.0):
     """platesolve.detect_stars without duplicates: a saturated star's flat top (or a trail)
-    gives several local maxima; keep the brightest within merge_px."""
+    gives several local maxima; keep the brightest within merge_px. Trailed stars (the mount
+    tracking a fast object): the image is first smoothed along the trail (a matched filter),
+    so each trail gives one peak at its middle."""
     det, noise = platesolve.detect_stars(img, max_stars=max_stars * 3)
+    if len(det) >= 5:
+        bg = img - platesolve.background(img)
+        fw = _fwhm(bg, det[:15, :2])
+        u, L = _stars_trail(bg, det[:15, 0], det[:15, 1], fw)
+        if L > 1.5 * fw:
+            sm = np.zeros_like(bg, dtype=np.float32)
+            offs = np.linspace(-L / 2, L / 2, max(3, int(L) + 1))
+            yy, xx = np.mgrid[0:bg.shape[0], 0:bg.shape[1]].astype(np.float64)
+            for o in offs:
+                sm += np.nan_to_num(bilinear(bg.astype(np.float32), xx + o * u[0], yy + o * u[1]))
+            det, noise = platesolve.detect_stars(sm / len(offs) + platesolve.background(img), max_stars=max_stars * 3)
+            merge_px = max(merge_px, 0.5 * L + fw)
     keep = []
     for i in range(len(det)):  # brightest first
         if all(math.hypot(det[i, 0] - det[j, 0], det[i, 1] - det[j, 1]) > merge_px for j in keep):
@@ -704,7 +718,7 @@ def _fwhm(img, xy) -> float:
     vals = []
     for x, y in xy:
         xi, yi = int(round(x)), int(round(y))
-        if xi < 6 or yi < 6 or xi >= img.shape[1] - 6 or yi >= img.shape[0] - 6:
+        if xi < 9 or yi < 9 or xi >= img.shape[1] - 9 or yi >= img.shape[0] - 9:  # the background box is +-8
             continue
         s = img[yi - 5:yi + 6, xi - 5:xi + 6]
         s = s - np.median(img[yi - 8:yi + 9, xi - 8:xi + 9])
