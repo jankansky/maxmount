@@ -862,6 +862,7 @@ def test_neo_measure_and_report(gui_url, tmp_path, engine):
         page.wait_for_function("() => /wrote 12 synthetic frames/.test(document.querySelector('.measure').textContent)", timeout=60000)
         page.wait_for_function("() => /12 frames from the zwo camera/.test(document.querySelector('.measure').textContent)", timeout=10000)
         detail.get_by_role("button", name="Measure").click()
+        page.locator(".measure progress").wait_for(timeout=10000)  # a progress bar while it runs
         page.wait_for_function("() => document.querySelector('.measure .verdict')", timeout=120000)
         text = page.locator(".measure").text_content()
         assert "consistent" in page.locator(".measure .verdict").text_content(), text

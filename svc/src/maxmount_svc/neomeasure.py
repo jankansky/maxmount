@@ -88,7 +88,8 @@ class Measurer:
     # jobs
     def start(self, ev: dict, camera: str, minutes: float) -> int:
         jid = next(self._ids)
-        job = {"id": jid, "state": "running", "progress": "starting", "event": ev["key"], "des": ev["des"], "started": time.time()}
+        job = {"id": jid, "state": "running", "progress": "starting", "percent": 0, "event": ev["key"], "des": ev["des"],
+               "started": time.time()}
         with self._lock:
             self._jobs[jid] = job
         threading.Thread(target=self._run, args=(job, ev, camera, minutes), daemon=True, name=f"measure-{jid}").start()
@@ -102,10 +103,13 @@ class Measurer:
             return dict(j)
 
     def _run(self, job: dict, ev: dict, camera: str, minutes: float) -> None:
-        say = lambda m: job.__setitem__("progress", m)  # noqa: E731
+        def say(m, frac=None):
+            job["progress"] = m
+            if frac is not None:
+                job["percent"] = max(job["percent"], int(round(100 * min(1.0, frac))))
         try:
             job["result"] = self.measure(ev, camera, minutes, say)
-            job["state"] = "done"
+            job["state"], job["percent"] = "done", 100
             job["progress"] = job["result"]["verdict"] if job["result"].get("ok") else job["result"]["message"]
         except Exception as e:  # noqa: BLE001
             log.exception("measurement failed")
@@ -137,33 +141,40 @@ class Measurer:
             return st
         return gaia_for, holder
 
-    def measure(self, ev: dict, camera: str, minutes: float, say=lambda m: None) -> dict:
+    def measure(self, ev: dict, camera: str, minutes: float, say=lambda m, f=None: None) -> dict:
+        """say(text, fraction 0..1): progress. Shares: loading and the ephemeris 6 %, the
+        measurement 74 % (astrometry.measure), the checks 20 % (JPL's known-object search is
+        the slow one, up to a minute or two)."""
+        return self._measure(ev, camera, minutes, say)
+
+    def _measure(self, ev: dict, camera: str, minutes: float, say) -> dict:
         rep = self.s.reporting
         if self.s.site is None:
             raise RuntimeError("no site position")
         files = self.find_frames(camera, minutes)
         if not files:
             raise RuntimeError(f"no frames from the {camera} camera in the last {minutes:g} min ({self.camera_dir(camera)})")
-        say(f"loading {len(files)} files")
+        say(f"loading {len(files)} files", 0.01)
         frames = am.load_frames(files, self.focal_mm(camera), latency_ms=rep.latency_ms)
-        eph = self._ephem(ev, say)
+        eph = self._ephem(ev, lambda m: say(m, 0.03))
         predict = self._predict(eph)
         unc = 60 * float(ev["unc_arcmin"]) if ev.get("unc_arcmin") else (3.0 if ev.get("ephem") == "horizons" else 60.0)
         gaia_for, holder = self._gaia()
-        res = am.measure(frames, predict, gaia_for, unc_arcsec=unc, pointing_err_arcsec=rep.pointing_err_arcsec, progress=say)
+        res = am.measure(frames, predict, gaia_for, unc_arcsec=unc, pointing_err_arcsec=rep.pointing_err_arcsec,
+                         progress=lambda m, f=0.0: say(m, 0.06 + 0.74 * f))
         out = {"ok": res.ok, "message": res.message, "frames": res.frames, "camera": camera,
                "fwhm_arcsec": res.fwhm_arcsec, "ref": res.ref}
         if not res.ok:
             return out
         year = 2000.0 + (res.points[len(res.points) // 2].t_ns / NS - 946728000) / (365.25 * 86400)
         hits = am.gaia_conflicts(res.points, holder.get("stars"), year)
-        say("checking known asteroids (JPL)")
+        say("checking known asteroids (JPL sb_ident, up to a minute or two)", 0.80)
         known, known_err = None, ""
         try:
             known = identify.known_objects(res.points, self.fetch or _default_fetch())
         except Exception as e:  # noqa: BLE001
             known_err = f"{type(e).__name__}: {e}"[:150]
-        say("checking satellites")
+        say("checking satellites", 0.93)
         sats, sat_err = None, ""
         try:
             tl = self.tles() if self.tles else None
@@ -173,7 +184,7 @@ class Measurer:
                 sats = identify.satellites_near(res.points, self.s.site, tl)
         except Exception as e:  # noqa: BLE001
             sat_err = f"{type(e).__name__}: {e}"[:150]
-        say("checking the orbit")
+        say("checking the orbit" + (" against Scout's sampled orbits" if ev.get("ephem") == "scout" else ""), 0.95)
         orbit, orbit_err = None, ""
         try:
             if ev.get("ephem") == "scout":

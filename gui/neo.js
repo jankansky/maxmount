@@ -286,7 +286,11 @@ export function MeasurePanel({ ev, ask, sim }) {
       <button class="btn primary" disabled=${!frames?.data?.count || job?.state === 'running'} onClick=${measure}>Measure</button>
     </div>
     ${busy && html`<span class="small">${busy}</span>`}
-    ${job && html`<div class=${'small' + (job.state === 'error' ? ' warn' : '')} aria-live="polite">${job.state === 'running' ? `⏳ ${job.progress}` : job.state === 'error' ? job.progress : ''}</div>`}
+    ${job?.state === 'running' && html`<div class="mprogress" aria-live="polite">
+      <progress max="100" value=${job.percent || 0} aria-label="Measurement progress"></progress>
+      <span class="small mono">${job.percent || 0}% · ${job.progress}${job.started ? ` · ${Math.round(Date.now() / 1000 - job.started)} s` : ''}</span>
+    </div>`}
+    ${job?.state === 'error' && html`<div class="small warn">${job.progress}</div>`}
     ${res && !res.ok && html`<div class="small warn">${res.message}</div>`}
     ${res && res.frames && html`<span class="small">Plate solutions: ${res.frames.filter((f) => f.ok).length} of ${res.frames.length} frames
       ${res.ref?.arcsec_per_px ? ` · ${res.ref.arcsec_per_px}″/px · FWHM ${res.fwhm_arcsec}″` : ''}

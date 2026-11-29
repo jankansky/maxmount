@@ -304,3 +304,5 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .measure img.stamp { width: 128px; height: 128px; image-rendering: pixelated; border: 1px solid var(--line); border-radius: 4px; }
 .measure textarea.ades { width: 100%; font-size: 11px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 6px; }
 .measure table { font-size: 11px; }
+.measure .mprogress { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; }
+.measure .mprogress progress { width: 100%; height: 10px; accent-color: var(--accent); }

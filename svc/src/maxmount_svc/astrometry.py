@@ -357,9 +357,9 @@ def measure(frames: list[Frame], predict, gaia_for, *, unc_arcsec: float = 60.0,
     """Measure a moving object in frames. predict(t_ns array) -> (ra, dec) rad, the predicted
     topocentric astrometric position; gaia_for(ra, dec, radius) -> GaiaStars; unc_arcsec: the
     1-sigma position uncertainty of the prediction (the search reaches 3 sigma, at least 30",
-    at most the frame); pointing_err_arcsec: how far a frame's centre may be from the
+    at most the frame); progress(text, fraction 0..1) is called as it goes; pointing_err_arcsec: how far a frame's centre may be from the
     prediction (the frames were taken tracking it: the mount's pointing error)."""
-    say = progress or (lambda *_: None)
+    say = progress or (lambda *_: None)  # say(text, fraction done 0..1)
     if len(frames) < min_frames:
         return Result(False, f"{len(frames)} frames: at least {min_frames} are needed (8-20 is better)")
     # 1. Plate solutions against Gaia, hinted by the prediction.
@@ -371,7 +371,7 @@ def measure(frames: list[Frame], predict, gaia_for, *, unc_arcsec: float = 60.0,
     offset = (0.0, 0.0)  # the mount's pointing error, learnt from the first solved frame
     for i, f in enumerate(frames):
         h, w = f.img.shape
-        say(f"solving frame {i + 1} of {len(frames)}")
+        say(f"solving frame {i + 1} of {len(frames)}", 0.45 * i / len(frames))
         search = max(pointing_err_arcsec * ARCSEC, 0.05 * DEG)
         hra, hdec = float(p_ra[i]) + offset[0] / math.cos(float(p_dec[i])), float(p_dec[i]) + offset[1]
         sol = platesolve.Solution(False, "not solved")
@@ -411,7 +411,7 @@ def measure(frames: list[Frame], predict, gaia_for, *, unc_arcsec: float = 60.0,
     gra, gdec = wref.pix2sky(xx.ravel(), yy.ravel())
     cube = np.empty((len(good), h, w), np.float32)
     for k, f in enumerate(good):
-        say(f"aligning frame {k + 1} of {len(good)}")
+        say(f"aligning frame {k + 1} of {len(good)}", 0.45 + 0.15 * k / len(good))
         bg = f.img - platesolve.background(f.img)
         fx, fy = Wcs(f.sol, *f.img.shape[::-1]).sky2pix(gra, gdec)
         cube[k] = bilinear(bg.astype(np.float32), fx, fy).reshape(h, w)
@@ -476,7 +476,7 @@ def measure(frames: list[Frame], predict, gaia_for, *, unc_arcsec: float = 60.0,
     allk = range(len(good))
     for n, (s, a) in enumerate(trials):
         if n % 9 == 0:
-            say(f"searching motions {n + 1}-{min(n + 9, len(trials))} of {len(trials)}")
+            say(f"searching motions {n + 1}-{min(n + 9, len(trials))} of {len(trials)}", 0.60 + 0.32 * n / len(trials))
         tvx, tvy = sp * s * math.cos(ang + a), sp * s * math.sin(ang + a)
         st = stack(tvx, tvy, allk)
         sm = _gauss_smooth(np.nan_to_num(st), sig_psf)
@@ -489,6 +489,7 @@ def measure(frames: list[Frame], predict, gaia_for, *, unc_arcsec: float = 60.0,
         if best is None or snr.flat[k] > best[0]:
             best = (float(snr.flat[k]), wx.flat[k], wy.flat[k], tvx, tvy, s, a, st)
     # Finer pass about the best trial: 1 % in rate, 1 deg in direction.
+    say("refining the motion", 0.92)
     s1, a1 = best[5], best[6]
     for s in np.arange(s1 - 0.04, s1 + 0.041, 0.01):
         for a in np.radians(np.arange(math.degrees(a1) - 2, math.degrees(a1) + 2.1, 1.0)):
@@ -527,6 +528,7 @@ def measure(frames: list[Frame], predict, gaia_for, *, unc_arcsec: float = 60.0,
     else:
         trail_px = 0.0
     # 5. Tracklet: up to five groups of consecutive frames, each stacked along the motion.
+    say("measuring the positions", 0.97)
     n_groups = min(5, len(good))
     groups = [list(g) for g in np.array_split(np.arange(len(good)), n_groups) if len(g)]
     groups += [[k] for k in range(len(good))]  # single frames: a fallback when groups fall on stars
