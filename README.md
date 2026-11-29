@@ -83,6 +83,23 @@ cmake --build build
 `zenoh:` section in the system file every other mode publishes telemetry too. See
 [`rt/src/bridge/README.md`](rt/src/bridge/README.md).
 
+### Running everything on the Pi
+
+`tools/mm` starts, stops and checks all components at once (currently all simulated:
+`mount-rt --serve`, `mount-svc serve`, `gui`, `adsb-sim`, and `dslr`, `zwo` and `widefield`
+with `--sim`):
+
+```sh
+tools/mm start            # everything, in order; prints the GUI address
+tools/mm status
+tools/mm restart serve    # one or more components by name
+tools/mm logs serve       # follow a log (~/.local/state/maxmount/NAME.log)
+tools/mm stop             # everything, in reverse order (Ctrl-C to each)
+```
+
+Components keep running after you log out. `SYS=... tools/mm start` uses another system file.
+After a reboot `start` recreates `/run/readsb` for the ADS-B simulator (passwordless sudo).
+
 To build and test the Linux configuration from macOS, use the container in
 [`tools/docker`](tools/docker/linux-build.Dockerfile) (arm64 matches the Pi 4):
 
