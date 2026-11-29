@@ -87,7 +87,8 @@ start_one() {
   [ -f "$log" ] && mv -f "$log" "$log.1"
   # setsid + nohup: keeps running after the ssh session ends.
   # shellcheck disable=SC2046
-  setsid nohup $(cmd_of "$n") >"$log" 2>&1 </dev/null &
+  # Unbuffered Python and line-buffered mount-rt, so the logs keep up.
+  PYTHONUNBUFFERED=1 setsid nohup stdbuf -oL -eL $(cmd_of "$n") >"$log" 2>&1 </dev/null &
   local pid=$!
   sleep "$( [ "$n" = rt ] && echo 2 || echo 1 )"
   if kill -0 "$pid" 2>/dev/null; then
