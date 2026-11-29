@@ -497,8 +497,10 @@ def sky_summary(site: Site, eph: Ephem, now_ns: int, mask_deg: float) -> dict:
     rate = math.degrees(math.acos(max(-1.0, min(1.0, math.sin(el) * math.sin(el2) + math.cos(el) * math.cos(el2) * math.cos(az2 - az))))) * 3600 / 60
     ts = np.arange(max(tgt.t0_ns, now_ns - 600 * NS), tgt.t1_ns, 300 * NS, dtype=np.int64)
     paz, pel = tgt.observed(ts)
+    # Every sample, below the horizon too: the GUI draws only the parts above it (no line across
+    # the gap between setting and rising again).
     path = [{"t_ns": int(t), "az_deg": round(math.degrees(a), 3), "el_deg": round(math.degrees(e), 3)}
-            for t, a, e in zip(ts, paz, pel) if e > math.radians(-5)]
+            for t, a, e in zip(ts, paz, pel)]
     t_start = max(tgt.t0_ns, now_ns)
     up = planner.find_passes(tgt, t_start, tgt.t1_ns, math.radians(mask_deg), step_s=60) if tgt.t1_ns > t_start + 60 * NS else []
     rng = tgt.range_km(np.int64(t_now))

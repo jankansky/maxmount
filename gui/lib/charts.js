@@ -128,6 +128,8 @@ export function drawSky(canvas, { maskEl = 10, path = [], target = null, mount =
   if (preview && preview.length > 1) {
     ctx.strokeStyle = cssVar('--accent2');
     for (let i = 1; i < preview.length; i++) {
+      // Only above the horizon: a path that sets and rises again must not be joined across the gap.
+      if (preview[i - 1][1] < -1 || preview[i][1] < -1) continue;
       const lit = preview[i][2];
       ctx.lineWidth = lit ? 3 : 2; ctx.setLineDash(lit ? [] : [3, 4]);
       const [x0, y0] = P(preview[i - 1][0], preview[i - 1][1]), [x1, y1] = P(preview[i][0], preview[i][1]);

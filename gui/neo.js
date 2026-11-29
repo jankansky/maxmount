@@ -137,7 +137,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
       sun: tel?.sun ? [tel.sun.az_deg, tel.sun.el_deg] : null,
       preview: s ? s.path.map((p) => [p.az_deg, p.el_deg, true]) : null,
       points: s ? [{ az: s.az_deg, el: s.el_deg, label: detail.event.des, sel: true }] : null,
-      labels: ['', '+24 h'],
+      labels: ['', ''],
     });
   });
 
@@ -211,7 +211,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
               ${row('Ephemeris', `${detail.ephem_source} · fetched ${utc(detail.fetched_ns)} UTC`)}
             </tbody></table>`}
           <canvas ref=${skyRef} class="neo-sky" role="img" aria-label="Sky dome: the object's path over the next 24 h, now, mount"></canvas>
-          <span class="small">North up, east left · solid: path over the ephemeris (up to 24 h) · dot: now · ring: mount</span>
+          <span class="small">North up, east left · solid: the path while above the horizon over the ephemeris (up to 24 h) · dot: now · ring: mount</span>
           <div class="toolbar">
             <button class="btn primary" disabled=${!s || detail?.state !== 'ok'} onClick=${track}>Go to & track</button>
           </div>
