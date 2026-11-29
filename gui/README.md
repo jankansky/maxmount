@@ -190,6 +190,43 @@ rotation); tracking always uses the full ERFA path. Catalogue data: `gui/vendor/
 (`tools/build_skydata.py`; HYG, OpenNGC and d3-celestial, licences in
 `gui/vendor/sky/LICENSES.md`).
 
+## The NEOs screen (`#neo`)
+
+Near-Earth objects worth imaging, highest priority first, from four public feeds polled by the
+gateway every `neo.poll_s` (10 min):
+
+- **MPC NEO Confirmation Page**: new, unconfirmed NEO candidates.
+- **JPL Scout**: the hazard assessment of those candidates from sampled orbits (impact rating
+  0–4, possible close-approach distance, rate, position uncertainty).
+- **JPL CAD**: close approaches of known objects in the next 30 days.
+- **JPL Sentry**: known objects with possible impacts in the next century.
+
+Priorities: **critical**: Scout impact rating 2 or more, Sentry Torino 1 or more; **high**:
+Scout rating 1, a close approach within `close_ld` (1 LD), Sentry Palermo −3 or more;
+**medium**: within `near_ld` (10 LD), or mostly geocentric Scout orbits (likely artificial);
+**low**: the rest. All thresholds are in the system file's `neo:` section.
+
+- **Alert**: an event at `neo.alert_level` (default high) or above that is current (on the
+  NEOCP now, a close approach within `alert_days`, or Torino ≥ 1) puts a banner on every
+  screen with a short sound. **Show** opens it here; **Acknowledge** dismisses it in this
+  browser (a higher priority later alerts again). **Desktop notifications** need the page
+  over https or on localhost; the banner and sound work everywhere.
+- **Table**: priority, object, kind, when (closest approach, "on NEOCP now", or Sentry's
+  impact years), distance in lunar distances, V, rate against the stars, 1σ uncertainty,
+  altitude now (NEOCP objects), and why it is listed. *Show* picks the lowest priority listed.
+- **Selected**: fetches the ephemeris in the background (JPL Horizons for known objects, a
+  few seconds; JPL Scout for NEOCP objects, up to a couple of minutes) and shows it from the
+  site: az/el now, range and parallax, motion against the stars and the mount's rate, the
+  closest approach to the site, the times above the horizon mask, the uncertainty against
+  the widefield finder's field, and for Scout the share of sampled orbits that hit the Earth.
+  The sky dome draws the path. **Go to & track** tracks it (`track_ephem`): mount-svc
+  interpolates the geocentric ephemeris and applies the parallax, up to a degree or more for
+  objects within a few Earth radii.
+- **Privacy**: only the global lists and designation lookups go out; ephemerides are
+  geocentric and the site's position never leaves the Pi.
+- A NEOCP object's ephemeris follows one of Scout's sampled orbits (the one nearest the median
+  position); with a large uncertainty, image a mosaic or use the widefield finder.
+
 ## The Pointing model screen (`#pointing`)
 
 A pointing run in mount-svc (svc/README.md, "Pointing model"), through the gateway's

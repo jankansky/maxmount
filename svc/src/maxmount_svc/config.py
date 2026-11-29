@@ -171,6 +171,23 @@ class AdsbSettings:
     max_track_s: float = 600.0  # longest aircraft track before re-planning is needed
 
 
+@dataclass
+class NeoSettings:
+    """Near-Earth object alerts (gateway, neo.py): the MPC NEO Confirmation Page, JPL Scout
+    (hazard assessment of NEOCP objects), JPL close approaches (CAD) and JPL Sentry (impact
+    monitoring), polled every poll_s. Only global lists and designation queries go out: the
+    site never leaves the Pi (ephemerides are geocentric; parallax is applied locally)."""
+    enabled: bool = True
+    poll_s: float = 600.0
+    alert_level: str = "high"      # GUI alert for events at this priority or above: critical | high | medium
+    close_ld: float = 1.0          # a close approach within this (lunar distances) is high priority
+    near_ld: float = 10.0          # ... within this, medium
+    cad_days: float = 30.0         # close approaches listed this far ahead
+    alert_days: float = 7.0        # close approaches alert when at most this far ahead
+    sentry_ps_min: float = -6.0    # Sentry objects listed from this Palermo scale value up
+    sentry_ps_high: float = -3.0   # ... high priority from this value up (Torino >= 1: critical)
+
+
 RAD_AS = 206264.806
 
 
@@ -267,6 +284,7 @@ class SystemSettings:
     axes_info: list[dict] = field(default_factory=list)
     fieldbus: dict = field(default_factory=dict)
     adsb: AdsbSettings = field(default_factory=AdsbSettings)
+    neo: NeoSettings = field(default_factory=NeoSettings)
     imaging: ImagingSettings = field(default_factory=ImagingSettings)
     dslr: DslrSettings = field(default_factory=DslrSettings)
     zwo: ZwoSettings = field(default_factory=ZwoSettings)
@@ -445,4 +463,5 @@ def load_system(path: str | Path) -> SystemSettings:
         pointing_run=_typed(PointingRunSettings, doc.get("pointing_run") or {}, "pointing_run"),
         adsb=AdsbSettings(**{k: (str(v) if k == "source" else float(v))
                              for k, v in (doc.get("adsb") or {}).items() if k in AdsbSettings.__dataclass_fields__}),
+        neo=_typed(NeoSettings, doc.get("neo") or {}, "neo"),
     )

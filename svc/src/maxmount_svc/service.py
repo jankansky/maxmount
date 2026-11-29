@@ -31,7 +31,7 @@ from .mount import MountClient, MountError
 from .planner import NS, Plan
 from .pointing import PointingModel
 from .proto import mpb
-from .targets import FixedTarget, Sampled, SatelliteTarget, SgpError, SiderealTarget
+from .targets import EphemTarget, FixedTarget, Sampled, SatelliteTarget, SgpError, SiderealTarget
 
 log = logging.getLogger(__name__)
 DEG = math.pi / 180
@@ -239,6 +239,36 @@ class MountService:
         except ValueError as e:
             raise Rejected(str(e)) from None
         return self._plan_fixed_sky(target, b.duration_s, "body")
+
+    def _plan_track_ephem(self, e, _allow_clock):
+        """A tabulated geocentric ephemeris (near-Earth objects, from the gateway's neo.py):
+        tracked from now while above the horizon mask, within the table, at most duration_s
+        (8 h). Fast movers: all three modes, over-the-top included."""
+        n = len(e.t_ns)
+        if not (n == len(e.x_km) == len(e.y_km) == len(e.z_km)):
+            raise Rejected("ephemeris: t_ns and x/y/z_km lengths differ")
+        try:
+            target = EphemTarget(self.settings.site, list(e.t_ns), np.column_stack([e.x_km, e.y_km, e.z_km]),
+                                 e.name or "ephemeris")
+        except ValueError as err:
+            raise Rejected(f"ephemeris: {err}") from None
+        tr = self.settings.tracking
+        t0 = time.time_ns() + 2 * NS
+        t_end = min(target.t1_ns - NS, t0 + 8 * 3600 * NS)
+        if e.duration_s > 0:
+            t_end = min(t_end, t0 + int(e.duration_s * NS))
+        if t0 < target.t0_ns or t_end - t0 < 30 * NS:
+            raise Rejected(f"{target.name}: the ephemeris does not cover the next 30 s (fetch a fresh one)")
+        up = planner.find_passes(target, t0, t_end, tr.horizon_min_el_deg * DEG, step_s=30)
+        if not up or up[0].rise_ns > t0 + 60 * NS:
+            raise Rejected(f"{target.name} is below the {tr.horizon_min_el_deg:.0f} deg horizon"
+                           + (f" (rises at {_utc_hms(up[0].rise_ns)} UTC)" if up else ""))
+        end = min(up[0].set_ns - 5 * NS, t_end)
+        target = Sampled(target, t0 - 20 * NS, end + 20 * NS, step_s=10.0)
+        best, plans = self._make_plan(target, t0, end, ("normal", "flipped", "over_the_top"), step_s=0.5)
+        if best is None:
+            raise Rejected(_rejection(plans))
+        return target, "ephem", best, True
 
     def _sidereal(self, r) -> SiderealTarget:
         site = self.settings.site

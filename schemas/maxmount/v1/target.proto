@@ -66,6 +66,19 @@ message SolarSystemBody {
   double duration_s = 3;        // 0 = until it sets (at most 8 h)
 }
 
+// A target from a tabulated geocentric ephemeris (near-Earth objects: JPL Horizons or Scout via
+// the gateway, neo.py): astrometric positions (ICRF axes, light time included) at UTC times,
+// interpolated by a cubic. The parallax to the site is applied in mount-svc, so the ephemeris
+// is the same for every observer and the site never leaves the Pi.
+message Ephemeris {
+  string name = 1;
+  repeated int64 t_ns = 2;      // UTC, increasing, at least 4 samples
+  repeated double x_km = 3;     // geocentric position, km
+  repeated double y_km = 4;
+  repeated double z_km = 5;
+  double duration_s = 6;        // 0 = while above the horizon mask within the table (at most 8 h)
+}
+
 message JogAxis {
   string axis = 1;
   double by_deg = 2;            // relative move, or
@@ -102,6 +115,7 @@ message TargetCommand {
     CalibrateCamera calibrate_camera = 9;
     Offsets add_offsets = 11;   // added to the current offsets (hand buttons while the loop runs)
     SolarSystemBody track_body = 12;
+    Ephemeris track_ephem = 13;
   }
   bool allow_clock_error = 10;  // satellites: track even if chrony's error bound is too large
 }

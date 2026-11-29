@@ -46,7 +46,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import adsb, astro, kinematics, planner, satcat, socrates
+from . import adsb, astro, kinematics, neo, planner, satcat, socrates
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -207,6 +207,9 @@ class Gateway:
         self.socrates = socrates.Socrates()
         self.adsb = adsb.AdsbSource(settings.adsb.source)
         self.sky = SkyOps(settings)  # Sky chart screen: sky_frame, sky_search, sky_object, sky_tonight
+        # NEO alerts (neo.py): feeds polled in a thread; alerts pushed to every GUI.
+        self.neo = neo.NeoFeeds(settings.neo)
+        self._neo_alerts: list[dict] = []
         self.clients: set[web.WebSocketResponse] = set()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.client: MountClient | None = None
@@ -510,6 +513,7 @@ class Gateway:
             await ws.send_str(json.dumps({"type": "status", **_msg_to_dict(self._latest_status)}))
         if self._track_msg:
             await ws.send_str(json.dumps(self._track_msg))
+        await ws.send_str(json.dumps(self._neo_alert_msg()))
         for msg in [*self._cameras.values(), *self._last_capture.values()]:
             await ws.send_str(json.dumps(msg))
         try:
@@ -605,7 +609,95 @@ class Gateway:
             return self._pass_preview(args)
         if op.startswith("sky_"):
             return self.sky.handle(op, args)
+        if op == "neo_list":
+            return self._neo_list(args)
+        if op == "neo_detail":
+            return self._neo_detail(args)
+        if op == "neo_track":
+            return self._neo_track(args)
         return False, f"unknown op '{op}'", None
+
+    # -- near-Earth objects (neo.py) ---------------------------------------------------------
+    def _neo_updated(self) -> None:
+        """Feed thread: push the alert list to every GUI when it changes."""
+        try:
+            al = self.neo.alerts()
+        except Exception:  # noqa: BLE001
+            log.exception("NEO alerts failed")
+            return
+        if al != self._neo_alerts:
+            self._neo_alerts = al
+            if self.loop:
+                self.loop.call_soon_threadsafe(self._broadcast, self._neo_alert_msg())
+
+    def _neo_alert_msg(self) -> dict:
+        return {"type": "neo_alerts", "level": self.settings.neo.alert_level, "alerts": self._neo_alerts}
+
+    def _neo_event(self, key: str) -> dict:
+        ev = next((e for e in self.neo.events() if e["key"] == key), None)
+        if ev is None:
+            raise ValueError(f"no NEO event '{key}' (gone from the feeds?)")
+        return ev
+
+    def _neo_list(self, args: dict):
+        """Events at min_priority or above (low | medium | high | critical), highest first, with
+        the altitude now where a rough position is known (NEOCP/Scout), and the feeds' state."""
+        lvl = neo.RANK.get(str(args.get("min_priority") or "low"), 0)
+        rows = [e for e in self.neo.events() if e["rank"] >= lvl]
+        site = self.settings.site
+        if site is not None:
+            now = time.time_ns()
+            pos = [e for e in rows if e.get("ra_deg") is not None and e.get("dec_deg") is not None]
+            if pos:
+                az, el = astro.observed_from_icrs(np.int64(now), site, np.radians([e["ra_deg"] for e in pos]),
+                                                  np.radians([e["dec_deg"] for e in pos]))
+                for e, a, h in zip(pos, np.atleast_1d(az), np.atleast_1d(el)):
+                    e["az_now_deg"], e["el_now_deg"] = round(math.degrees(a), 1), round(math.degrees(h), 1)
+        feeds = self.neo.feed_status()
+        bad = [k for k, v in feeds.items() if not v.get("ok")]
+        n = {k: sum(1 for e in rows if e["priority"] == k) for k in neo.LEVELS}
+        msg = (f"{len(rows)} events: {n['critical']} critical, {n['high']} high, {n['medium']} medium, {n['low']} low"
+               + (f"; feeds failing: {', '.join(bad)}" if bad else ""))
+        return True, msg, {"events": rows[:400], "feeds": feeds, "alerts": self._neo_alerts,
+                           "alert_level": self.settings.neo.alert_level}
+
+    def _neo_detail(self, args: dict):
+        """The event with its ephemeris as seen from the site: fetched in the background (Scout
+        takes up to a few minutes), so the reply may say pending; ask again."""
+        ev = self._neo_event(str(args.get("key", "")))
+        job = self.neo.ephemeris(ev)
+        out = {"event": ev, "state": job.state, "ephem_note": job.message}
+        if job.state == "ok" and self.settings.site is not None:
+            now = time.time_ns()
+            eph = job.ephem
+            out["sky"] = neo.sky_summary(self.settings.site, eph, now, self.settings.tracking.horizon_min_el_deg)
+            out["ephem_source"] = eph.source
+            out["fetched_ns"] = eph.fetched_ns
+            if eph.unc_arcmin is not None:
+                out["unc_arcmin_now"] = float(np.interp(now, eph.t_ns.astype(float), eph.unc_arcmin))
+                out["impact_fraction"] = eph.impact_fraction
+        msg = {"pending": f"fetching the ephemeris for {ev['des']}…", "ok": f"{ev['des']}: {job.message}",
+               "error": f"{ev['des']}: {job.message}"}[job.state]
+        return job.state != "error", msg, out
+
+    def _neo_track(self, args: dict):
+        """Track the event from its ephemeris (mount-svc applies the parallax: EphemTarget)."""
+        ev = self._neo_event(str(args.get("key", "")))
+        job = self.neo.ephemeris(ev)
+        if job.state != "ok":
+            return False, f"{ev['des']}: no ephemeris yet ({job.state}{': ' + job.message if job.message else ''})", None
+        eph, now = job.ephem, time.time_ns()
+        keep = (eph.t_ns >= now - 30 * 60 * NS) & (eph.t_ns <= now + 9 * 3600 * NS)
+        idx = np.flatnonzero(keep)
+        if len(idx) < 4:
+            return False, f"{ev['des']}: the ephemeris does not cover now (fetch again)", None
+        lo, hi = max(0, idx[0] - 1), min(len(eph.t_ns), idx[-1] + 2)
+        e = mpb.Ephemeris(name=ev["des"], duration_s=float(args.get("duration_s") or 0))
+        e.t_ns.extend(int(t) for t in eph.t_ns[lo:hi])
+        e.x_km.extend(float(v) for v in eph.xyz_km[lo:hi, 0])
+        e.y_km.extend(float(v) for v in eph.xyz_km[lo:hi, 1])
+        e.z_km.extend(float(v) for v in eph.xyz_km[lo:hi, 2])
+        return self._target(mpb.TargetCommand(track_ephem=e))
 
     def _pointing(self, args: dict):
         """Pointing model runs in mount-svc (svc/pointing): op start {mode, points, settle_s,
@@ -1016,6 +1108,10 @@ class Gateway:
             s.declare_subscriber(self.client.key("camera/*/centroid"), lambda smp: self._on_zenoh("centroid", smp.payload.to_bytes())),
         ]
         self._pump = asyncio.ensure_future(self._telemetry_pump())
+        if self.settings.neo.enabled:
+            self.neo.on_update = self._neo_updated
+            self._neo_updated()  # alerts from the disk cache right away
+            self.neo.start()
         self._runner = web.AppRunner(self.make_app())
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.host, self.port)
@@ -1024,6 +1120,7 @@ class Gateway:
 
     async def stop(self) -> None:
         self._pump.cancel()
+        self.neo.stop()
         for ws in list(self.clients):
             await ws.close()
         if self._runner:

@@ -13,6 +13,7 @@ from maxmount_svc.service import MountService
 
 from .test_e2e_mount_rt import served  # noqa: F401 - fixture
 from .test_satcat import SAMPLE
+from . import neo_sample
 
 
 @pytest.fixture
@@ -29,6 +30,7 @@ def stack(served):  # noqa: F811
 async def _session(settings, port):
     gw = Gateway(settings, host="127.0.0.1", port=port)
     gw.satcat = SatCatalog.from_text(SAMPLE, overrides=OVERRIDES)  # no download in tests
+    gw.neo = neo_sample.fake_feeds(settings)  # canned NEO feeds, no network
     await gw.start()
     return gw
 
@@ -537,3 +539,46 @@ def test_camera_relay(stack, tmp_path):
     finally:
         svc.close()
         cam_client.close()
+
+
+def test_neo_alerts_and_tracking(stack):
+    """NEO tab: alerts pushed on connect, the prioritised list, an ephemeris fetched in the
+    background (pending, then the sky as seen from the site), and tracking it from the table."""
+    settings = stack
+    port = 18000 + __import__("random").randint(2001, 3000)
+
+    async def run():
+        gw = await _session(settings, port)
+        try:
+            async with aiohttp.ClientSession() as http, http.ws_connect(f"http://127.0.0.1:{port}/ws") as ws:
+                al = await _recv_until(ws, lambda m: m["type"] == "neo_alerts")
+                assert {a["des"] for a in al["alerts"]} == {"TST0001", "2099 ZZ"} and al["level"] == "high"
+
+                async def ask(i, op, args):
+                    await ws.send_str(json.dumps({"type": "request", "id": i, "op": op, "args": args}))
+                    return await _recv_until(ws, lambda m: m["type"] == "reply" and m["id"] == i)
+
+                rep = await ask(1, "neo_list", {"min_priority": "medium"})
+                assert rep["ok"] and [e["des"] for e in rep["data"]["events"]] == ["TST0001", "2099 ZZ"], rep
+                assert "el_now_deg" in rep["data"]["events"][0]  # NEOCP/Scout: rough position known
+                key = rep["data"]["events"][1]["key"]
+                for i in range(100):
+                    rep = await ask(10 + i, "neo_detail", {"key": key})
+                    assert rep["ok"], rep
+                    if rep["data"]["state"] == "ok":
+                        break
+                    await asyncio.sleep(0.1)
+                sky = rep["data"]["sky"]
+                # Placed at EL when the feeds were made; the sky has turned a little since.
+                drift = (__import__("time").time_ns() - gw.neo.sample_now) / 1e9 * 15 / 3600
+                assert sky["el_deg"] == pytest.approx(neo_sample.EL, abs=0.05 + drift) and sky["up"]
+                rep = await ask(200, "neo_track", {"key": key, "duration_s": 120})
+                assert rep["ok"], rep
+                assert rep["data"]["plan"]["mode"] in ("normal", "flipped", "over_the_top")
+                st = await _recv_until(ws, lambda m: m["type"] == "status" and m["target_name"] == "2099 ZZ")
+                assert st["target_kind"] == "ephem"
+                rep = await ask(201, "stop", {})
+        finally:
+            await gw.stop()
+
+    asyncio.run(run())

@@ -10,7 +10,7 @@ import erfa
 import numpy as np
 from sgp4.api import SGP4_ERRORS, Satrec
 
-from . import astro
+from . import astro, skyframe
 from .config import Site
 
 
@@ -197,3 +197,47 @@ class Sampled:
              -(u + 1) * u * (u - 2) / 2, (u + 1) * u * (u - 1) / 6)
         v = w[0] * self._v[i - 1] + w[1] * self._v[i] + w[2] * self._v[i + 1] + w[3] * self._v[i + 2]
         return astro.enu_to_azel(v / np.linalg.norm(v, axis=-1, keepdims=True))
+
+
+class EphemTarget:
+    """A near-Earth object (or anything) from a tabulated astrometric geocentric ephemeris:
+    positions (km, ICRF axes) at UTC times, interpolated by a 4-point cubic in each coordinate,
+    then the same ERFA path as the planets (skyframe.topocentric: aberration, precession-
+    nutation, Earth rotation, the site's parallax) and refraction. Times outside the table are
+    clamped to its ends (the planner keeps to the table's span)."""
+
+    def __init__(self, site: Site, t_ns, xyz_km, name: str = "ephemeris"):
+        t = np.asarray(t_ns, dtype=np.int64)
+        x = np.asarray(xyz_km, dtype=float)
+        if t.ndim != 1 or len(t) < 4 or x.shape != (len(t), 3):
+            raise ValueError("an ephemeris needs at least 4 samples of (t, x, y, z)")
+        if np.any(np.diff(t) <= 0):
+            raise ValueError("ephemeris times must increase")
+        self.site, self.name, self.t, self.xyz = site, name, t, x
+        self.t0_ns, self.t1_ns = int(t[0]), int(t[-1])
+
+    def geocentric_km(self, t_ns):
+        t = np.clip(np.atleast_1d(np.asarray(t_ns, dtype=np.int64)), self.t0_ns, self.t1_ns)
+        i = np.clip(np.searchsorted(self.t, t, side="right") - 1, 1, len(self.t) - 3)
+        tt = self.t.astype(float)
+        nodes = [tt[i - 1], tt[i], tt[i + 1], tt[i + 2]]
+        tf = t.astype(float)
+        out = np.zeros((len(t), 3))
+        for j in range(4):  # Lagrange on the (non-uniform) nodes i-1 .. i+2
+            w = np.ones(len(t))
+            for k in range(4):
+                if k != j:
+                    w *= (tf - nodes[k]) / (nodes[j] - nodes[k])
+            out += w[:, None] * self.xyz[i + j - 1]
+        return out
+
+    def observed(self, t_ns):
+        scalar = np.ndim(t_ns) == 0
+        t = np.atleast_1d(np.asarray(t_ns, dtype=np.int64))
+        az, el, _d = skyframe.topocentric(self.geocentric_km(t) / skyframe.AU_KM, t, self.site)
+        el = skyframe.refract(el, self.site)
+        return (float(az[0]), float(el[0])) if scalar else (az, el)
+
+    def range_km(self, t_ns) -> float:
+        t = np.atleast_1d(np.asarray(t_ns, dtype=np.int64))
+        return float(skyframe.topocentric(self.geocentric_km(t) / skyframe.AU_KM, t, self.site)[2][0] * skyframe.AU_KM)

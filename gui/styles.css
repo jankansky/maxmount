@@ -266,3 +266,24 @@ label.imaging select { max-width: 330px; }
 .pointing [aria-label='Pointing points'] .tablewrap { max-height: 50vh; overflow-y: auto; }
 .pointing [aria-label='Pointing points'] thead th { position: sticky; top: 0; background: var(--panel); }
 .pointing .tablewrap tbody tr { cursor: default; }
+
+/* NEOs screen and alert banner (neo.js). */
+.neo-screen { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 12px; padding: 12px; align-items: start; }
+.neo-screen .tablewrap { max-height: calc(100vh - 210px); overflow-y: auto; }
+.neo-screen thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; }
+.neo-screen td.why { max-width: 320px; white-space: normal; }
+.neo-screen .head label { display: flex; gap: 6px; align-items: center; margin-left: auto; }
+.neo-screen h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 12px 0 4px; }
+.neo-screen .warn { color: var(--warn); }
+canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block; margin: 8px auto 4px; }
+.prio { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: var(--chip); color: var(--muted); }
+.prio.medium { color: var(--text); }
+.prio.high { background: var(--warn-bg); color: var(--warn); }
+.prio.critical { background: var(--stop); color: var(--stop-text); }
+.neo-alert { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 14px; font-size: 13px;
+  background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid var(--warn); }
+.neo-alert.critical { background: var(--stop); color: var(--stop-text); animation: neo-pulse 1.6s ease-in-out 4; }
+.neo-alert .grow { flex: 1; }
+.neo-alert .btn { min-height: 28px; }
+@keyframes neo-pulse { 50% { filter: brightness(1.35); } }
+@media (max-width: 900px) { .neo-screen { grid-template-columns: 1fr; } }

@@ -135,7 +135,14 @@ def body_topocentric(body: str, t_ns, site: Site):
     """Geometric topocentric (az, el, distance au) of a body: the geocentric direction through
     ERFA (aberration, precession-nutation, Earth rotation), then the observer's offset from the
     geocentre (parallax)."""
-    g = geocentric(body, t_ns)
+    return topocentric(geocentric(body, t_ns), t_ns, site)
+
+
+def topocentric(g, t_ns, site: Site):
+    """Geometric topocentric (az, el, distance au) from astrometric geocentric positions g
+    (au, ICRS axes, light time included; shape (..., 3)) at times t_ns: a solar-system body
+    here, or a near-Earth object from an ephemeris service (neo.py)."""
+    g = np.asarray(g, dtype=float)
     dist = np.linalg.norm(g, axis=-1)
     ra, dec = np.arctan2(g[..., 1], g[..., 0]), np.arcsin(g[..., 2] / dist)
     az, el = _geometric_azel(t_ns, site, ra, dec)

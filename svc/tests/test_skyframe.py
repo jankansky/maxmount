@@ -191,3 +191,23 @@ def test_sampled_target_matches_exact(site, which):
     assert s.name == exact.name
     out = t0 + 13 * 3600 * 10**9
     assert s.observed(np.int64(out)) == pytest.approx(exact.observed(np.int64(out)))
+
+
+def test_ephem_target_matches_the_moon(site):
+    """An EphemTarget fed the Moon's geocentric positions every 10 min (as a NEO ephemeris
+    service would give them) tracks where BodyTarget puts the Moon: interpolation and the
+    parallax (~1 deg for the Moon) are right."""
+    from maxmount_svc.targets import EphemTarget
+    t0 = time.time_ns()
+    tab = t0 + np.arange(-2, 40, dtype=np.int64) * 600 * 10**9
+    g_km = skyframe.geocentric("moon", tab) * skyframe.AU_KM
+    eph = EphemTarget(site, tab, g_km, name="Moon (table)")
+    moon = skyframe.BodyTarget(site, "moon")
+    t = t0 + np.arange(0, 6 * 3600, 37).astype(np.int64) * 10**9
+    a1, e1 = moon.observed(t)
+    a2, e2 = eph.observed(t)
+    assert np.degrees(astro.separation(a1, e1, a2, e2)).max() * 3600 < 0.05
+    d = eph.range_km(np.int64(t0))
+    assert 350_000 < d < 410_000
+    with pytest.raises(ValueError):
+        EphemTarget(site, tab[:3], g_km[:3])

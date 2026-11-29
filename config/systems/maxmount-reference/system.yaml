@@ -185,6 +185,21 @@ adsb:
   max_age_s: 10                       # hold the mount if the tracked aircraft's position is older
   max_track_s: 600
 
+# Near-Earth object alerts (NEOs screen; gateway neo.py): MPC NEO Confirmation Page, JPL Scout,
+# JPL close approaches and JPL Sentry, polled from the internet. Only the global lists and
+# designation queries go out; ephemerides are geocentric and the parallax is applied here, so
+# the site's position is never sent.
+neo:
+  enabled: true
+  poll_s: 600            # feed refresh
+  alert_level: high      # banner + sound for: critical | high | medium
+  close_ld: 1.0          # close approach within this many lunar distances: high
+  near_ld: 10.0          # ... within this: medium
+  cad_days: 30           # close approaches listed this far ahead
+  alert_days: 7          # ... alert when at most this far ahead
+  sentry_ps_min: -6.0    # Sentry objects listed from this Palermo value up
+  sentry_ps_high: -3.0   # ... high priority from here (Torino >= 1: critical)
+
 # Zenoh bridge (needs mount-rt built with -DMAXMOUNT_WITH_ZENOH=ON). Keys: maxmount/<site>/mount/...
 zenoh:
   site: lab

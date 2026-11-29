@@ -1,0 +1,80 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""NEO alerts (neo.py): feed parsing, priorities and alerts, and ephemerides turned into what
+the site sees, with canned feeds (tests/neo_sample.py, no network)."""
+import time
+
+import pytest
+
+from maxmount_svc import neo
+from maxmount_svc.config import NeoSettings, load_system
+
+from . import neo_sample
+
+
+@pytest.fixture
+def settings():
+    from pathlib import Path
+    return load_system(Path(__file__).resolve().parents[2] / "config/systems/sim-altaz/system.yaml")
+
+
+def _wait(job, timeout=30):
+    t = time.time()
+    while job.state == "pending" and time.time() - t < timeout:
+        time.sleep(0.05)
+    return job
+
+
+def test_priorities_and_alerts(settings):
+    calls = []
+    f = neo_sample.fake_feeds(settings, calls)
+    ev = {e["des"]: e for e in f.events()}
+    assert ev["TST0001"]["priority"] == "critical" and "Scout impact rating 2" in ev["TST0001"]["reasons"][0]
+    assert ev["TST0001"]["source"] == "MPC NEOCP + JPL Scout" and ev["TST0001"]["ephem"] == "scout"
+    assert ev["TST0002"]["priority"] == "low"
+    assert ev["2099 ZZ"]["priority"] == "high" and ev["2099 ZZ"]["ca_ld"] == pytest.approx(0.002 * neo.AU_LD)
+    assert ev["2099 ZY"]["priority"] == "low"  # 15.6 LD
+    assert ev["2099 ZX"]["priority"] == "low" and ev["2099 ZX"]["kind"] == "impact risk"
+    rows = f.events()
+    assert [e["priority"] for e in rows][:2] == ["critical", "high"]  # highest first
+    al = f.alerts()
+    assert {a["des"] for a in al} == {"TST0001", "2099 ZZ"}
+    assert {a["key"] for a in al} == {"neocp:TST0001@critical", f"{ev['2099 ZZ']['key']}@high"}
+    # Only global lists went out: no coordinates in any request.
+    assert all(not any(k in (p or {}) for k in ("lat", "lon", "obs-code", "SITE_COORD")) for _u, p in calls)
+    # Alert level critical: just the possible impactor.
+    f.cfg = NeoSettings(alert_level="critical")
+    assert [a["des"] for a in f.alerts()] == ["TST0001"]
+
+
+def test_cache_survives_restart(settings, tmp_path):
+    f = neo.NeoFeeds(settings.neo, cache_dir=tmp_path, fetch=neo_sample.make_fetch(settings.site))
+    f.refresh()
+
+    def offline(*_a):
+        raise OSError("offline")
+
+    g = neo.NeoFeeds(settings.neo, cache_dir=tmp_path, fetch=offline)
+    assert {e["des"] for e in g.events()} == {e["des"] for e in f.events()}
+    g.refresh()
+    assert not g.feed_status()["cad"]["ok"] and g.events()  # still listed from the cache
+
+
+@pytest.mark.parametrize("des", ["2099 ZZ", "TST0001"])
+def test_ephemeris_seen_from_the_site(settings, des):
+    """Horizons (known object) and Scout (NEOCP, sampled orbits) ephemerides give the object
+    where it is from the site, parallax included (0.01 au: ~10" here, up to a degree closer in)."""
+    f = neo_sample.fake_feeds(settings)
+    ev = next(e for e in f.events() if e["des"] == des)
+    job = _wait(f.ephemeris(ev))
+    assert job.state == "ok", job.message
+    sky = neo.sky_summary(settings.site, job.ephem, f.sample_now, settings.tracking.horizon_min_el_deg)
+    assert sky["az_deg"] == pytest.approx(neo_sample.AZ, abs=0.02)
+    assert sky["el_deg"] == pytest.approx(neo_sample.EL, abs=0.03)  # refraction ~1' at 50 deg
+    assert sky["range_km"] == pytest.approx(neo_sample.DIST_AU * neo.AU_KM, rel=1e-3)
+    assert 38 < sky["rate_stars_arcsec_min"] < 50  # 5 km/s across 1.5e6 km: 41"/min, plus the site's own motion
+    assert 5 < sky["rate_arcsec_s"] < 25  # the mount: mostly the sky's rotation
+    assert sky["up"] and sky["path"]
+    if des == "TST0001":
+        assert job.ephem.impact_fraction == pytest.approx(1 / 3)
+        assert "sampled orbit 1 of 3" in job.ephem.source
+    assert f.ephemeris(ev) is job  # cached

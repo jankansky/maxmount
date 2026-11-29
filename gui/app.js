@@ -8,6 +8,7 @@ import { pad, dms, hms, utc, dur, loadPref, savePref } from './lib/util.js';
 import { DrivesScreen } from './drives.js';
 import { SkyChartScreen } from './skychart.js';
 import { PointingScreen } from './pointing.js';
+import { NeoScreen, NeoAlertBanner } from './neo.js';
 
 
 const STATE = {
@@ -51,7 +52,7 @@ const fmtMag = (p) => (p.peak_mag == null ? null : `${p.mag_estimated ? '≈' : 
 const fmtAng = (a) => (a >= 60 ? `${(a / 60).toFixed(1)}′` : `${a < 10 ? Number(a).toFixed(1) : Math.round(a)}″`);
 const fmtSize = (p) => (p.ang_size_arcsec == null ? null : `${p.size_estimated ? '≈' : ''}${fmtAng(p.ang_size_arcsec)}`);
 const LIGHT_OPTS = [['any', 'any'], ['sunlit', 'sunlit'], ['dark_sky', 'sunlit, dark sky']];
-const SCREENS = [['sky', 'Sky chart'], ['passes', 'Passes'], ['track', 'Track'], ['drives', 'Drives'], ['pointing', 'Pointing model']];
+const SCREENS = [['sky', 'Sky chart'], ['passes', 'Passes'], ['neo', 'NEOs'], ['track', 'Track'], ['drives', 'Drives'], ['pointing', 'Pointing model']];
 const screenFromHash = () => { const h = location.hash.slice(1); return SCREENS.some(([id]) => id === h) ? h : 'track'; };
 const LATER = ['Sequences', 'Recordings', 'Calibration', 'Setup'];
 
@@ -1263,6 +1264,8 @@ function App() {
   const [now, setNow] = useState(Date.now());
   const history = useRef({ az: [], el: [], lat: [] });
   const [screen, setScreenState] = useState(screenFromHash);
+  const [neoAlerts, setNeoAlerts] = useState([]);
+  const [neoFocus, setNeoFocus] = useState(null);
   const events = useRef([]);
   const faults = useRef({});
   const prevTel = useRef(null);
@@ -1291,6 +1294,7 @@ function App() {
       onMessage: (m) => {
         if (m.type === 'hello') { setHello(m); setImaging(m.imaging || null); } else if (m.type === 'imaging') setImaging(m);
         else if (m.type === 'camera') setCameras((c) => ({ ...c, [m.camera_id]: m }));
+        else if (m.type === 'neo_alerts') setNeoAlerts(m.alerts || []);
         else if (m.type === 'centroid') {
           const h = history.current, k = `cen:${m.camera_id}`, t = Number(m.t_ns) / 1e9;
           const ok = m.state === 'locked' && m.dx != null && m.dy != null;
@@ -1359,6 +1363,11 @@ function App() {
     <${Header} theme=${theme} setTheme=${setTheme} line=${line} status=${status} tel=${tel} hello=${hello} connected=${connected}
       imaging=${imaging} send=${send}
       screen=${screen} setScreen=${setScreen} />
+    <${NeoAlertBanner} alerts=${neoAlerts} open=${(key) => { setNeoFocus(key); setScreen('neo'); }} />
+    <div class="neo-wrap" hidden=${screen !== 'neo'}>
+      <${NeoScreen} active=${screen === 'neo' && connected} ask=${ask} send=${send} hello=${hello} tel=${tel}
+        focus=${neoFocus} setFocus=${setNeoFocus} />
+    </div>
     <div class="sky-screen" hidden=${screen !== 'sky'}>
       <${SkyChartScreen} active=${screen === 'sky' && connected} hello=${hello} tel=${tel} status=${status}
         profile=${activeProfile(imaging)} send=${send} ask=${ask} />

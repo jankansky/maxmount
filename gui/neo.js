@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// NEOs screen: near-Earth objects from the MPC NEO Confirmation Page, JPL Scout, JPL close
+// approaches and JPL Sentry (gateway neo.py), prioritised; the selected object's ephemeris as
+// seen from the site (fetched in the background), and Go to & track. NeoAlertBanner shows on
+// every screen when an event reaches the alert level (system file neo.alert_level).
+import { html, useState, useEffect, useRef } from './vendor/preact-htm-standalone.module.js';
+import { Select } from './lib/ui.js';
+import { drawSky } from './lib/charts.js';
+import { utc, loadPref, savePref } from './lib/util.js';
+
+const LD_KM = 384400;
+const iso = (ns) => new Date(Number(ns) / 1e6).toISOString();
+const utcFull = (ns) => iso(ns).slice(0, 19).replace('T', ' ');   // 2026-12-04 00:35:00
+const utcDT = (ns) => iso(ns).slice(5, 16).replace('T', ' ');     // 12-04 00:35
+const PRIO_LABEL = { critical: 'CRITICAL', high: 'high', medium: 'medium', low: 'low' };
+const fmtDays = (dt) => (Math.abs(dt) < 1 ? `${(dt * 24).toFixed(1)} h` : `${dt.toFixed(1)} d`);
+
+function when(e, now) {
+  if (e.time_ns) {
+    const dt = (Number(e.time_ns) / 1e6 - now) / 86400e3;
+    return html`<span title=${utcFull(e.time_ns) + ' UTC'}>${utcDT(e.time_ns)} <span class="muted">(${dt >= 0 ? 'in ' + fmtDays(dt) : fmtDays(-dt) + ' ago'})</span></span>`;
+  }
+  if (e.kind === 'impact risk') return e.impact_years || '—';
+  return html`<span class="muted">on NEOCP now</span>`;
+}
+
+const links = (e) => {
+  const d = encodeURIComponent(e.des);
+  const l = [];
+  if (e.kind === 'unconfirmed NEO') {
+    l.push(['Scout', `https://cneos.jpl.nasa.gov/scout/#/object/${d}`]);
+    l.push(['NEOCP', 'https://www.minorplanetcenter.net/iau/NEO/toconfirm_tabular.html']);
+  } else {
+    l.push(['SBDB', `https://ssd.jpl.nasa.gov/tools/sbdb_lookup.html#/?sstr=${d}`]);
+    if (e.kind === 'impact risk') l.push(['Sentry', `https://cneos.jpl.nasa.gov/sentry/details.html#?des=${d}`]);
+  }
+  return l;
+};
+
+// ---- alerts ------------------------------------------------------------------------------------
+const ACK_KEY = 'neo_ack';
+const loadAck = () => new Set(loadPref(ACK_KEY, []));
+
+function beep() {
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    [0, 0.25, 0.5].forEach((t) => {
+      const o = ac.createOscillator(), g = ac.createGain();
+      o.frequency.value = 880; g.gain.value = 0.15;
+      o.connect(g); g.connect(ac.destination);
+      o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.15);
+    });
+    setTimeout(() => ac.close(), 1500);
+  } catch (e) { /* no audio */ }
+}
+
+// Banner across the top of every screen for unacknowledged alerts; a sound and (if allowed) a
+// desktop notification the first time each one appears. Acknowledged alerts are remembered in
+// this browser; a higher priority for the same object is a new alert.
+export function NeoAlertBanner({ alerts, open }) {
+  const [ack, setAck] = useState(loadAck);
+  const told = useRef(new Set());
+  const list = (alerts || []).filter((a) => !ack.has(a.key));
+  useEffect(() => {
+    const fresh = list.filter((a) => !told.current.has(a.key));
+    if (!fresh.length) return;
+    fresh.forEach((a) => told.current.add(a.key));
+    beep();
+    try {
+      if (window.Notification && Notification.permission === 'granted') {
+        for (const a of fresh) new Notification(`NEO ${a.priority}: ${a.des}`, { body: a.reasons.join('; '), tag: a.key });
+      }
+    } catch (e) { /* not available (needs https or localhost) */ }
+  });
+  if (!list.length) return null;
+  const acknowledge = (keys) => {
+    const s = new Set([...ack, ...keys]);
+    setAck(s);
+    savePref(ACK_KEY, [...s].slice(-500));
+  };
+  const a = list[0];
+  return html`<div class=${'neo-alert ' + a.priority} role="alert">
+    <b>NEO alert${list.length > 1 ? ` (${list.length})` : ''}:</b>
+    <span><b>${a.des}</b> · ${a.kind} · ${a.priority} · ${a.reasons.join('; ')}${a.time_ns ? ` · ${utcFull(a.time_ns)} UTC` : ''}</span>
+    <span class="grow"></span>
+    <button class="btn" onClick=${() => open(a.event)}>Show</button>
+    <button class="btn" onClick=${() => acknowledge([a.key])}>Acknowledge</button>
+    ${list.length > 1 && html`<button class="btn" onClick=${() => acknowledge(list.map((x) => x.key))}>Acknowledge all</button>`}
+  </div>`;
+}
+
+// ---- screen ------------------------------------------------------------------------------------
+export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
+  const [minPrio, setMinPrioState] = useState(loadPref('neo_min', 'medium'));
+  const [list, setList] = useState(null);
+  const [detail, setDetail] = useState(null);
+  const [reply, setReply] = useState(null);
+  const [now, setNow] = useState(Date.now());
+  const skyRef = useRef(null);
+  const setMinPrio = (v) => { setMinPrioState(v); savePref('neo_min', v); };
+  const sel = focus;
+
+  useEffect(() => {
+    if (!active) return undefined;
+    let live = true;
+    const get = async () => {
+      const r = await ask('neo_list', { min_priority: minPrio });
+      if (live) setList(r.ok ? { ...r.data, message: r.message } : { events: [], message: r.message });
+      setNow(Date.now());
+    };
+    get();
+    const id = setInterval(get, 60000);
+    return () => { live = false; clearInterval(id); };
+  }, [active, minPrio]);
+
+  // The selected event's ephemeris: poll while the gateway fetches it, then refresh each minute.
+  useEffect(() => {
+    if (!active || !sel) { setDetail(null); return undefined; }
+    let live = true, timer = null;
+    setDetail((d) => (d?.event?.key === sel ? d : { pending: true }));
+    const get = async () => {
+      const r = await ask('neo_detail', { key: sel });
+      if (!live) return;
+      setDetail(r.ok ? { ...r.data, message: r.message } : { error: r.message });
+      timer = setTimeout(get, r.ok && r.data.state === 'pending' ? 3000 : 60000);
+    };
+    get();
+    return () => { live = false; clearTimeout(timer); };
+  }, [active, sel]);
+
+  useEffect(() => {
+    if (!skyRef.current) return;
+    const s = detail?.sky;
+    drawSky(skyRef.current, {
+      maskEl: hello?.tracking?.horizon_min_el_deg ?? 10,
+      mount: tel?.sky ? [tel.sky.az_deg, tel.sky.el_deg] : null,
+      sun: tel?.sun ? [tel.sun.az_deg, tel.sun.el_deg] : null,
+      preview: s ? s.path.map((p) => [p.az_deg, p.el_deg, true]) : null,
+      points: s ? [{ az: s.az_deg, el: s.el_deg, label: detail.event.des, sel: true }] : null,
+      labels: ['', '+24 h'],
+    });
+  });
+
+  const events = list?.events || [];
+  const ev = detail?.event || events.find((e) => e.key === sel);
+  const s = detail?.sky;
+  const wf = hello?.widefield?.fov_deg;
+  const track = async () => {
+    setReply({ ok: true, message: 'planning…' });
+    setReply(await send('neo_track', { key: sel }));
+  };
+  const feeds = list?.feeds || {};
+  const feedLine = Object.entries(feeds).map(([k, v]) => `${k} ${v.ok ? `${v.n}` : 'failing'}${v.t ? ` (${Math.round((now / 1000 - v.t) / 60)} min ago)` : ''}`).join(' · ');
+  const row = (k, v) => html`<tr><th>${k}</th><td>${v}</td></tr>`;
+  const unc = detail?.unc_arcmin_now ?? ev?.unc_arcmin;
+
+  return html`<div class="neo-screen">
+    <section class="panel" aria-label="NEO events">
+      <div class="head"><h2>Near-Earth objects</h2>
+        <label class="small">Show <${Select} aria-label="Minimum priority" value=${minPrio} onChange=${setMinPrio}
+          options=${[['critical', 'critical only'], ['high', 'high and up'], ['medium', 'medium and up'], ['low', 'everything']]} /></label>
+        ${window.Notification && Notification.permission === 'default' && html`<button class="btn small" onClick=${() => Notification.requestPermission().then(() => setNow(Date.now()))}>Desktop notifications</button>`}
+      </div>
+      <span class="small">${list ? list.message : 'loading…'}${feedLine ? ` · feeds: ${feedLine}` : ''}</span>
+      <div class="tablewrap"><table>
+        <thead><tr><th>Priority</th><th>Object</th><th>Kind</th><th>When</th><th title="closest approach to Earth, lunar distances (LD)">Dist</th><th>V</th>
+          <th title="motion against the stars (Scout)">Rate</th><th title="1-sigma position uncertainty (Scout)">Unc.</th><th title="altitude now (rough position)">Alt</th><th>Why</th></tr></thead>
+        <tbody class="mono">
+          ${!events.length && html`<tr class="empty"><td colspan="10">${list ? 'Nothing at this priority.' : 'Loading…'}</td></tr>`}
+          ${events.map((e) => html`<tr class=${e.key === sel ? 'selected' : ''} tabindex="0" aria-selected=${e.key === sel}
+              onClick=${() => setFocus(e.key === sel ? null : e.key)} onKeyDown=${(k) => { if (k.key === 'Enter') setFocus(e.key); }}>
+            <td><span class=${'prio ' + e.priority}>${PRIO_LABEL[e.priority]}</span></td>
+            <td style="font-family:inherit"><b>${e.des}</b></td>
+            <td style="font-family:inherit">${e.kind}</td>
+            <td style="font-family:inherit">${when(e, now)}</td>
+            <td>${e.ca_ld != null ? `${Number(e.ca_ld).toFixed(e.ca_ld < 10 ? 2 : 1)}` : '—'}</td>
+            <td>${e.vmag != null ? Number(e.vmag).toFixed(1) : '—'}</td>
+            <td>${e.rate_arcsec_min != null ? `${Number(e.rate_arcsec_min).toFixed(1)}″/m` : '—'}</td>
+            <td>${e.unc_arcmin != null ? `${Number(e.unc_arcmin).toFixed(0)}′` : '—'}</td>
+            <td>${e.el_now_deg != null ? `${Number(e.el_now_deg).toFixed(0)}°` : '—'}</td>
+            <td class="why" style="font-family:inherit">${e.reasons.join('; ')}</td>
+          </tr>`)}
+        </tbody></table></div>
+    </section>
+    <div class="neo-side">
+      <section class="panel" aria-label="NEO details">
+        <div class="head"><h2>${ev ? ev.des : 'Selected'}</h2>${ev && html`<span class=${'prio ' + ev.priority}>${PRIO_LABEL[ev.priority]}</span>`}</div>
+        ${!ev ? html`<span class="small">Select an event to fetch its ephemeris and see it from the site.</span>` : html`
+          <table class="kv mono"><tbody>
+            ${row('Kind', `${ev.kind} · ${ev.source}`)}
+            ${row('Why', ev.reasons.join('; '))}
+            ${ev.time_ns && row('Closest', `${utcFull(ev.time_ns)} UTC · ${Number(ev.ca_ld).toFixed(2)} LD (${Math.round(ev.ca_ld * LD_KM).toLocaleString()} km)`)}
+            ${ev.kind === 'unconfirmed NEO' && ev.ca_ld != null && row('Closest', `may pass within ${Number(ev.ca_ld).toFixed(2)} LD`)}
+            ${ev.ip != null && row('Impact', `p = ${Number(ev.ip).toExponential(1)} · ${ev.impact_years} · Palermo ${Number(ev.ps_max).toFixed(2)} · Torino ${ev.ts_max}`)}
+            ${detail?.impact_fraction != null && row('Impactors', `${(detail.impact_fraction * 100).toFixed(1)}% of Scout's sampled orbits hit the Earth`)}
+            ${row('Size', `${ev.h != null ? `H ${Number(ev.h).toFixed(1)}` : ''}${ev.size ? ` · ${ev.size}` : ''}${ev.vmag != null ? ` · V ${Number(ev.vmag).toFixed(1)}` : ''}`)}
+            ${(ev.v_rel_km_s || ev.v_inf_km_s) && row('Speed', `${Number(ev.v_rel_km_s || ev.v_inf_km_s).toFixed(1)} km/s relative to Earth`)}
+            ${unc != null && row('Uncertainty', html`${Number(unc).toFixed(1)}′ (1σ)${wf ? (unc / 60 > Math.min(...wf) / 2 ? html` · <span class="warn">wider than the widefield finder</span>` : ' · inside the widefield finder') : ''}`)}
+            ${ev.n_obs && row('Observations', `${ev.n_obs} over ${Number(ev.arc_days || 0).toFixed(2)} d${ev.not_seen_days != null ? ` · last seen ${Number(ev.not_seen_days).toFixed(2)} d ago` : ''}`)}
+            ${row('Links', html`${links(ev).map(([t, u]) => html`<a href=${u} target="_blank" rel="noopener">${t}</a> `)}`)}
+          </tbody></table>
+          <h3 class="sub">From the site</h3>
+          ${detail?.pending || detail?.state === 'pending' ? html`<span class="small">Fetching the ephemeris${ev.ephem === 'scout' ? ' from JPL Scout (can take a minute or two)' : ' from JPL Horizons'}…</span>`
+            : detail?.error || detail?.state === 'error' ? html`<span class="small warn">${detail.error || detail.message}</span>`
+            : s && html`<table class="kv mono"><tbody>
+              ${row('Now', `az ${s.az_deg.toFixed(1)}° el ${s.el_deg.toFixed(1)}° · ${s.el_deg >= (hello?.tracking?.horizon_min_el_deg ?? 10) ? 'up' : 'below the mask'}`)}
+              ${row('Range', `${Math.round(s.range_km).toLocaleString()} km (${(s.range_km / LD_KM).toFixed(2)} LD) · parallax ${s.parallax_deg >= 0.1 ? s.parallax_deg.toFixed(2) + '°' : (s.parallax_deg * 3600).toFixed(0) + '″'}`)}
+              ${row('Motion', `${(s.rate_stars_arcsec_min).toFixed(1)}″/min against the stars · mount ${s.rate_arcsec_s.toFixed(1)}″/s`)}
+              ${row('Closest', `${utcDT(s.closest_ns)} UTC · ${Math.round(s.closest_km).toLocaleString()} km from the site`)}
+              ${row('Above mask', s.up.length ? html`${s.up.slice(0, 4).map((u) => html`${utcDT(u.rise_ns)}–${utc(u.set_ns).slice(0, 5)} (max ${u.max_el_deg.toFixed(0)}°)<br />`)}` : 'not within the ephemeris')}
+              ${row('Ephemeris', `${detail.ephem_source} · fetched ${utc(detail.fetched_ns)} UTC`)}
+            </tbody></table>`}
+          <canvas ref=${skyRef} class="neo-sky" role="img" aria-label="Sky dome: the object's path over the next 24 h, now, mount"></canvas>
+          <span class="small">North up, east left · solid: path over the ephemeris (up to 24 h) · dot: now · ring: mount</span>
+          <div class="toolbar">
+            <button class="btn primary" disabled=${!s || detail?.state !== 'ok'} onClick=${track}>Go to & track</button>
+          </div>
+          ${reply && html`<span class=${'small' + (reply.ok ? '' : ' warn')}>${reply.message}</span>`}
+        `}
+      </section>
+    </div>
+  </div>`;
+}
