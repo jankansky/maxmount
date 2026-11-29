@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Start, stop and check all maxmount components on the Pi with one command.
+#
+#   tools/mm start [NAME...]     start everything (or the named components), in order
+#   tools/mm stop [NAME...]      stop everything (reverse order), or the named components
+#   tools/mm restart [NAME...]   stop, then start
+#   tools/mm status              what is running (PID, uptime)
+#   tools/mm logs NAME           follow a component's log (Ctrl-C to stop following)
+#
+# Components (all simulated for now): rt (mount-rt, simulated drives), serve (mount-svc
+# tracking service), gui (web GUI on :8080), adsb (simulated ADS-B traffic), dslr, zwo and
+# widefield (simulated cameras). Each runs in the background, detached from the terminal, with
+# its output in ~/.local/state/maxmount/NAME.log. A component is found by its command line,
+# so stop/status also see ones started by hand in a terminal.
+#
+# Environment: SYS (system file, default config/systems/sim-altaz/system.yaml),
+# MM_RT_CPU (CPU for mount-rt's RT thread, default 3).
+set -u
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT" || exit 1
+SYS="${SYS:-config/systems/sim-altaz/system.yaml}"
+RT_CPU="${MM_RT_CPU:-3}"
+LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/maxmount"
+SVC="svc/.venv/bin/mount-svc"
+
+ORDER=(rt serve gui adsb dslr zwo widefield)
+
+# Command line for each component, and a pgrep -f pattern that finds it.
+cmd_of() {
+  case "$1" in
+    rt)        echo "build/rt/mount-rt --system $SYS --serve --rt-cpu $RT_CPU" ;;
+    serve)     echo "$SVC --system $SYS serve" ;;
+    gui)       echo "$SVC --system $SYS gui" ;;
+    adsb)      echo "$SVC --system $SYS adsb-sim" ;;
+    dslr)      echo "$SVC --system $SYS dslr --sim" ;;
+    zwo)       echo "$SVC --system $SYS zwo --sim" ;;
+    widefield) echo "$SVC --system $SYS widefield --sim" ;;
+    *) return 1 ;;
+  esac
+}
+pattern_of() {
+  case "$1" in
+    rt) echo 'mount-rt .*--serve' ;;
+    adsb) echo 'mount-svc .*--system [^ ]+ adsb-sim( |$)' ;;
+    *) echo "mount-svc .*--system [^ ]+ $1( |\$)" ;;
+  esac
+}
+pids_of() { pgrep -u "$USER" -f -- "$(pattern_of "$1")" | grep -vx "$$" || true; }
+
+check_names() {
+  for n in "$@"; do
+    cmd_of "$n" >/dev/null || { echo "mm: unknown component '$n' (one of: ${ORDER[*]})" >&2; exit 2; }
+  done
+}
+
+prepare() {
+  [ -f "$SYS" ] || { echo "mm: no system file $SYS" >&2; exit 1; }
+  [ -x build/rt/mount-rt ] || { echo "mm: build/rt/mount-rt not built (see README.md)" >&2; exit 1; }
+  [ -x "$SVC" ] || { echo "mm: $SVC missing (see svc/README.md)" >&2; exit 1; }
+  mkdir -p "$LOGDIR"
+}
+
+# The ADS-B simulator writes to adsb.source; the default /run/readsb is cleared at every boot.
+adsb_dir() {
+  local src
+  src="$(svc/.venv/bin/python -c 'import sys; from maxmount_svc.config import load_system; print(load_system(sys.argv[1]).adsb.source)' "$SYS" 2>/dev/null)"
+  src="${src:-/run/readsb/aircraft.json}"
+  case "$src" in http://*|https://*) return 0 ;; esac
+  local d; d="$(dirname "$src")"
+  [ -d "$d" ] && [ -w "$d" ] && return 0
+  if sudo -n install -d -o "$USER" "$d" 2>/dev/null; then
+    echo "  created $d"
+  else
+    echo "mm: $d is missing or not writable; run: sudo install -d -o \$USER $d" >&2
+    return 1
+  fi
+}
+
+start_one() {
+  local n="$1" p
+  p="$(pids_of "$n")"
+  if [ -n "$p" ]; then printf '  %-10s already running (pid %s)\n' "$n" "$(echo $p)"; return 0; fi
+  if [ "$n" = adsb ]; then adsb_dir || return 1; fi
+  local log="$LOGDIR/$n.log"
+  [ -f "$log" ] && mv -f "$log" "$log.1"
+  # setsid + nohup: keeps running after the ssh session ends.
+  # shellcheck disable=SC2046
+  setsid nohup $(cmd_of "$n") >"$log" 2>&1 </dev/null &
+  local pid=$!
+  sleep "$( [ "$n" = rt ] && echo 2 || echo 1 )"
+  if kill -0 "$pid" 2>/dev/null; then
+    printf '  %-10s started (pid %s)\n' "$n" "$pid"
+  else
+    printf '  %-10s FAILED to start; last lines of %s:\n' "$n" "$log"
+    tail -n 8 "$log" | sed 's/^/      /'
+    return 1
+  fi
+}
+
+stop_one() {
+  local n="$1" p
+  p="$(pids_of "$n")"
+  if [ -z "$p" ]; then printf '  %-10s not running\n' "$n"; return 0; fi
+  # SIGINT first: what Ctrl-C does, so each component shuts down the way it does by hand
+  # (mount-rt stops and disables the drives).
+  kill -INT $p 2>/dev/null
+  for _ in $(seq 1 50); do
+    sleep 0.2
+    [ -z "$(pids_of "$n")" ] && { printf '  %-10s stopped\n' "$n"; return 0; }
+  done
+  kill -TERM $(pids_of "$n") 2>/dev/null
+  sleep 2
+  if [ -n "$(pids_of "$n")" ]; then
+    kill -KILL $(pids_of "$n") 2>/dev/null
+    printf '  %-10s killed (did not stop on SIGINT/SIGTERM)\n' "$n"
+  else
+    printf '  %-10s stopped (SIGTERM)\n' "$n"
+  fi
+}
+
+status() {
+  printf '  %-10s %-8s %-10s %s\n' NAME PID UPTIME LOG
+  for n in "${ORDER[@]}"; do
+    local p; p="$(pids_of "$n" | head -1)"
+    if [ -n "$p" ]; then
+      printf '  %-10s %-8s %-10s %s\n' "$n" "$p" "$(ps -o etime= -p "$p" | tr -d ' ')" "$LOGDIR/$n.log"
+    else
+      printf '  %-10s %-8s\n' "$n" '-'
+    fi
+  done
+}
+
+reverse() { local i; for ((i = $# ; i > 0 ; i--)); do echo "${!i}"; done; }
+
+action="${1:-status}"; shift || true
+case "$action" in
+  start)
+    check_names "$@"; prepare
+    names=("$@"); [ ${#names[@]} -eq 0 ] && names=("${ORDER[@]}")
+    echo "starting with $SYS (logs in $LOGDIR)"
+    rc=0
+    for n in "${ORDER[@]}"; do
+      [[ " ${names[*]} " == *" $n "* ]] || continue
+      start_one "$n" || rc=1
+    done
+    if [[ " ${names[*]} " == *" gui "* ]] && [ -n "$(pids_of gui)" ]; then
+      echo "GUI: http://$(hostname).local:8080/"
+    fi
+    exit $rc ;;
+  stop)
+    check_names "$@"
+    names=("$@"); [ ${#names[@]} -eq 0 ] && names=("${ORDER[@]}")
+    for n in $(reverse "${ORDER[@]}"); do
+      [[ " ${names[*]} " == *" $n "* ]] && stop_one "$n"
+    done
+    exit 0 ;;
+  restart)
+    "$0" stop "$@"; exec "$0" start "$@" ;;
+  status)
+    status ;;
+  logs)
+    [ $# -eq 1 ] || { echo "usage: tools/mm logs NAME" >&2; exit 2; }
+    check_names "$1"
+    exec tail -n 50 -F "$LOGDIR/$1.log" ;;
+  -h|--help|help)
+    sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)
+    echo "usage: tools/mm start|stop|restart [NAME...] | status | logs NAME   (tools/mm help)" >&2
+    exit 2 ;;
+esac
