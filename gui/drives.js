@@ -355,6 +355,97 @@ function IdentResult({ res }) {
   </div>`;
 }
 
+// ---- controller design (gateway tuning.py) -------------------------------------------------------
+// From one or two measurements of an axis: a fitted plant model (checked against the controller in
+// use: predicted vs measured command -> position), then the highest speed-loop bandwidth meeting
+// the phase/gain margin, peak sensitivity, crossover and torque-noise limits, with notches at the
+// modes the loop reaches. Nothing is written to a drive; in the simulator a design can be tried.
+const fmt = (v, d = 1) => (v == null ? '—' : Number(v).toFixed(d));
+
+function DesignPlots({ d }) {
+  const lRef = useRef(null), gRef = useRef(null), cRef = useRef(null);
+  useEffect(() => {
+    if (!d?.proposed?.ok) return;
+    const p = d.proposed, cur = d.current;
+    const acc = cssVar('--accent') || '#4aa3ff', muted = cssVar('--muted'), ok = cssVar('--ok') || '#3c3';
+    const curves = (key) => [...(cur ? [{ label: 'current', color: muted, mag: cur[key] }] : []), { label: 'proposed', color: acc, mag: p[key] }];
+    drawBode(lRef.current, { freq: p.freq_hz, curves: curves('L_db'), aspect: 0.3, ylabel: '|L| dB',
+      marks: p.margins.crossover_hz ? [{ f: p.margins.crossover_hz, label: `${fmt(p.margins.crossover_hz)} Hz`, color: acc }] : [] });
+    drawBode(gRef.current, { freq: p.freq_hz, curves: curves('Gd_db'), aspect: 0.3, ylabel: 'rad/N m dB' });
+    if (d.model_check?.freq_hz) {
+      const mc = d.model_check;
+      drawBode(cRef.current, { freq: mc.freq_hz, aspect: 0.3, ylabel: 'dB', curves: [
+        { label: 'measured', color: muted, mag: mc.measured_db }, { label: 'model', color: ok, mag: mc.predicted_db }] });
+    }
+  }, [d]);
+  return html`<div class="identplots">
+    <h3>Loop gain |L| (broken at the torque)</h3><canvas ref=${lRef} role="img" aria-label="Loop gain"></canvas>
+    <h3>Torque disturbance → position (lower is stiffer)</h3><canvas ref=${gRef} role="img" aria-label="Disturbance response"></canvas>
+    ${d.model_check?.freq_hz && html`<h3>Model check: command → position with the current controller</h3>
+      <canvas ref=${cRef} role="img" aria-label="Model check"></canvas>`}
+  </div>`;
+}
+
+function DesignPanel({ res, name, list, ask, hello }) {
+  const [also, setAlso] = useState('');
+  const [t, setT] = useState({ pm: 45, gm: 8, ms_db: 6 });
+  const [d, setD] = useState(null);
+  const [busy, setBusy] = useState('');
+  useEffect(() => { setD(null); setAlso(''); }, [name]);
+  const others = list.filter((x) => x.axis === res.axis && x.name !== name);
+  const run = async () => {
+    setBusy('designing…');
+    const r = await ask('ident_design', { names: [name, ...(also ? [also] : [])], ...t });
+    setBusy(r.ok ? '' : r.message);
+    if (r.ok) setD(r.data);
+  };
+  const trySim = async () => {
+    const r = await ask('sim_servo', { axis: d.axis, controller: d.proposed.controller, inertia: d.plant.inertia, fs_hz: d.fs_hz });
+    setBusy(r.ok ? `${r.message} - measure again to compare with the prediction` : r.message);
+  };
+  const num = (k, label) => html`<label>${label} <input type="number" aria-label=${label} style="width:60px" value=${t[k]}
+    onChange=${(e) => setT({ ...t, [k]: Number(e.target.value) })} /></label>`;
+  const p = d?.proposed, cur = d?.current, pl = d?.plant;
+  const row = (label, k, dg = 1, unit = '') => html`<tr><th>${label}</th><td>${cur ? fmt(cur.margins[k], dg) + unit : '—'}</td><td>${p?.ok ? fmt(p.margins[k], dg) + unit : '—'}</td></tr>`;
+  const sim = (hello?.backend || '') === 'sim';
+  return html`<div class="design" aria-label="Controller design">
+    <h3>Controller design</h3>
+    <div class="toolbar">
+      <label>Also use <${Select} aria-label="Second measurement" value=${also} options=${[['', '—'], ...others.map((x) => [x.name, `${x.time_utc || x.name} · ${x.spec?.f_lo_hz}–${x.spec?.f_hi_hz} Hz`])]} onChange=${setAlso} /></label>
+      ${num('pm', 'PM °')} ${num('gm', 'GM dB')} ${num('ms_db', 'Ms dB')}
+      <button class="btn primary" onClick=${run}>Design</button>
+      ${sim && p?.ok && html`<button class="btn" onClick=${trySim} title="load the proposed controller into the simulated drive">Try in simulator</button>`}
+    </div>
+    ${busy && html`<span class="small">${busy}</span>`}
+    ${d && html`<div>
+      <div class="kv mono">
+        <span class="k">Model</span><span class="v">J ${pl.inertia} · delay ${fmt(pl.tau_s * 1000, 2)} ms · fit ${Object.entries(pl.fit_db).map(([k, v]) => `${k} ${v} dB`).join(', ')}</span>
+        ${d.model_check?.rms_db != null && html`<span class="k">Model check</span><span class=${'v' + (d.model_check.rms_db > 2 ? ' warn' : '')}>${d.model_check.rms_db} dB rms against the measured closed loop${d.model_check.rms_db > 2 ? ' - treat the design with care' : ''}</span>`}
+      </div>
+      <table class="mono small modes"><thead><tr><th>Mode Hz</th><th>ζ</th><th>load</th><th>motor</th></tr></thead><tbody>
+        ${pl.modes.map((m) => html`<tr><td>${m.freq_hz}</td><td>${m.zeta}</td><td>${m.load}</td><td>${m.motor}</td></tr>`)}
+      </tbody></table>
+      ${pl.notes?.length ? html`<ul class="small">${pl.notes.map((n) => html`<li>${n}</li>`)}</ul>` : ''}
+      ${p && !p.ok && html`<div class="small warn">${p.message}</div>`}
+      <table class="mono small margins"><thead><tr><th></th><th>current</th><th>proposed</th></tr></thead><tbody>
+        ${row('Crossover', 'crossover_hz', 1, ' Hz')} ${row('Phase margin', 'phase_margin_deg', 1, '°')} ${row('Gain margin', 'gain_margin_db', 1, ' dB')}
+        ${row('Peak sensitivity', 'ms_db', 1, ' dB')} ${row('Bandwidth (−3 dB)', 'bandwidth_hz', 1, ' Hz')}
+        ${row('Disturbance at 1 Hz', 'stiffness_db_1hz', 1, ' dB')} ${row('Torque noise rms', 'torque_noise_rms', 4)}
+      </tbody></table>
+      ${p?.ok && html`<table class="mono small gains"><thead><tr><th></th><th>kp_pos 1/s</th><th>kv</th><th>ki_speed 1/s</th><th>accel ff</th></tr></thead><tbody>
+          ${cur && html`<tr><th>current</th><td>${fmt(cur.controller.kp_pos, 2)}</td><td>${fmt(cur.controller.kv, 3)}</td><td>${fmt(cur.controller.ki_speed, 2)}</td><td>${fmt(cur.controller.accel_ff, 2)} J</td></tr>`}
+          <tr><th>proposed</th><td>${fmt(p.controller.kp_pos, 2)}</td><td>${fmt(p.controller.kv, 3)}</td><td>${fmt(p.controller.ki_speed, 2)}</td><td>${fmt(p.controller.accel_ff, 2)} J</td></tr>
+        </tbody></table>
+        <table class="mono small notches"><thead><tr><th>Filter</th><th>Hz</th><th>Q</th><th>A1</th><th>A2</th><th>B0</th><th>B1</th><th>B2</th></tr></thead><tbody>
+          ${p.controller.filters.map((f) => html`<tr><td>${f.type}${f.kept ? ' (kept)' : ''}</td><td>${f.freq_hz}</td><td>${f.q}</td>${['A1', 'A2', 'B0', 'B1', 'B2'].map((k) => html`<td>${f.ipos_hex[k]}</td>`)}</tr>`)}
+        </tbody></table>
+        ${d.kept_notches?.length ? html`<p class="small">Kept: existing notches with no measurable mode near them (a mode under a notch cannot be measured).</p>` : ''}
+        <p class="small">Gains are in load-side units (${res.torque_units}); kv is torque per rad/s at the load. Not written to the drive.</p>`}
+      <${DesignPlots} d=${d} />
+    </div>`}
+  </div>`;
+}
+
 function IdentPanel({ hello, tel, ask }) {
   const axes = (hello?.axes || []).filter((a) => a.commissioned);
   const [axis, setAxis] = useState('');
@@ -362,6 +453,7 @@ function IdentPanel({ hello, tel, ask }) {
   const [job, setJob] = useState(null);
   const [list, setList] = useState([]);
   const [shown, setShown] = useState(null);
+  const [shownName, setShownName] = useState('');
   const ax = axis || axes[0]?.name || '';
   const enabled = tel?.axes.find((a) => a.axis === ax)?.state === 'OPERATION_ENABLED';
   const refresh = async () => { const r = await ask('ident_list', {}); if (r.ok) setList(r.data); };
@@ -372,7 +464,7 @@ function IdentPanel({ hello, tel, ask }) {
       const r = await ask('ident_status', { job: job.id });
       if (r.ok) {
         setJob(r.data);
-        if (r.data.state === 'done') { setShown(r.data.result); refresh(); }
+        if (r.data.state === 'done') { setShown(r.data.result); setShownName(r.data.file); refresh(); }
       } else if (LINK_TROUBLE.test(r.message || '')) setJob({ ...job, link: r.message });
       else setJob({ ...job, state: 'error', progress: r.message });
     }, 1000);
@@ -386,7 +478,7 @@ function IdentPanel({ hello, tel, ask }) {
   };
   const field = (k, label, step) => html`<label>${label} <input type="number" step=${step} aria-label=${label} style="width:70px" value=${p[k]}
     onChange=${(e) => setP({ ...p, [k]: Number(e.target.value) })} /></label>`;
-  const load = async (name) => { const r = await ask('ident_get', { name }); if (r.ok) setShown(r.data); };
+  const load = async (name) => { const r = await ask('ident_get', { name }); if (r.ok) { setShown(r.data); setShownName(name); } };
   return html`<section class="panel ident" aria-label="Frequency response">
     <div class="head"><h2>Frequency response</h2><span class="small">system identification · the axis must be enabled</span></div>
     <div class="toolbar">
@@ -406,6 +498,7 @@ function IdentPanel({ hello, tel, ask }) {
       options=${[['', '—'], ...list.map((x) => [x.name, `${x.axis} ${x.time_utc || ''} · J ${x.inertia ?? '—'} · ${x.spec?.f_lo_hz}–${x.spec?.f_hi_hz} Hz${x.resonances?.length ? ' · ' + x.resonances.map(Math.round).join('/') + ' Hz' : ''}`])]}
       onChange=${(n) => n && load(n)} /></label></div>` : ''}
     ${shown && html`<${IdentResult} res=${shown} />`}
+    ${shown && shownName && html`<${DesignPanel} res=${shown} name=${shownName} list=${list} ask=${ask} hello=${hello} />`}
   </section>`;
 }
 

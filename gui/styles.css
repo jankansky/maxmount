@@ -318,3 +318,7 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .ident table.modes, .ident table.notches { border-collapse: collapse; margin: 6px 0; }
 .ident table.modes td, .ident table.modes th, .ident table.notches td, .ident table.notches th { padding: 2px 8px; text-align: right; border-bottom: 1px solid var(--line); }
 .ident table.modes td:first-child, .ident table.modes th:first-child { text-align: left; }
+.ident .design { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 8px; }
+.ident table.margins, .ident table.gains { border-collapse: collapse; margin: 6px 0; }
+.ident table.margins th, .ident table.margins td, .ident table.gains th, .ident table.gains td { padding: 2px 10px; text-align: right; border-bottom: 1px solid var(--line); }
+.ident table.margins th:first-child, .ident table.gains th:first-child { text-align: left; }

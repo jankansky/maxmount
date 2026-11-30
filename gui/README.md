@@ -346,6 +346,18 @@ For commissioning and maintenance.
     amplitude or the corner.
   - **Storage:** each result is saved in `~/.local/state/maxmount/ident/` and can be reloaded
     from **Earlier**.
+  - **Controller design** (from the result shown, plus optionally a second measurement, e.g. a
+    high-band pass), with targets for phase margin, gain margin and peak sensitivity:
+    - the fitted plant model: inertia, delay, modes with their participations, and fit error;
+    - a model check: the predicted closed loop with the current controller against the measured
+      one; above 2 dB rms, treat the design with care;
+    - current against proposed: crossover, margins, peak sensitivity, bandwidth, the torque
+      disturbance response at 1 Hz, and the torque noise from encoder quantization;
+    - gains in load-side units, and filters as iPOS BiQuads;
+    - plots: loop gain, disturbance response, and the model check.
+
+    In the simulator, **Try in simulator** loads the design into the simulated drive; measure
+    again to compare with the prediction. Nothing is written to a real drive.
 - **Event log:** state changes, faults and trips seen by this browser.
 
 ## Implementation

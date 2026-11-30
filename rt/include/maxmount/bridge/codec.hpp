@@ -11,12 +11,18 @@
 #include <vector>
 
 #include "maxmount/core/controller.hpp"
+#include "maxmount/sim/sim_plant.hpp"
 
 namespace maxmount::bridge {
 
 // Inbound message decoded into controller commands, or a reason it was rejected.
 struct Decoded {
     std::vector<Command> commands;
+    // A SimServo command (simulator only) does not go to the controller: it is handed to the
+    // bridge's sim_servo callback.
+    bool is_sim_servo = false;
+    int sim_axis = -1;
+    sim::SimServoUpdate sim_servo{};
     std::string error;  // empty = valid
     bool ok() const noexcept { return error.empty(); }
 };

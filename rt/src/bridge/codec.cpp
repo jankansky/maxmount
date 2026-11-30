@@ -169,6 +169,37 @@ Decoded decode_command(std::string_view bytes, const std::vector<std::string>& a
             c.excitation.corner_hz = std::max(0.0, e.corner_hz());
             break;
         }
+        case pb::MountCommand::kSimServo: {
+            const pb::SimServo& s = m.sim_servo();
+            const int idx = axis_index(s.axis(), axis_names, false);
+            if (idx < 0) {
+                d.error = "SimServo: unknown axis '" + s.axis() + "'";
+                return d;
+            }
+            if (s.filters_size() > sim::SimServoUpdate::kMaxFilters) {
+                d.error = "SimServo: at most 10 filters";
+                return d;
+            }
+            const double vals[] = {s.kp_pos(), s.kv(), s.ki_speed(), s.accel_ff()};
+            for (double v : vals) {
+                if (!std::isfinite(v) || v < 0) {
+                    d.error = "SimServo: gains must be finite and >= 0";
+                    return d;
+                }
+            }
+            d.is_sim_servo = true;
+            d.sim_axis = idx;
+            d.sim_servo.kp_pos = s.kp_pos();
+            d.sim_servo.kv = s.kv();
+            d.sim_servo.ki_speed = s.ki_speed();
+            d.sim_servo.accel_ff = s.accel_ff();
+            d.sim_servo.n_filters = s.filters_size();
+            for (int i = 0; i < s.filters_size(); ++i) {
+                const pb::BiquadCoeffs& b = s.filters(i);
+                d.sim_servo.filters[i] = {b.b0(), b.b1(), b.b2(), b.a1(), b.a2()};
+            }
+            return d;
+        }
         case pb::MountCommand::kStopExcitation:
             c.type = CommandType::StopExcitation;
             axis = m.stop_excitation().axis();

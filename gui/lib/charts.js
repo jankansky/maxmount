@@ -446,11 +446,14 @@ export function drawBode(canvas, { freq, curves, marks = [], aspect = 0.42, ylab
   if (!freq || freq.length < 2) return;
   const f0 = Math.min(...freq), f1 = Math.max(...freq);
   const lx0 = Math.log10(f0), lx1 = Math.log10(f1);
-  let lo = Infinity, hi = -Infinity;
-  for (const c of curves) {
-    c.mag.forEach((v, i) => { if (Number.isFinite(v) && (!c.good || c.good[i])) { lo = Math.min(lo, v); hi = Math.max(hi, v); } });
-  }
-  if (!Number.isFinite(lo)) { lo = -40; hi = 40; }
+  // Scale to the bulk of the data: notch zeros and integrators reach absurd levels at a few
+  // points. 1st..99.5th percentile, at most 120 dB tall.
+  const vals = [];
+  for (const c of curves) c.mag.forEach((v, i) => { if (Number.isFinite(v) && (!c.good || c.good[i])) vals.push(v); });
+  vals.sort((a, b) => a - b);
+  let lo = vals.length ? vals[Math.floor(0.01 * (vals.length - 1))] : -40;
+  let hi = vals.length ? vals[Math.floor(0.995 * (vals.length - 1))] : 40;
+  lo = Math.max(lo, hi - 120);
   const { ticks } = niceTicks(Math.floor(lo / 10) * 10, Math.ceil(hi / 10) * 10, 5);
   const ymin = ticks[0], ymax = ticks[ticks.length - 1] > ymin ? ticks[ticks.length - 1] : ymin + 10;
   const X = (f) => L + pw * (Math.log10(f) - lx0) / (lx1 - lx0);

@@ -167,6 +167,15 @@ def test_drives_screen(gui_url):
         assert 0.45 < j < 0.65, text
         assert fr.locator("canvas").count() == 2
         assert fr.get_by_label("Earlier measurements").count() == 1
+        # Controller design from that measurement, then tried in the simulated drive.
+        des = fr.locator("[aria-label='Controller design']")
+        des.get_by_role("button", name="Design").click()
+        page.wait_for_function("() => document.querySelector(\"[aria-label='Controller design'] table.margins\")", timeout=60000)
+        dt = des.text_content()
+        assert "Phase margin" in dt and "proposed" in dt and "Model check" in dt, dt
+        assert des.locator("canvas").count() == 3
+        des.get_by_role("button", name="Try in simulator").click()
+        page.wait_for_function("() => document.querySelector(\"[aria-label='Controller design']\").textContent.includes('simulated servo updated')", timeout=10000)
         if os.environ.get("MAXMOUNT_SHOT_IDENT"):
             fr.screenshot(path=os.environ["MAXMOUNT_SHOT_IDENT"])
 

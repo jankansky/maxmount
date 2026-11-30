@@ -174,3 +174,30 @@ TEST_F(ExciteTest, StopExcitation) {
     ctl->post({CommandType::StopExcitation, kAllAxes, {}});
     EXPECT_EQ(step(2).axes[0].flags & axis_flags::Exciting, 0);
 }
+
+TEST(SimPlant, ServoUpdateIsTakenUpOnTheNextCycle) {
+    sim::SimPlantParams p;
+    p.inertia = 0.3;
+    p.counts_per_rad = 1e6;
+    p.kp_pos = 20;
+    p.kv = 10;
+    sim::SimPlant plant(p, kDt);
+    plant.reset(0.0);
+    sim::SimServoUpdate u;
+    u.kp_pos = 5;
+    u.kv = 2;
+    u.ki_speed = 3;
+    u.accel_ff = 0.5;
+    u.n_filters = 2;
+    u.filters[0] = sim::biquad_notch(100, 1, 1000);
+    u.filters[1] = sim::biquad_lowpass(200, 0.7, 1000);
+    ASSERT_TRUE(plant.request_servo(u));
+    EXPECT_FALSE(plant.request_servo(u));  // the first one has not been taken yet
+    plant.servo(0.0);
+    EXPECT_EQ(plant.params().kp_pos, 5);
+    EXPECT_EQ(plant.params().kv, 2);
+    EXPECT_NEAR(plant.params().accel_ff, 0.5 / 0.3, 1e-12);  // absolute in the update
+    EXPECT_EQ(plant.params().filters.size(), 2u);
+    EXPECT_NEAR(plant.params().filters[0].a1, sim::biquad_notch(100, 1, 1000).a1, 1e-15);
+    EXPECT_TRUE(plant.request_servo(u));
+}

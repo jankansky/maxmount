@@ -35,6 +35,7 @@ message MountCommand {
     ClearTrajectory clear_trajectory = 5;
     Excite excite = 6;
     StopExcitation stop_excitation = 7;
+    SimServo sim_servo = 8;
   }
 }
 
@@ -72,6 +73,25 @@ message Excite {
 }
 message StopExcitation {
   string axis = 1;  // empty = all axes
+}
+// Simulator only: new servo settings for a simulated axis (axes[].sim), to try a controller
+// design. Load-side SI units as in system.yaml sim.servo, except accel_ff, which is absolute
+// (N m per rad/s^2, i.e. the inertia the feedforward assumes); filters are BiQuad coefficients
+// at the cycle rate (a0 = 1), at most 10. Rejected on hardware.
+message SimServo {
+  string axis = 1;
+  double kp_pos = 2;
+  double kv = 3;
+  double ki_speed = 4;
+  double accel_ff = 5;
+  repeated BiquadCoeffs filters = 6;
+}
+message BiquadCoeffs {
+  double b0 = 1;
+  double b1 = 2;
+  double b2 = 3;
+  double a1 = 4;
+  double a2 = 5;
 }
 
 // accepted = the command passed validation and was queued for the controller; its effect

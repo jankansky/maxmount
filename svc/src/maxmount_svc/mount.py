@@ -148,6 +148,17 @@ class MountClient:
     def stop_excitation(self, axis: str = "") -> tuple[bool, str]:
         return self._simple("stop_excitation", axis)
 
+    def sim_servo(self, axis: str, kp_pos: float, kv: float, ki_speed: float, accel_ff_abs: float,
+                  filters: list[dict]) -> tuple[bool, str]:
+        """Simulator only: new servo settings for a simulated axis (accel_ff_abs in N m per
+        rad/s^2; filters as {b0, b1, b2, a1, a2})."""
+        m = mpb.MountCommand()
+        s = m.sim_servo
+        s.axis, s.kp_pos, s.kv, s.ki_speed, s.accel_ff = axis, kp_pos, kv, ki_speed, accel_ff_abs
+        for c in filters:
+            s.filters.add(b0=c["b0"], b1=c["b1"], b2=c["b2"], a1=c["a1"], a2=c["a2"])
+        return self.command(m)
+
     def raw_subscriber(self, callback):
         """Every-cycle telemetry (mount-rt zenoh.publish_raw): callback(MountTelemetryBatch).
         Returns the subscriber; undeclare() it when done."""

@@ -17,6 +17,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <vector>
 
@@ -65,6 +66,16 @@ struct SimPlantParams {
     std::uint64_t seed = 1;
 };
 
+// New servo settings for a running plant (controller design trials in the simulator).
+// accel_ff here is absolute (N m per rad/s^2): a design knows the identified inertia, not the
+// simulator's.
+struct SimServoUpdate {
+    static constexpr int kMaxFilters = 10;  // like the iPOS
+    double kp_pos = 0.0, kv = 0.0, ki_speed = 0.0, accel_ff = 0.0;
+    int n_filters = 0;
+    std::array<Biquad, kMaxFilters> filters{};
+};
+
 // Adds a two-mass belt mode (and its inertia) to p.
 void add_two_mass(SimPlantParams& p, double motor_inertia, double load_inertia, double stiffness, double zeta);
 
@@ -75,6 +86,9 @@ public:
     void reset(double load_counts);  // at rest at this position
     void servo(double target_counts) noexcept;  // one bus cycle under position control
     void brake() noexcept;                      // power stage off: the brake holds the axis
+    // Any thread: queue new servo settings, taken up at the start of the next servo() call
+    // (lock-free; false if the previous update has not been taken yet).
+    bool request_servo(const SimServoUpdate& u) noexcept;
 
     // Encoder readings (with noise) as the drive sees them at the end of the last cycle.
     double load_counts() const noexcept { return meas_load_; }
@@ -111,6 +125,9 @@ private:
     double torque_ = 0.0;
     double meas_load_ = 0.0, meas_motor_ = 0.0;
     std::uint64_t rng_ = 1;
+    SimServoUpdate pending_{};
+    std::atomic<bool> has_pending_{false};
+    void take_pending() noexcept;
 };
 
 }  // namespace maxmount::sim

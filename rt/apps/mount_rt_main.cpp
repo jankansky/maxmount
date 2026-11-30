@@ -393,6 +393,15 @@ private:
             }
             return {};
         };
+        if (!hardware()) {
+            // Zenoh thread: the plant takes the update up on its next cycle (lock-free).
+            o.sim_servo = [this](int axis, const sim::SimServoUpdate& u) -> std::string {
+                auto* simbus = dynamic_cast<sim::SimFieldbus*>(bus_.get());
+                if (!simbus || axis < 0 || static_cast<std::size_t>(axis) >= sys_.axes.size()) return "no such simulated axis";
+                if (!sys_.axes[axis].has_sim) return "axis '" + sys_.axes[axis].axis.name + "' has no sim plant";
+                return simbus->request_servo(static_cast<std::size_t>(axis), u) ? "" : "previous update still pending";
+            };
+        }
         try {
             bridge_ = std::make_unique<bridge::ZenohBridge>(o);
             bridge_->start();

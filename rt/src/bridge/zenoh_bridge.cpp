@@ -86,6 +86,12 @@ struct ZenohBridge::Impl {
                                    opt.axis_names);
         if (!d.ok()) return {false, d.error};
         if (!opt.accept_commands) return {false, opt.reject_reason};
+        if (d.is_sim_servo) {
+            if (!opt.sim_servo) return {false, "SimServo: only the simulator accepts servo settings"};
+            const std::string why = opt.sim_servo(d.sim_axis, d.sim_servo);
+            return why.empty() ? std::pair<bool, std::string>{true, "simulated servo updated"}
+                               : std::pair<bool, std::string>{false, why};
+        }
 
         std::lock_guard lock(mu);
         const Command& c = d.commands.front();

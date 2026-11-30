@@ -55,6 +55,9 @@ SimPlant::SimPlant(SimPlantParams p, double dt) : p_(std::move(p)), dt_(dt) {
         modes_.push_back(s);
     }
     fstate_.assign(p_.filters.size(), {0.0, 0.0, 0.0, 0.0});
+    // Room for a servo update without allocating on the real-time thread.
+    p_.filters.reserve(SimServoUpdate::kMaxFilters);
+    fstate_.reserve(SimServoUpdate::kMaxFilters);
     rng_ = p_.seed ? p_.seed : 1;
     measure();
 }
@@ -135,7 +138,31 @@ void SimPlant::propagate(double torque) noexcept {
     }
 }
 
+bool SimPlant::request_servo(const SimServoUpdate& u) noexcept {
+    if (has_pending_.load(std::memory_order_acquire)) return false;
+    pending_ = u;
+    has_pending_.store(true, std::memory_order_release);
+    return true;
+}
+
+void SimPlant::take_pending() noexcept {
+    if (!has_pending_.load(std::memory_order_acquire)) return;
+    const SimServoUpdate& u = pending_;
+    p_.kp_pos = u.kp_pos;
+    p_.kv = u.kv;
+    p_.ki_speed = u.ki_speed;
+    p_.accel_ff = u.accel_ff / p_.inertia;  // stored as a fraction of the inertia
+    p_.filters.clear();
+    fstate_.clear();
+    for (int i = 0; i < std::min(u.n_filters, SimServoUpdate::kMaxFilters); ++i) {
+        p_.filters.push_back(u.filters[i]);  // within the reserved capacity: no allocation
+        fstate_.push_back({0.0, 0.0, 0.0, 0.0});
+    }
+    has_pending_.store(false, std::memory_order_release);
+}
+
 void SimPlant::servo(double target_counts) noexcept {
+    take_pending();
     const double target = target_counts / p_.counts_per_rad;
     if (!have_target_) {
         prev_target_ = target;

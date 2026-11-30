@@ -32,6 +32,7 @@ public:
 
     void set_plant(const SimPlantParams& plant, double dt_s);
     const SimPlant* plant() const noexcept { return plant_.get(); }
+    bool request_servo(const SimServoUpdate& u) noexcept { return plant_ && plant_->request_servo(u); }
 
     void step(const Cia402Outputs& out, double dt_s) noexcept;
     void inject_fault(std::uint16_t error_code) noexcept;
@@ -82,6 +83,10 @@ public:
 
     SimCia402Drive& drive(std::size_t i) { return drives_[i]; }
     void set_plant(std::size_t i, const SimPlantParams& plant) { drives_.at(i).set_plant(plant, cycle_s_); }
+    // Any thread: new servo settings for drive i's plant (false: no plant, or one is pending).
+    bool request_servo(std::size_t i, const SimServoUpdate& u) noexcept {
+        return i < drives_.size() && drives_[i].request_servo(u);
+    }
 
 private:
     double cycle_s_;

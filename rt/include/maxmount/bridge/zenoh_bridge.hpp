@@ -31,6 +31,9 @@ struct BridgeOptions {
     // Extra check for each accepted command, called on a Zenoh thread with the latest
     // telemetry sample. Return a non-empty reason to reject. Not called for PushPoint.
     std::function<std::string(const Command&, const TelemetrySample&)> validate;
+    // Simulator only: applies a SimServo command (axis index, update). Returns an empty string
+    // on success, else the reason. Unset on hardware: SimServo is then refused.
+    std::function<std::string(int, const sim::SimServoUpdate&)> sim_servo;
     std::size_t max_pending = 20000;      // queued commands before new input is refused
     nanos telemetry_period = 20'000'000;  // mount/telemetry rate (50 Hz)
     std::size_t raw_batch = 50;           // samples per mount/telemetry/raw message

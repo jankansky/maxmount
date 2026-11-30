@@ -94,10 +94,34 @@ exciting.
   or a two-mass belt) behind a model of the iPOS servo, with filters and feedforward. The whole
   chain is tested end to end without hardware.
 
+**Controller design** (`tuning.py`):
+- **Plant model:** a rigid inertia plus the identified modes and a delay, fitted to one or two
+  measurements on the well-measured points.
+  - Both encoders share the modes; each has its own participations.
+  - A collocated encoder's non-positive modes are dropped.
+  - Motor-side participations come from antiresonances when the motor encoder is too coarse.
+- **Controller model:** the drive's slow loop, in z at the loop rate: position P, speed PI on
+  the backward-difference motor velocity, velocity and acceleration feedforward, BiQuads, and one
+  sample from position to torque.
+- **Analysis:** margins and the peak sensitivity with the loop broken at the torque, plus the
+  closed loop and the torque disturbance → position response.
+- **Model check:** the current controller's predicted closed loop is compared with the measured
+  one.
+- **Automatic design:** the highest speed-loop bandwidth (kv = J·ω, ki = ω/5, kp = ω/4,
+  acceleration feedforward = J) that meets:
+  - phase margin, gain margin and peak sensitivity;
+  - a crossover of at most fs/8;
+  - a limit on the torque noise from encoder quantization (which is what limits a coarse motor
+    encoder).
+- **Filters in the design:** notches where the loop reaches a mode, an optional low-pass, and
+  existing notches kept where a torque dropout shows no mode (one may hide under them).
+- **In the simulator:** a design can be loaded into the simulated drive (`MountCommand.sim_servo`)
+  and measured again. In the tests the measurement matches the prediction to about 0.15 dB (el)
+  and 1.5 dB (az).
+
 Next steps: verify the BX-CAT drive memory map (0x2064/0x2066 against the archived F514 addresses
-in `hardware/easymotion/`); design gains and filters against the measured plant (loop margins
-from the measured plant times the controller model); write them to drive RAM to test, then to
-EEPROM.
+in `hardware/easymotion/`) and the conversion from load-side gains to iPOS units; then write the
+gains and filters to drive RAM to test, and to EEPROM.
 
 ## Targets and tracking
 

@@ -48,7 +48,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import acquire, adsb, astro, ident, kinematics, neo, neomeasure, planner, satcat, socrates
+from . import acquire, adsb, astro, ident, kinematics, neo, neomeasure, planner, satcat, socrates, tuning
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -678,6 +678,10 @@ class Gateway:
             if not name.endswith(".json") or not p.is_file():
                 return False, f"no result '{name}'", None
             return True, name, json.loads(p.read_text())
+        if op == "ident_design":
+            return self._ident_design(args)
+        if op == "sim_servo":
+            return self._sim_servo(args)
         if op == "neo_synth":
             if self.settings.backend != "sim":
                 return False, "synthetic frames are for the simulator only", None
@@ -761,10 +765,60 @@ class Gateway:
             d["result"] = job.result
         return True, job.progress, d
 
+    def _ident_design(self, args: dict):
+        """Controller design from saved measurements of one axis (tuning.py). The current
+        controller is the simulator's (sim backend) or args.current; quantisation and the
+        torque-noise limit come from the system file."""
+        names = [Path(str(n)).name for n in (args.get("names") or []) if str(n).endswith(".json")]
+        results = []
+        for n in names:
+            p = self.ident_dir / n
+            if not p.is_file():
+                return False, f"no result '{n}'", None
+            results.append(json.loads(p.read_text()))
+        if not results:
+            return False, "choose a measurement", None
+        axis = results[0]["axis"]
+        info = next((a for a in self.settings.axes_info if a.get("name") == axis), {}) or {}
+        sim = info.get("sim") or {}
+        fs = float(results[0].get("fs_hz") or 1000.0)
+        current = args.get("current") or None
+        if current is None and self.settings.backend == "sim" and sim.get("servo"):
+            current = {**sim["servo"], "filters": sim.get("filters") or []}
+        cpr = float(info.get("counts_per_rev") or 0)
+        mcpr = float(info.get("motor_counts_per_rev") or sim.get("motor_counts_per_rev") or 0)
+        quant = {"load": 2 * math.pi / cpr if cpr else None, "motor": 2 * math.pi / mcpr if mcpr else None}
+        noise_max = args.get("noise_max")
+        if noise_max is None and (sim.get("servo") or {}).get("torque_limit"):
+            noise_max = 0.02 * float(sim["servo"]["torque_limit"])
+        try:
+            out = tuning.run(results, fs, current, pm=float(args.get("pm", 45)), gm=float(args.get("gm", 8)),
+                             ms_db=float(args.get("ms_db", 6)), delay_samples=float(args.get("delay_samples", 1.0)),
+                             quant=quant, noise_max=None if noise_max is None else float(noise_max))
+        except ValueError as e:
+            return False, str(e), None
+        out["sources"] = names
+        out["time_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        out["simulator"] = self.settings.backend == "sim"
+        self.ident_dir.mkdir(parents=True, exist_ok=True)
+        name = f"design_{axis}_{time.strftime('%Y%m%d_%H%M%S', time.gmtime())}.json"
+        (self.ident_dir / name).write_text(json.dumps(out, default=float))
+        out["file"] = name
+        return True, f"{axis}: {out['proposed']['message']}", json.loads(json.dumps(out, default=float))
+
+    def _sim_servo(self, args: dict):
+        if self.settings.backend != "sim":
+            return False, "only the simulator takes servo settings from here", None
+        axis = str(args.get("axis", ""))
+        ok, msg = tuning.apply_to_sim(self.client, axis, args.get("controller") or {}, float(args.get("inertia") or 0),
+                                      float(args.get("fs_hz") or 1000.0))
+        return ok, f"{axis}: {msg}", None
+
     def _ident_list(self) -> list[dict]:
         out = []
         if self.ident_dir.is_dir():
-            for p in sorted(self.ident_dir.glob("*.json"), key=lambda q: q.stat().st_mtime, reverse=True)[:50]:
+            files = [q for q in self.ident_dir.glob("*.json") if not q.name.startswith("design_")]  # measurements only
+            for p in sorted(files, key=lambda q: q.stat().st_mtime, reverse=True)[:50]:
                 try:
                     r = json.loads(p.read_text())
                 except (OSError, ValueError):
