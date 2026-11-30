@@ -1,93 +1,241 @@
 # maxmount
 
-An open-source observatory control system for EtherCAT-driven telescope mounts, built for
-high-rate tracking of LEO satellites as well as astronomical targets. A Raspberry Pi with a
-PREEMPT_RT kernel acts as the EtherCAT master and observatory computer; a web GUI provides
-remote control.
+An open-source observatory control system for EtherCAT-driven alt-az telescope mounts. It is
+built for high-rate tracking of LEO satellites, aircraft and near-Earth objects, as well as stars,
+planets and deep-sky targets.
 
-> **Status:** early development. The real-time controller runs against a simulated CiA 402
-> drive on any POSIX machine. On the reference Pi 4 the SOEM EtherCAT backend brings a
-> Technosoft iPOS4808 to OP at 1 kHz with distributed clocks (monitor mode). Powered motion on
-> hardware awaits axis commissioning. The Zenoh bridge (`--serve`) accepts trajectories and
-> commands and publishes telemetry. `mount-svc` (Python, [`svc/`](svc/README.md)) plans and
-> tracks stars and satellites through it. A web GUI ([`gui/`](gui/README.md)) runs the Track
-> screen through the gateway `mount-svc gui`. Camera services are not written yet.
+A Raspberry Pi 4 with a PREEMPT_RT kernel is the EtherCAT master and the observatory computer.
+A browser GUI runs the whole system over the local network.
 
-## Architecture in one paragraph
+> **Status:**
+> - **On hardware:** the SOEM EtherCAT backend brings the reference mount's Technosoft iPOS4808
+>   BX-CAT drives to OP at 1 kHz with distributed clocks, in monitor mode. Powered motion on
+>   hardware waits for the drives to be commissioned
+>   ([`hardware/commissioning.md`](hardware/commissioning.md)).
+> - **In the simulator:** everything else runs end to end today: a simulated mount with
+>   realistic axis dynamics and simulated cameras. All the screenshots below are from it.
 
-`mount-rt` (C++20) runs a 1 kHz CiA 402 Cyclic Synchronous Position (CSP) loop on an isolated
-CPU core. It receives time-tagged position/velocity trajectory points from `mount-svc`
-(Python: astrometry, SGP4, pointing model, pass planner), interpolates them with cubic Hermite
-splines, applies soft limits and rate limits, and streams telemetry. Services communicate over
-[Zenoh](https://zenoh.io). Hardware specifics live in configuration files and small plugins, so
-the same code can drive other CiA 402 EtherCAT drives and mount geometries. See
-[`docs/`](docs/) for the full design.
+## Features
+
+### Real-time mount control (`mount-rt`, C++20)
+- **Control loop:** a 1 kHz CiA 402 Cyclic Synchronous Position (CSP) loop on an isolated CPU
+  core, with `SCHED_FIFO` priority, locked memory and no allocation in the loop.
+- **Trajectories:** time-tagged position/velocity points are interpolated with cubic Hermite
+  splines and aligned to UTC.
+- **Safety:** soft limits with a braking envelope, velocity and acceleration limits,
+  azimuth cable-wrap accounting, and a following-error trip. Drive faults are decoded,
+  including the Technosoft Motion Error Register.
+- **EtherCAT through SOEM**, configured from drive descriptor files: PDO mapping, startup SDOs
+  and diagnostics. Distributed clocks, and a monitor mode that never enables the drives.
+- **Zenoh bridge:** accepts trajectories and commands, and publishes 50 Hz telemetry plus
+  every-cycle raw telemetry.
+- **Simulator:** each axis can have a rigid inertia plus mechanical modes, or a two-mass belt
+  drive, behind a model of the iPOS servo. The model has position and speed loops, velocity and
+  acceleration feedforward, BiQuad filters, a torque limit and encoder noise.
+- **System identification:** RT-safe multisine excitation of any enabled axis.
+
+### Targets, planning and tracking (`mount-svc`, Python)
+- **Targets:**
+  - stars and deep-sky objects;
+  - the Sun, Moon and planets, through the ERFA ephemeris;
+  - satellites, by SGP4 from CelesTrak groups;
+  - aircraft, from a local ADS-B receiver (readsb);
+  - near-Earth objects, from JPL Scout and Horizons ephemerides with topocentric parallax;
+  - fixed az/el positions.
+- **Pass planner:** chooses between the normal, flipped and over-the-top (elevation through the
+  zenith) solutions, so near-zenith passes avoid the azimuth keyhole. It checks rates,
+  accelerations, the horizon mask and the Sun keep-out.
+- **Pointing model:** standard alt-az terms, fitted from automatic pointing runs. The widefield
+  camera's frames are plate-solved against the catalogue.
+- **Camera closed loop:** ZWO region-of-interest centroids become tracking corrections. For
+  satellites they are time and cross-track offsets; for other targets, axis offsets. The camera
+  geometry is calibrated automatically.
+- **Timekeeping:** GPS-disciplined time (gpsd and chrony, with the measured USB latency
+  removed), plus IERS UT1−UTC.
+
+### Cameras
+- **ZWO ASI (narrow field):** live view, ROI tracking and SER recording.
+- **GigE Vision widefield finder (Aravis):** live view and plate solving.
+- **Nikon D500:** stills over USB (gphoto2).
+- **Simulators** for all three. They render the sky the mount is actually pointing at,
+  including its pointing error.
+
+### Near-Earth objects
+- **Alerts:** the MPC NEOCP and JPL Scout, CAD and Sentry feeds are polled and prioritized. An
+  alert appears on every screen.
+- **Acquire (ZWO):** plans the exposure and frame count from an S/N model, tracks the object,
+  centres it on a plate-solved frame and records the series.
+- **Measure & report:** Gaia DR3 astrometry of the series by shift-and-stack, then eight
+  identification checks: known asteroids, satellites, Gaia sources, and the fit to the orbit.
+  The result is a report in the MPC's ADES format. Nothing is ever submitted automatically.
+
+### Drive tuning
+- **Frequency response:** measures each axis's plant and closed loop with the drive's own loops
+  holding it. It reports the inertia, resonances and antiresonances, and notch suggestions in
+  the iPOS BiQuad format. Quality gates reject artefacts.
+- **Controller design:** fits a plant model, checks it against the controller in use, and
+  designs gains and filters for the highest bandwidth that meets phase margin, gain margin,
+  peak sensitivity and torque-noise limits. In the simulator a design can be loaded and
+  measured again: the measurement matches the prediction.
+
+## The GUI
+
+A browser app served by the gateway on the Pi (`mount-svc gui`, port 8080). It has Dark and
+Red (night-vision) themes. The header on every screen carries:
+- a local, UTC and date clock from the Pi's clock;
+- the status line;
+- chips for clock quality, site source, EtherCAT lost frames and Sun elevation;
+- the imaging-profile picker.
+
+See [`gui/README.md`](gui/README.md) for every control.
+
+### Track
+Follow the current target. The screen shows:
+- the live sky dome;
+- mount position and target telemetry;
+- the widefield finder, with plate solving;
+- the ZWO with ROI tracking and recording;
+- the centroid strip chart;
+- the camera closed loop;
+- timing and cross-track nudges for satellites;
+- the ground track;
+- following error and loop latency.
+
+![Track screen: widefield finder, ZWO ROI tracking with the camera loop closed, centroid chart, ground track](docs/images/track.png)
+
+### Sky chart
+- **Projections:** horizon (alt-az) and equatorial, with the matching grid.
+- **Objects:** stars, constellations, deep-sky objects, the planets and the Moon (with its
+  phase). The horizon mask is shown, and objects below the horizon are drawn on a shaded
+  ground.
+- **Search and selection:** click to select an object, or search for one; a **Tonight** list
+  is filtered by altitude, size, magnitude and type; **Go to & track**.
+
+![Sky chart in horizon mode, Polaris selected, the widefield camera's footprint and the Tonight list](docs/images/skychart.png)
+
+### Passes
+- **Upcoming passes:** from a CelesTrak group or a watch list. Filters: lighting (sunlit, dark
+  sky), magnitude and angular size. Each pass shows the planned mode and its peak rates.
+- **Preview:** a selected pass is drawn on the ground track and the sky dome.
+- **Other tabs:** satellite conjunctions (CelesTrak SOCRATES) and live aircraft (ADS-B).
+
+![Passes screen: an ISS pass previewed on the ground track and the sky, with its details](docs/images/passes.png)
+
+### NEOs
+- **Events:** NEOCP, Scout, close-approach and Sentry events, prioritized, with the alert
+  banner, each event's details and its path across the sky from the site.
+
+![NEOs screen with a (canned) critical alert, the event list and an object's path from the site](docs/images/neos.png)
+
+- **Acquire** and **Measure & report:** from a recorded (or, in the simulator, synthetic)
+  series, through the identification checks, to the ADES report.
+
+<img src="docs/images/neo-measure.png" alt="Measure &amp; report: the checks, the stacked detection, the positions and the ADES report" width="420">
+
+### Pointing model
+An automatic pointing run: the mount slews to a set of points, and the widefield frames are
+plate-solved and fitted. The screen shows the error vectors before and after the fit, the
+terms with their uncertainties, and the model history. **Apply** makes the fitted model active.
+
+![Pointing model: a 12-point run fitted from 569″ to 54″ rms](docs/images/pointing.png)
+
+### Drives
+For commissioning and maintenance:
+- **Bus:** cycles, overruns, lost frames, and the wake-up latency chart.
+- **One card per axis:** the CiA 402 state ladder, decoded statusword, faults with the
+  vendor's error register, limit inputs, following error, enable and disable, and a supervised
+  jog.
+
+![Drives screen: bus statistics and the two axis cards](docs/images/drives.png)
+
+**Frequency response.** Measured on the simulated azimuth axis (0.544 kg·m² with structural
+modes):
+- the plant (|G|·ω²·J, 0 dB for a rigid body) and the closed loop;
+- the identified inertia, the modes, and the drive's existing notches (seen as torque dropouts).
+
+![Frequency response of the simulated azimuth axis](docs/images/frequency-response.png)
+
+**Controller design** from that measurement: the model check, current against proposed
+margins, gains, filters as iPOS BiQuad coefficients, and the loop gain, disturbance-rejection
+and model-check plots.
+
+![Controller design: current vs proposed controller](docs/images/controller-design.png)
+
+## Architecture
+
+`mount-rt` owns an isolated CPU core and the EtherCAT bus. It receives time-tagged trajectory
+points from `mount-svc`, interpolates them at 1 kHz, enforces the limits, and streams telemetry.
+
+`mount-svc` (astrometry, SGP4, planning, pointing model, camera loop) runs on the other cores,
+alongside the camera services and the GUI gateway. They all talk over [Zenoh](https://zenoh.io)
+with Protobuf messages ([`schemas/`](schemas/)). The browser talks only to the gateway, over
+one WebSocket.
+
+Hardware specifics live in configuration: drive descriptors in [`config/drives/`](config/drives/)
+and system files in [`config/systems/`](config/systems/). The same code can drive other CiA 402
+EtherCAT drives and mount geometries. See [`docs/design.md`](docs/design.md) for the full
+design.
 
 ## Repository layout
 
 ```
-rt/        C++ real-time controller: cia402/, fieldbus/, sim/, trajectory/, axis/, core/, apps/
-svc/       Python services (mount-svc, camera, safety, scheduler, gui-gateway)
-gui/       Web frontend
+rt/        C++ real-time controller: cia402/, fieldbus/ (SOEM), sim/, trajectory/, axis/, core/, bridge/ (Zenoh), apps/
+svc/       Python services: mount-svc (targets, planner, pointing, camera loop, NEOs, identification and tuning), cameras, GUI gateway
+gui/       Web frontend (Preact + htm, no build step)
 schemas/   Protobuf messages and Zenoh key expressions
-config/    Drive descriptors and complete system configurations
-deploy/    Raspberry Pi setup: RT kernel, time (gpsd/chrony/PPS), networking
-docs/      Design and porting guides
+config/    Drive descriptors and complete system configurations (sim-altaz, maxmount-reference)
+hardware/  Archived drive setups, the commissioning sheet; vendor manuals (not in git)
+deploy/    Raspberry Pi setup: RT kernel, time (gpsd/chrony), networking
+tools/     tools/mm (start and stop everything), Docker cross-build
+docs/      Design document and README images
 ```
 
 ## Build and run (simulation)
 
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DMAXMOUNT_WITH_ZENOH=ON
 cmake --build build
 ctest --test-dir build --output-on-failure
-./build/rt/mount-rt --duration 10
+
+python3 -m venv svc/.venv
+svc/.venv/bin/pip install -e 'svc[dev,dslr,zwo]'
+svc/.venv/bin/python -m pytest svc/tests        # includes end-to-end tests against mount-rt
 ```
 
-Without options `mount-rt` runs a built-in two-axis simulation through a demonstration
-trajectory and prints tracking telemetry once per second. On Linux it requests `SCHED_FIFO`
-priority, locks memory and pins the loop to a CPU if permitted. Other examples:
+`-DMAXMOUNT_WITH_ZENOH=ON` needs Protobuf and fetches zenoh-c. Without it, `mount-rt` runs only
+standalone.
+
+Then start the whole simulated system and open `http://localhost:8080`:
 
 ```sh
+SYS=config/systems/sim-altaz/system.yaml
+build/rt/mount-rt --system $SYS --serve &
+svc/.venv/bin/mount-svc --system $SYS serve &
+svc/.venv/bin/mount-svc --system $SYS zwo --sim &
+svc/.venv/bin/mount-svc --system $SYS widefield --sim &
+svc/.venv/bin/mount-svc --system $SYS gui
+```
+
+On its own, `mount-rt` runs a built-in two-axis simulation through a demonstration trajectory:
+
+```sh
+./build/rt/mount-rt --duration 10
 ./build/rt/mount-rt --system config/systems/sim-altaz/system.yaml --jog el --by -5 --vel 2
 ./build/rt/mount-rt --help
 ```
 
-### EtherCAT (Linux)
+The README screenshots come from an on-demand test, so they can be regenerated:
 
 ```sh
-# Fetches SOEM v2.0.1 (needs CMake >= 3.28). MAXMOUNT_SETCAP re-applies the capabilities
-# mount-rt needs after every link, using passwordless sudo.
-cmake -S . -B build -G Ninja -DMAXMOUNT_WITH_SOEM=ON -DMAXMOUNT_SETCAP=ON
-cmake --build build
-./build/rt/mount-rt --system config/systems/maxmount-reference/system.yaml --axes az
+MAXMOUNT_README_SHOTS=docs/images TMPDIR=/tmp/maxmount-shots \
+  svc/.venv/bin/python -m pytest svc/tests/test_readme_screenshots.py --basetemp=/tmp/maxmount-shots/pt
 ```
-
-On an EtherCAT system `mount-rt` defaults to **monitor mode**: it brings the bus to OP and
-reports drive state, position, following error and digital inputs without ever enabling the
-drives. `--axes` selects the drives present on a test bench. Once an axis is commissioned
-and its `counts_per_rev` is set in the system file, `--jog AXIS --by DEG` performs a
-supervised move of that axis alone. Ctrl-C decelerates and disables; press it twice to
-quick-stop. See [`rt/src/fieldbus/soem/README.md`](rt/src/fieldbus/soem/README.md).
-
-### Zenoh bridge
-
-```sh
-cmake -S . -B build -G Ninja -DMAXMOUNT_WITH_ZENOH=ON   # needs Protobuf; fetches zenoh-c 1.10.2
-cmake --build build
-./build/rt/mount-rt --system config/systems/sim-altaz/system.yaml --serve
-./build/rt/mount-ctl --system config/systems/sim-altaz/system.yaml watch     # another terminal
-```
-
-`--serve` accepts trajectories and commands from `mount-svc`, the GUI or `mount-ctl`. With a
-`zenoh:` section in the system file every other mode publishes telemetry too. See
-[`rt/src/bridge/README.md`](rt/src/bridge/README.md).
 
 ### Running everything on the Pi
 
-`tools/mm` starts, stops and checks all components at once (currently all simulated:
+`tools/mm` starts, stops and checks all components at once. Currently all are simulated:
 `mount-rt --serve`, `mount-svc serve`, `gui`, `adsb-sim`, and `dslr`, `zwo` and `widefield`
-with `--sim`):
+with `--sim`.
 
 ```sh
 tools/mm start            # everything, in order; prints the GUI address
@@ -97,11 +245,48 @@ tools/mm logs serve       # follow a log (~/.local/state/maxmount/NAME.log)
 tools/mm stop             # everything, in reverse order (Ctrl-C to each)
 ```
 
-Components keep running after you log out. `SYS=... tools/mm start` uses another system file.
-After a reboot `start` recreates `/run/readsb` for the ADS-B simulator (passwordless sudo).
+- **After logging out:** components keep running.
+- **Another system file:** `SYS=... tools/mm start`.
+- **After a reboot:** `start` recreates `/run/readsb` for the ADS-B simulator (needs
+  passwordless sudo).
+- **After pulling changes to `rt/` or `schemas/`:** rebuild with `cmake --build build`, then
+  `tools/mm restart`.
 
-To build and test the Linux configuration from macOS, use the container in
-[`tools/docker`](tools/docker/linux-build.Dockerfile) (arm64 matches the Pi 4):
+### EtherCAT (Linux)
+
+```sh
+# Fetches SOEM v2.0.1 (needs CMake >= 3.28). MAXMOUNT_SETCAP re-applies the capabilities
+# mount-rt needs after every link, using passwordless sudo.
+cmake -S . -B build -G Ninja -DMAXMOUNT_WITH_SOEM=ON -DMAXMOUNT_WITH_ZENOH=ON -DMAXMOUNT_SETCAP=ON
+cmake --build build
+./build/rt/mount-rt --system config/systems/maxmount-reference/system.yaml --axes az
+```
+
+- **Monitor mode is the default** on an EtherCAT system. `mount-rt` brings the bus to OP and
+  reports drive state, position, following error and digital inputs, without ever enabling the
+  drives.
+- **`--axes`** selects the drives present on a test bench.
+- **Supervised moves:** once an axis is commissioned and its `counts_per_rev` is set in the
+  system file, `--jog AXIS --by DEG` moves that axis alone.
+- **Stopping:** Ctrl-C decelerates and disables; press it twice to quick-stop.
+
+See [`rt/src/fieldbus/soem/README.md`](rt/src/fieldbus/soem/README.md).
+
+### Zenoh bridge
+
+```sh
+./build/rt/mount-rt --system config/systems/sim-altaz/system.yaml --serve
+./build/rt/mount-ctl --system config/systems/sim-altaz/system.yaml watch     # another terminal
+```
+
+`--serve` accepts trajectories and commands from `mount-svc`, the GUI or `mount-ctl`. With a
+`zenoh:` section in the system file, every other mode publishes telemetry too. See
+[`rt/src/bridge/README.md`](rt/src/bridge/README.md).
+
+### Cross-building for the Pi from macOS
+
+Use the container in [`tools/docker`](tools/docker/linux-build.Dockerfile). It is arm64, like the
+Pi 4.
 
 ```sh
 docker build -t maxmount-linux-build -f tools/docker/linux-build.Dockerfile tools/docker
@@ -111,12 +296,22 @@ docker run --rm -v "$PWD":/src:ro maxmount-linux-build bash -c \
 
 ## Reference hardware
 
-Custom alt-az mount: Aerotech ADRT-150 direct-drive azimuth, Teknic Hudson motor with
-Bell-Everman ServoBelt elevation stage and Renishaw tape encoder, two Technosoft
-iPOS4808 BX-CAT drives, Raspberry Pi 4, Celestron C8, ZWO and Allied Vision GS1380 cameras.
-See [`config/systems/maxmount-reference`](config/systems/maxmount-reference).
+A custom alt-az mount:
+- **Azimuth:** an Aerotech ADRT150-115 direct-drive rotary stage.
+- **Elevation:** a Teknic Hudson motor driving a Bell-Everman ServoBelt 5:1 stage, with a
+  Renishaw RGH41 tape encoder on the load.
+- **Drives:** two Technosoft iPOS4808 BX-CAT, on a 48 V bus.
+- **Computer:** a Raspberry Pi 4 with a u-blox GPS.
+- **Telescope and cameras:** a Celestron C8 with a 0.63× corrector; ZWO ASI cameras, a GigE
+  widefield finder and a Nikon D500.
+
+See:
+- [`config/systems/maxmount-reference`](config/systems/maxmount-reference) for the system file;
+- [`hardware/commissioning.md`](hardware/commissioning.md) for setting up the drives (motor data,
+  wiring, Hall-sensor start);
+- [`hardware/README.md`](hardware/README.md) for the archived drive setups.
 
 ## License
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). The SOEM EtherCAT master (v2.x) is itself
-licensed GPLv3 (or commercially by RT-Labs).
+GPL-3.0-or-later. See [LICENSE](LICENSE). The SOEM EtherCAT master (v2.x) is itself licensed
+under GPLv3, or commercially by RT-Labs.

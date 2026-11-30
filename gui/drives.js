@@ -369,7 +369,8 @@ function DesignPlots({ d }) {
     const p = d.proposed, cur = d.current;
     const acc = cssVar('--accent') || '#4aa3ff', muted = cssVar('--muted'), ok = cssVar('--ok') || '#3c3';
     const curves = (key) => [...(cur ? [{ label: 'current', color: muted, mag: cur[key] }] : []), { label: 'proposed', color: acc, mag: p[key] }];
-    drawBode(lRef.current, { freq: p.freq_hz, curves: curves('L_db'), aspect: 0.3, ylabel: '|L| dB',
+    // Integrators make |L| huge at low frequency: show the range around the crossover.
+    drawBode(lRef.current, { freq: p.freq_hz, curves: curves('L_db'), aspect: 0.3, ylabel: '|L| dB', yrange: [-60, 60],
       marks: p.margins.crossover_hz ? [{ f: p.margins.crossover_hz, label: `${fmt(p.margins.crossover_hz)} Hz`, color: acc }] : [] });
     drawBode(gRef.current, { freq: p.freq_hz, curves: curves('Gd_db'), aspect: 0.3, ylabel: 'rad/N m dB' });
     if (d.model_check?.freq_hz) {

@@ -439,7 +439,8 @@ export function drawHist(canvas, hist) {
 // Frequency response: log-frequency x axis, dB y axis. curves: [{ mag: [dB...], good: [bool...]
 // (optional; poorly measured points are drawn faint), color, label }] on the shared freq (Hz)
 // array. marks: [{ f, label, color }] vertical markers (modes, notches).
-export function drawBode(canvas, { freq, curves, marks = [], aspect = 0.42, ylabel = 'dB' }) {
+// yrange: [min, max] dB to show instead of the automatic range.
+export function drawBode(canvas, { freq, curves, marks = [], aspect = 0.42, ylabel = 'dB', yrange = null }) {
   const { ctx, w, h } = setup(canvas, aspect);
   const L = 44, R = 10, T = 10, B = 22;
   const pw = w - L - R, ph = h - T - B;
@@ -454,6 +455,7 @@ export function drawBode(canvas, { freq, curves, marks = [], aspect = 0.42, ylab
   let lo = vals.length ? vals[Math.floor(0.01 * (vals.length - 1))] : -40;
   let hi = vals.length ? vals[Math.floor(0.995 * (vals.length - 1))] : 40;
   lo = Math.max(lo, hi - 120);
+  if (yrange) [lo, hi] = yrange;
   const { ticks } = niceTicks(Math.floor(lo / 10) * 10, Math.ceil(hi / 10) * 10, 5);
   const ymin = ticks[0], ymax = ticks[ticks.length - 1] > ymin ? ticks[ticks.length - 1] : ymin + 10;
   const X = (f) => L + pw * (Math.log10(f) - lx0) / (lx1 - lx0);
