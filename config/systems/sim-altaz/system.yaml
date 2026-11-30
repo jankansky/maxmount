@@ -150,7 +150,9 @@ axes:
         - {freq_hz: 422, zeta: 0.02, motor: 0.1, load: 0.1}
       # rated_torque only scales the reported torque (per mille): 1 N m gives 1 mN m steps, as
       # fine as the iPOS current reading (coarser steps would bias the identification).
-      servo: {kp_pos: 12, kv: 34, ki_speed: 12, torque_limit: 8, rated_torque: 1}
+      # torque_limit: at a 48 V bus the ADRT150-115 takes at most ~9.4 A at standstill
+      # (sqrt(3) x 2.8 ohm phase resistance), i.e. ~7 N m, not its 11.4 N m catalogue peak.
+      servo: {kp_pos: 12, kv: 34, ki_speed: 12, torque_limit: 7, rated_torque: 1}
       filters:                   # on the torque reference, at the 1 kHz loop (like the iPOS BiQuads)
         - {type: notch, freq_hz: 211, q: 0.95}
         - {type: notch, freq_hz: 369, q: 0.95}

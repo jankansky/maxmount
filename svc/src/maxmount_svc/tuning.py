@@ -135,6 +135,15 @@ def fit_plant(results: list[dict]) -> Plant:
             modes.append({"freq_hz": float(d["freq_hz"]), "zeta": float(min(max(d["zeta"], 0.003), 0.3))})
     modes.sort(key=lambda m: m["freq_hz"])
     n = len(modes)
+    # Fit where the model is needed: the loop's range (crossovers <= fs/8) with margin, and any
+    # identified mode. Higher up, unmodelled dynamics (e.g. a belt resonance above the band
+    # bending the response near Nyquist) would otherwise be absorbed into the inertia.
+    fs_est = 1.0 / float(results[0].get("dt") or 1e-3)
+    f_fit = max(fs_est / 4, 1.25 * max((m["freq_hz"] for m in modes), default=0.0))
+    gl = gl & (fl <= f_fit)
+    if len(gm):
+        gm = gm & (fm <= f_fit)
+    use_motor = has_motor and gm.sum() >= 15
     wl = 2 * np.pi * fl[gl]
     Hlg = Hl[gl]
     if use_motor:

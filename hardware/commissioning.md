@@ -57,7 +57,9 @@ the values to enter, and this sheet collects them.
 | Inductance, line-line | 1.70 mH | ADRT manual; identified 1.49 mH |
 | Rotor inertia | 3.379e-3 kg·m² | ADRT manual; archive `Jm` |
 | Continuous / peak current | 3.8 A / 15.2 A (peak values) | ADRT manual; archive `In` / `ImaxM` |
-| Current limit | 3.8 A, as the archive's `MAX_CURRENT` | raise once the I²t protection is set |
+| **Usable peak at 48 V** | **about 9.4 A (≈ 7 N·m)**: the bus, not the motor, limits it | √3 × 2.8 Ω × I ≤ ~46 V; less with hot windings |
+| Speed at 48 V | about 500 rpm with no load (back-EMF 90.7 V per 1000 rpm, line-line); torque falls linearly to it | ADRT manual |
+| Current limit | 3.8 A, as the archive's `MAX_CURRENT` | raise later as far as ~9.5 A with the I²t protection set; more buys nothing at 48 V |
 | Feedback #1 (motor = load) | analog sin/cos, 1 Vpp | ADRT encoder; archive used 11,840 lines (check the stage label) |
 | Halls | digital Halls on J2 (open collector, 5 V) | ADRT manual, Table 3-4 |
 | Motor temperature | J3 Temp Mot | ADRT thermistor is a switch (0 = OK, 1 = over-temperature): set it up as a PTC/switch |
@@ -98,7 +100,7 @@ whose mode hides under it.
 | Resistance, phase-phase | 0.62 Ω (identified 0.68 Ω) | Hudson manual; archive `R_line` |
 | Inductance, phase-phase | 0.92 mH (identified 0.75 mH) | Hudson manual; archive `L_line` |
 | Rotor inertia | 4.8e-6 kg·m² | archive `Jm` (not in the manual) |
-| Peak current | 10 A, as in the archive's `ImaxM` | archive |
+| Peak current | 10 A, as in the archive's `ImaxM` | archive. At 48 V the bus is no limit: 0.62 Ω, about 3900 rpm with no load (11.65 V peak per 1000 rpm), about 790 rpm at the load |
 | Current limit | 4 A, as the archive's `MAX_CURRENT` | |
 | Connector limit | the Molex Mini-Fit Jr limits continuous current to 10 A rms | Hudson manual |
 | Transmission | 5 motor revolutions : 1 load revolution | archive |
