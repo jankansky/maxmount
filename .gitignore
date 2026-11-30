@@ -21,3 +21,6 @@ node_modules/
 dist/
 .cache/
 build-*/
+
+# Manufacturer manuals and CAD (copyrighted; see hardware/README.md)
+hardware/vendor/
