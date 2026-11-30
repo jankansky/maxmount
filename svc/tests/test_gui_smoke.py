@@ -150,6 +150,26 @@ def test_drives_screen(gui_url):
         page.wait_for_function("() => document.querySelector('.statusline').textContent.includes('jog done')", timeout=20000)
         assert "OPERATION_ENABLED" in page.locator("[aria-label='Drive events']").text_content()
 
+        # Frequency response of az (enabled by the jog): a short shaped sweep through mount-rt's
+        # simulated plant (0.544 kg m^2), measured, analysed and plotted.
+        fr = page.locator("[aria-label='Frequency response']")
+        page.on("dialog", lambda d: d.accept())
+        fr.get_by_label("Periods").fill("3")
+        fr.get_by_label("Periods").dispatch_event("change")
+        fr.get_by_label("Amplitude ″").fill("20")
+        fr.get_by_label("Amplitude ″").dispatch_event("change")
+        fr.get_by_role("button", name="Measure").click()
+        fr.locator("progress").wait_for(timeout=10000)
+        page.wait_for_function("() => document.querySelector(\"[aria-label='Frequency response'] .identresult\")", timeout=60000)
+        text = fr.text_content()
+        assert "kg m^2" in text and "resonance" in text, text
+        j = float(text.split("Inertia")[1].split("kg")[0])
+        assert 0.45 < j < 0.65, text
+        assert fr.locator("canvas").count() == 2
+        assert fr.get_by_label("Earlier measurements").count() == 1
+        if os.environ.get("MAXMOUNT_SHOT_IDENT"):
+            fr.screenshot(path=os.environ["MAXMOUNT_SHOT_IDENT"])
+
         page.locator("[aria-label='Bus and controller']").get_by_role("button", name="Disable all").click()
         page.wait_for_function("() => document.querySelector(\"[aria-label='Axis az'] .badge\").textContent !== 'operation enabled'", timeout=15000)
         stray = page.evaluate("""() => { const w = document.createTreeWalker(document.querySelector('.drives'), NodeFilter.SHOW_TEXT);

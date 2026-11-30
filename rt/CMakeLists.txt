@@ -12,6 +12,7 @@ add_library(maxmount_rt
         src/cia402/cia402.cpp
         src/fieldbus/drive_descriptor.cpp
         src/sim/sim_fieldbus.cpp
+        src/sim/sim_plant.cpp
         src/trajectory/trajectory.cpp
         src/axis/limiter.cpp
         src/core/controller.cpp
@@ -201,6 +202,7 @@ if (MAXMOUNT_BUILD_TESTS)
             tests/test_cyclic_loop.cpp
             tests/test_move_profile.cpp
             tests/test_system_config.cpp
+            tests/test_ident.cpp
     )
     target_link_libraries(maxmount_rt_tests PRIVATE maxmount::config GTest::gtest_main)
     if (MAXMOUNT_WITH_ZENOH)

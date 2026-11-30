@@ -315,7 +315,11 @@ private:
 
     bool start_bus() {
         if (!hardware()) {
-            bus_ = std::make_unique<sim::SimFieldbus>(sys_.axes.size(), dt());
+            auto simbus = std::make_unique<sim::SimFieldbus>(sys_.axes.size(), dt());
+            for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
+                if (sys_.axes[i].has_sim) simbus->set_plant(i, sys_.axes[i].sim);
+            }
+            bus_ = std::move(simbus);
             bus_->start();
             return true;
         }

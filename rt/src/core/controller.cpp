@@ -82,6 +82,20 @@ void Controller::apply(const Command& c) noexcept {
         case CommandType::PushPoint:
             if (c.axis < axes_.size()) axes_[c.axis].traj.push(c.point);
             break;
+        case CommandType::Excite:
+            if (c.axis < axes_.size()) {
+                axes_[c.axis].excite_pending = true;  // started in cycle(), which knows dt
+                axes_[c.axis].excite_spec = c.excitation;
+            }
+            break;
+        case CommandType::StopExcitation:
+            for (std::size_t i = 0; i < axes_.size(); ++i) {
+                if (c.axis == kAllAxes || c.axis == i) {
+                    axes_[i].excitation.stop();
+                    axes_[i].excite_pending = false;
+                }
+            }
+            break;
     }
 }
 
@@ -162,6 +176,25 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             }
         }
         if (o.limited) flags |= axis_flags::Limited;
+
+        // Excitation rides on the command only while the axis is following under position
+        // control; anything else (disable, stop, trip, fault) ends it.
+        const bool can_excite = ax.enabled && !ax.stopping && !ax.tripped &&
+                                ax.master.state() == cia402::State::OperationEnabled;
+        if (ax.excite_pending) {
+            ax.excite_pending = false;
+            if (can_excite) ax.excitation.start(ax.excite_spec, dt);
+        }
+        double exc = 0.0;
+        if (ax.excitation.running()) {
+            if (can_excite) {
+                exc = ax.excitation.next();
+                flags |= axis_flags::Exciting;
+            } else {
+                ax.excitation.stop();
+            }
+        }
+        o.pos += exc;
         ax.last_cmd = o.pos;
         if (ax.enabled) ts.enabled = true;
 
@@ -179,6 +212,10 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         at.error_code = in.error_code;
         at.following_error = in.following_error;
         at.digital_inputs = in.digital_inputs;
+        at.excitation = exc;
+        at.motor_position = in.motor_position;
+        at.velocity_actual = in.velocity_actual;
+        at.torque_actual = in.torque_actual;
         at.state = ax.master.state();
         at.flags = flags;
         at.buffered = static_cast<std::uint32_t>(ax.traj.size());

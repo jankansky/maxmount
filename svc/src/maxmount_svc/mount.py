@@ -131,6 +131,36 @@ class MountClient:
     def clear_trajectory(self, axis: str = "") -> tuple[bool, str]:
         return self._simple("clear_trajectory", axis)
 
+    def excite(self, axis: str, amplitude_rad: float, f_lo_hz: float, f_hi_hz: float, period_cycles: int,
+               periods: int, corner_hz: float = 0.0) -> tuple[bool, str]:
+        """System identification: add a periodic multisine to one axis's command (see
+        schemas/maxmount/v1/mount.proto Excite)."""
+        m = mpb.MountCommand()
+        m.excite.axis = axis
+        m.excite.amplitude_rad = amplitude_rad
+        m.excite.f_lo_hz = f_lo_hz
+        m.excite.f_hi_hz = f_hi_hz
+        m.excite.period_cycles = int(period_cycles)
+        m.excite.periods = int(periods)
+        m.excite.corner_hz = float(corner_hz)
+        return self.command(m)
+
+    def stop_excitation(self, axis: str = "") -> tuple[bool, str]:
+        return self._simple("stop_excitation", axis)
+
+    def raw_subscriber(self, callback):
+        """Every-cycle telemetry (mount-rt zenoh.publish_raw): callback(MountTelemetryBatch).
+        Returns the subscriber; undeclare() it when done."""
+        def on(sample):
+            b = mpb.MountTelemetryBatch()
+            try:
+                b.ParseFromString(sample.payload.to_bytes())
+            except Exception:  # noqa: BLE001
+                return
+            callback(b)
+
+        return self._session.declare_subscriber(self.key("mount/telemetry/raw"), on)
+
     # -- trajectories ------------------------------------------------------------------------
     def send_points(self, points: dict[str, list[tuple[int, float, float]]]) -> None:
         """points: axis -> [(t_ns, position_rad, velocity_rad_s), ...] with increasing t."""

@@ -1,0 +1,76 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Drive descriptor: Technosoft iPOS4808 BX-CAT in dual-loop control (motor encoder for speed,
+# load encoder for position): as technosoft_ipos4808_bx_cat plus the motor encoder (0x2088) in the
+# TxPDO, for system identification. UNVERIFIED on hardware: check with slaveinfo -sdo that 0x2088
+# is mappable on this firmware before using it for an axis.
+# DRAFT: verify every entry against the drive's ESI file and firmware before use.
+# Motor, feedback (sin/cos + Halls, dual-loop) and servo tuning are configured in
+# EasyMotion Studio and stored in the drive; this file only covers the EtherCAT interface.
+descriptor_version: 1
+vendor: Technosoft
+model: iPOS4808 BX-CAT
+profile: cia402
+
+identity:              # read with SOEM slaveinfo from "iPOS4808 BX-CAT v10", 2026-11-25
+  vendor_id: 0x000001A3    # Technosoft
+  product_code: 0x019F418D
+
+modes: [csp]           # confirmed: 0x6502 bit 7
+
+sync:
+  distributed_clocks: true   # confirmed: slaveinfo reports "Has DC: 1"
+
+# The mapping below is written to the drive at PRE-OP -> SAFE-OP (0x1C12/0x1C13 assignment).
+# Factory default seen on the reference drive (fw v10):
+#   rx: 6040 controlword, 607A target position
+#   tx: 6041 statusword, 6064 position, 6077 torque, 60F4 following error, 60FD digital inputs
+pdo_mapping:
+  configure: true
+  rx_index: 0x1600
+  tx_index: 0x1A00
+  # Each PDO holds at most 64 bits (CANopen heritage): 0x1A00:00 = 7 entries / 168 bits was
+  # refused with abort 0x06040043. Longer lists are split over 0x1A00, 0x1A01, ...
+  max_pdo_bits: 64
+
+# Object dictionary checked with `slaveinfo eth0 -sdo` (fw v10): 0x60B1 velocity offset and
+# 0x60B2 torque offset do NOT exist, so CSP runs without feedforward; the drive derives
+# velocity from successive position targets. 0x1C32/0x1C33 are absent too; SOEM configures
+# DC SYNC0 through ESC registers instead. 0x1600/0x1A00 take up to 8 entries each.
+# 0x603F (error code) exists but is NOT PDO-mappable (SDO write to 0x1A00 refused); read it by
+# SDO after a fault instead. 0x6502 = 0x000303E5: PP, PV, HM, IP, CSP, CSV and CST supported.
+rx_pdo:                # master -> drive (7 bytes)
+  - {index: 0x6040, sub: 0, type: u16, field: controlword}
+  - {index: 0x6060, sub: 0, type: i8,  field: mode}
+  - {index: 0x607A, sub: 0, type: i32, field: target_position}
+
+tx_pdo:                # drive -> master (25 bytes, 8 entries; 4 PDOs of <= 64 bits)
+  - {index: 0x6041, sub: 0, type: u16, field: statusword}
+  - {index: 0x6061, sub: 0, type: i8,  field: mode_display}
+  - {index: 0x6064, sub: 0, type: i32, field: position_actual}
+  - {index: 0x606C, sub: 0, type: i32, field: velocity_actual}
+  - {index: 0x6077, sub: 0, type: i16, field: torque_actual}
+  - {index: 0x60F4, sub: 0, type: i32, field: following_error}
+  - {index: 0x60FD, sub: 0, type: u32, field: digital_inputs}
+  - {index: 0x2088, sub: 0, type: i32, field: motor_position}  # dual loop: motor encoder
+
+capabilities:
+  velocity_offset: false
+  torque_offset: false
+
+units:
+  # TODO: iPOS velocity objects use internal units (position counts per slow-loop sample).
+  # Record the slow-loop period here so velocity feedforward can be scaled correctly.
+  velocity: internal
+
+# Read by SDO when the drive enters Fault and shown on the GUI's Drives screen.
+# Motion Error Register (MER): bit meanings from Technosoft's MER reference page; the CoE
+# object index 0x2000 is from the iPOS EtherCAT manual. Checked on the az drive 2026-11-25:
+# 0x2000:00 is UNSIGNED16 read-only (the drive gives no object names). It read 0x0001
+# (bit 0, bus communication error) with the master stopped.
+diagnostics:
+  error_register: {index: 0x2000, sub: 0, size: 2, name: MER, decode: technosoft_mer}
+
+startup_sdo:           # written at PRE-OP -> SAFE-OP, before the PDO mapping
+  # Interpolation time period 0x60C2 = 1 x 10^-3 s; must match the mount-rt cycle.
+  - {index: 0x60C2, sub: 1, type: u8, value: 1}
+  - {index: 0x60C2, sub: 2, type: i8, value: -3}

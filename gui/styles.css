@@ -310,3 +310,11 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .measure .mprogress progress { width: 100%; height: 10px; accent-color: var(--accent); }
 .measure ul.warnlist { margin: 4px 0; padding-left: 18px; color: var(--warn); }
 .measure pre.acqlog { max-height: 160px; overflow: auto; background: var(--bg); padding: 6px; border-radius: 4px; white-space: pre-wrap; }
+
+/* Frequency response (Drives screen) */
+.ident .toolbar label { white-space: nowrap; }
+.identplots canvas { width: 100%; display: block; margin-bottom: 8px; }
+.identplots h3 { margin: 10px 0 4px; }
+.ident table.modes, .ident table.notches { border-collapse: collapse; margin: 6px 0; }
+.ident table.modes td, .ident table.modes th, .ident table.notches td, .ident table.notches th { padding: 2px 8px; text-align: right; border-bottom: 1px solid var(--line); }
+.ident table.modes td:first-child, .ident table.modes th:first-child { text-align: left; }

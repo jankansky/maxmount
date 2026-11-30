@@ -138,8 +138,35 @@ axes:
     bus_position: 0
     counts_per_rev: 16777216
     limits: {min_deg: -270, max_deg: 270, max_vel_deg_s: 30, max_acc_deg_s2: 20, max_following_error_deg: 1.0}
+    # Simulated mechanics and drive servo (simulator only; load-side SI units). Starting values
+    # from the archived EasyMotion setup (hardware/easymotion/can-f514i/maxmount_az_notched):
+    # measured inertia, the three structural modes it notched, its 10 Hz speed loop (the
+    # position gain is lower than its 30 rad/s, which under-damps this simpler model).
+    sim:
+      inertia: 0.544             # kg m^2
+      modes:                     # ADRT direct drive: one encoder, so motor = load participation
+        - {freq_hz: 211, zeta: 0.02, motor: 0.3, load: 0.3}
+        - {freq_hz: 369, zeta: 0.02, motor: 0.15, load: 0.15}
+        - {freq_hz: 422, zeta: 0.02, motor: 0.1, load: 0.1}
+      # rated_torque only scales the reported torque (per mille): 1 N m gives 1 mN m steps, as
+      # fine as the iPOS current reading (coarser steps would bias the identification).
+      servo: {kp_pos: 12, kv: 34, ki_speed: 12, torque_limit: 8, rated_torque: 1}
+      filters:                   # on the torque reference, at the 1 kHz loop (like the iPOS BiQuads)
+        - {type: notch, freq_hz: 211, q: 0.95}
+        - {type: notch, freq_hz: 369, q: 0.95}
+        - {type: notch, freq_hz: 422, q: 0.95}
+      noise: {encoder_counts: 0.5, torque: 0.0005}  # load encoder counts, N m (sigma per cycle)
   - name: el
     drive: sim_cia402
     bus_position: 1
     counts_per_rev: 16777216
     limits: {min_deg: -45, max_deg: 180, max_vel_deg_s: 10, max_acc_deg_s2: 10, max_following_error_deg: 1.0}
+    # ServoBelt 5:1 with a C8: motor inertia reflected to the load (Jm x 25), the belt as a
+    # spring. Placeholder values until measured: load antiresonance 40 Hz, resonance 133 Hz.
+    sim:
+      two_mass: {motor_inertia: 0.025, load_inertia: 0.25, stiffness: 15791, zeta: 0.03}
+      servo: {kp_pos: 10, kv: 6, ki_speed: 10, torque_limit: 10, rated_torque: 1}
+      filters:
+        - {type: lowpass, freq_hz: 40, q: 0.707}
+      motor_counts_per_rev: 80000  # Hudson 4000 lines x4 x 5:1, per load revolution
+      noise: {encoder_counts: 0.5, torque: 0.0005}

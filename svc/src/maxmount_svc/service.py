@@ -637,6 +637,30 @@ class MountService:
             time.sleep(0.05)
         raise Rejected("the camera lost the target")
 
+    def _settled_after(self, after_ns: int, tol_rad: float, hold_s: float = 0.3, timeout_s: float = 6.0) -> int:
+        """The time (ns) from which both axes have followed their commands to within tol_rad
+        for hold_s, waiting at least until after_ns. A fixed settle time is not enough for an
+        axis with a slow integrator tail; on timeout the measurement goes ahead regardless."""
+        while time.time_ns() < after_ns and not self._closing.is_set():
+            time.sleep(0.05)
+        end = time.monotonic() + timeout_s
+        since = None
+        while time.monotonic() < end and not self._closing.is_set():
+            try:
+                t = self.client.telemetry(timeout=1.0, fresh=True)
+            except Exception:  # noqa: BLE001 - no telemetry: fall back to the fixed settle time
+                return after_ns
+            ok = all(abs(a.act_position_rad - a.cmd_position_rad) < tol_rad for a in t.axes)
+            if ok:
+                since = since or time.time_ns()
+                if time.time_ns() - since >= hold_s * NS:
+                    return since
+            else:
+                since = None
+            time.sleep(0.05)
+        log.warning("calibration: axes not settled within %.0f s; measuring anyway", timeout_s)
+        return time.time_ns()
+
     def _calibrate_run(self, step: float) -> None:
         settle = int(self.settings.closed_loop.settle_s * NS) + NS // 2
         with self._lock:
@@ -656,12 +680,13 @@ class MountService:
                 raise Rejected("too close to the zenith: the azimuth axis hardly moves the view there")
             p0, t0 = self._collect(time.time_ns(), 1.0)
             da = step / cos_e(time.time_ns() + settle)
+            tol = max(1.0 * ARCSEC, 0.02 * step)
             self._add_offsets(mpb.Offsets(az_arcsec=da / ARCSEC))
-            p1, t1 = self._collect(time.time_ns() + settle, 1.0)
+            p1, t1 = self._collect(self._settled_after(time.time_ns() + settle, tol), 1.0)
             self._add_offsets(mpb.Offsets(az_arcsec=-da / ARCSEC, el_arcsec=step / ARCSEC))
-            p2, t2 = self._collect(time.time_ns() + settle, 1.0)
+            p2, t2 = self._collect(self._settled_after(time.time_ns() + settle, tol), 1.0)
             self._add_offsets(mpb.Offsets(el_arcsec=-step / ARCSEC))
-            p3, t3 = self._collect(time.time_ns() + settle, 1.0)
+            p3, t3 = self._collect(self._settled_after(time.time_ns() + settle, tol), 1.0)
             log.info("calibration centroids (px): %s", [np.round(v, 2).tolist() for v in (p0, p1, p2, p3)])
             q1 = np.array([da * cos_e(t1), 0.0])
             q2 = np.array([0.0, step])

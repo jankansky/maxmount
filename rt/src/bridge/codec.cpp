@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "maxmount/bridge/codec.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -60,6 +61,10 @@ void fill(pb::MountTelemetry& m, const TelemetrySample& s, const std::vector<std
         p->set_buffered_points(a.buffered);
         p->set_following_error_counts(a.following_error);
         p->set_digital_inputs(a.digital_inputs);
+        p->set_excitation_rad(a.excitation);
+        p->set_motor_position_counts(a.motor_position);
+        p->set_velocity_actual(a.velocity_actual);
+        p->set_torque_actual(a.torque_actual);
     }
 }
 
@@ -130,6 +135,43 @@ Decoded decode_command(std::string_view bytes, const std::vector<std::string>& a
         case pb::MountCommand::kClearTrajectory:
             c.type = CommandType::ClearTrajectory;
             axis = m.clear_trajectory().axis();
+            break;
+        case pb::MountCommand::kExcite: {
+            const pb::Excite& e = m.excite();
+            c.type = CommandType::Excite;
+            axis = e.axis();
+            if (axis.empty()) {
+                d.error = "Excite: an axis is required";
+                return d;
+            }
+            constexpr double kMaxAmplitude = 0.017453292519943295;  // 1 deg
+            if (!(e.amplitude_rad() > 0.0) || !(e.amplitude_rad() <= kMaxAmplitude)) {
+                d.error = "Excite: amplitude_rad must be in (0, 1 deg]";
+                return d;
+            }
+            if (e.period_cycles() < 64 || e.period_cycles() > 65536) {
+                d.error = "Excite: period_cycles must be 64..65536";
+                return d;
+            }
+            if (e.periods() < 1 || e.periods() > 200) {
+                d.error = "Excite: periods must be 1..200";
+                return d;
+            }
+            if (!(e.f_lo_hz() > 0.0) || !(e.f_hi_hz() >= e.f_lo_hz()) || !std::isfinite(e.f_hi_hz())) {
+                d.error = "Excite: need 0 < f_lo_hz <= f_hi_hz";
+                return d;
+            }
+            c.excitation.amplitude = e.amplitude_rad();
+            c.excitation.f_lo_hz = e.f_lo_hz();
+            c.excitation.f_hi_hz = e.f_hi_hz();
+            c.excitation.period_cycles = e.period_cycles();
+            c.excitation.periods = e.periods();
+            c.excitation.corner_hz = std::max(0.0, e.corner_hz());
+            break;
+        }
+        case pb::MountCommand::kStopExcitation:
+            c.type = CommandType::StopExcitation;
+            axis = m.stop_excitation().axis();
             break;
         case pb::MountCommand::COMMAND_NOT_SET:
             d.error = "MountCommand: no command set";

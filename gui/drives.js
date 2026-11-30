@@ -4,7 +4,7 @@
 // jog for commissioning. Enable, disable and fault reset go straight to mount-rt; jogs go
 // through mount-svc, which owns the trajectory stream.
 import { html, useState, useEffect, useRef } from './vendor/preact-htm-standalone.module.js';
-import { drawStrip, cssVar } from './lib/charts.js';
+import { drawStrip, drawBode, cssVar } from './lib/charts.js';
 import { Select } from './lib/ui.js';
 
 // ---- decoding -------------------------------------------------------------------------------
@@ -24,7 +24,7 @@ const SW_BITS = [
 ];
 
 // Controller flags from mount-rt.
-const FLAGS = [[0, 'limited'], [1, 'starved'], [2, 'holding'], [3, 'before start'], [4, 'FE trip']];
+const FLAGS = [[0, 'limited'], [1, 'starved'], [2, 'holding'], [3, 'before start'], [4, 'FE trip'], [5, 'exciting']];
 
 // 0x60FD digital inputs: bits 0-2 are standard; 16-31 are manufacturer-specific.
 const DI_BITS = [[0, 'neg. limit'], [1, 'pos. limit'], [2, 'home']];
@@ -281,7 +281,135 @@ function EventLog({ events }) {
   </section>`;
 }
 
-export function DrivesScreen({ tel, hello, status, send, history, now, events, faults }) {
+// ---- frequency response (system identification, gateway ident.py) ---------------------------------
+// Measures an enabled axis with a multisine on its command while the drive's loops hold it:
+// torque -> position for each encoder (the plant, shown as |G| w^2 J: 0 dB for a rigid body,
+// peaks = resonances, dips = antiresonances), commanded -> actual (closed loop), the inertia,
+// and notch suggestions in the drive's BiQuad format. Two passes cover the band: a shaped full
+// sweep (inertia, low modes) and a flat high band at small amplitude (structural modes).
+const PRESETS = {
+  full: { label: 'Full band (shaped)', amplitude_arcsec: 30, f_lo_hz: 1, f_hi_hz: 450, period_s: 1, periods: 8, corner_hz: 30 },
+  high: { label: 'High band (flat)', amplitude_arcsec: 1.5, f_lo_hz: 100, f_hi_hz: 450, period_s: 1, periods: 10, corner_hz: 0 },
+};
+const LINK_TROUBLE = /timed out|connection lost|not connected/;
+const GOOD_REL = 0.12;
+
+function IdentPlots({ res }) {
+  const plantRef = useRef(null), clRef = useRef(null);
+  useEffect(() => {
+    if (!res) return;
+    const f = res.freq_hz;
+    const curves = [];
+    const enc = res.modes || {};
+    if (enc.load) curves.push({ label: 'load encoder', color: cssVar('--accent') || '#4aa3ff', mag: enc.load.accelerance_db, good: res.plant_load.rel_err.map((r) => r < GOOD_REL) });
+    if (enc.motor) curves.push({ label: 'motor encoder', color: cssVar('--warn') || '#e0a040', mag: enc.motor.accelerance_db, good: res.plant_motor.rel_err.map((r) => r < GOOD_REL) });
+    const marks = [
+      ...res.resonances.map((d) => ({ f: d.freq_hz, label: `${Math.round(d.freq_hz)}`, color: cssVar('--ok') || '#3c3' })),
+      ...res.antiresonances.map((d) => ({ f: d.freq_hz, label: `a${Math.round(d.freq_hz)}`, color: cssVar('--muted') })),
+    ];
+    drawBode(plantRef.current, { freq: f, curves, marks, ylabel: '|G| w² J  dB' });
+    drawBode(clRef.current, { freq: f, curves: [{ label: 'commanded → actual', color: cssVar('--accent') || '#4aa3ff', mag: res.closed_loop.mag_db }], aspect: 0.3, ylabel: 'dB' });
+  }, [res]);
+  return html`<div class="identplots">
+    <h3>Plant: torque → position, normalised (0 dB = rigid body)</h3>
+    <canvas ref=${plantRef} role="img" aria-label="Plant frequency response"></canvas>
+    <h3>Closed loop: commanded → actual position</h3>
+    <canvas ref=${clRef} role="img" aria-label="Closed-loop frequency response"></canvas>
+  </div>`;
+}
+
+// [209, 210, 211, 366, 367] -> '209–211, 366–367' (consecutive bins of 1/period spacing).
+function ranges(fs) {
+  const out = [];
+  let a = fs[0], b = fs[0];
+  const step = fs.length > 1 ? Math.min(...fs.slice(1).map((f, i) => f - fs[i])) : 1;
+  for (const f of fs.slice(1)) {
+    if (f - b <= step * 1.5) b = f; else { out.push(a === b ? `${a}` : `${a}–${b}`); a = b = f; }
+  }
+  out.push(a === b ? `${a}` : `${a}–${b}`);
+  return out.join(', ');
+}
+
+function IdentResult({ res }) {
+  const tr = res.tracking || {};
+  return html`<div class="identresult">
+    <div class="kv mono">
+      <span class="k">Axis</span><span class="v">${res.axis} · ${res.time_utc || ''}</span>
+      <span class="k">Inertia</span><span class="v">${res.inertia ?? '—'} ${res.inertia_units}</span>
+      <span class="k">Closed loop</span><span class="v">−3 dB at ${tr.bandwidth_hz ?? '> band'} Hz · peak ${tr.peak_db} dB at ${tr.peak_hz} Hz</span>
+      <span class="k">Torque</span><span class="v">peak ${res.torque_peak} ${res.torque_units}${res.saturated_fraction > 0.005 ? ` · at its peak ${(100 * res.saturated_fraction).toFixed(1)}% of the time` : ''}</span>
+      ${res.torque_dropouts_hz?.length ? html`<span class="k">Torque dropouts</span><span class="v" title="frequencies where the drive's torque vanishes: its existing notch filters">${ranges(res.torque_dropouts_hz)} Hz (existing notches?)</span>` : ''}
+    </div>
+    ${res.warnings?.length ? html`<ul class="small warnlist">${res.warnings.map((w) => html`<li>${w}</li>`)}</ul>` : ''}
+    <${IdentPlots} res=${res} />
+    <table class="mono small modes"><thead><tr><th>Feature</th><th>Hz</th><th>Q</th><th>ζ</th><th>dB</th><th>encoder</th></tr></thead><tbody>
+      ${res.resonances.map((d) => html`<tr><td>resonance</td><td>${d.freq_hz}</td><td>${d.q}</td><td>${d.zeta}</td><td>${d.prominence_db}</td><td>${d.encoder}</td></tr>`)}
+      ${res.antiresonances.map((d) => html`<tr><td>antiresonance</td><td>${d.freq_hz}</td><td>${d.q}</td><td>${d.zeta}</td><td>${d.prominence_db}</td><td>${d.encoder}</td></tr>`)}
+      ${!res.resonances.length && !res.antiresonances.length ? html`<tr><td colspan="6">no modes found in the well-measured band</td></tr>` : ''}
+    </tbody></table>
+    ${res.notches?.length ? html`<h3>Suggested notches (BiQuad at ${res.fs_hz} Hz, as the iPOS stores them)</h3>
+      <table class="mono small notches"><thead><tr><th>Hz</th><th>Q</th><th>A1</th><th>A2</th><th>B0</th><th>B1</th><th>B2</th></tr></thead><tbody>
+        ${res.notches.map((n) => html`<tr><td>${n.freq_hz}</td><td>${n.q}</td>${['A1', 'A2', 'B0', 'B1', 'B2'].map((k) => html`<td title=${n.coeffs[k.toLowerCase()]}>${n.ipos_hex[k]}</td>`)}</tr>`)}
+      </tbody></table>
+      <p class="small">Not applied: review against the plots first. A notch on a mode the speed loop does not excite costs phase for nothing.</p>` : ''}
+  </div>`;
+}
+
+function IdentPanel({ hello, tel, ask }) {
+  const axes = (hello?.axes || []).filter((a) => a.commissioned);
+  const [axis, setAxis] = useState('');
+  const [p, setP] = useState(PRESETS.full);
+  const [job, setJob] = useState(null);
+  const [list, setList] = useState([]);
+  const [shown, setShown] = useState(null);
+  const ax = axis || axes[0]?.name || '';
+  const enabled = tel?.axes.find((a) => a.axis === ax)?.state === 'OPERATION_ENABLED';
+  const refresh = async () => { const r = await ask('ident_list', {}); if (r.ok) setList(r.data); };
+  useEffect(() => { if (hello) refresh(); }, [!!hello]); // after the gateway link is up
+  useEffect(() => {
+    if (!job?.id || job.state !== 'running') return undefined;
+    const t = setTimeout(async () => {
+      const r = await ask('ident_status', { job: job.id });
+      if (r.ok) {
+        setJob(r.data);
+        if (r.data.state === 'done') { setShown(r.data.result); refresh(); }
+      } else if (LINK_TROUBLE.test(r.message || '')) setJob({ ...job, link: r.message });
+      else setJob({ ...job, state: 'error', progress: r.message });
+    }, 1000);
+    return () => clearTimeout(t);
+  }, [job]);
+  const start = async () => {
+    const secs = p.period_s * (Number(p.periods) + 2);
+    if (!window.confirm(`Measure ${ax}: the mount holds, then ${ax} is moved by a multisine of up to about ±${p.amplitude_arcsec}″ for ${secs} s (${p.f_lo_hz}–${p.f_hi_hz} Hz). Continue?`)) return;
+    const r = await ask('ident_start', { axis: ax, ...p });
+    setJob(r.ok ? { id: r.data.job, state: 'running', percent: 0, progress: r.message } : { state: 'error', progress: r.message });
+  };
+  const field = (k, label, step) => html`<label>${label} <input type="number" step=${step} aria-label=${label} style="width:70px" value=${p[k]}
+    onChange=${(e) => setP({ ...p, [k]: Number(e.target.value) })} /></label>`;
+  const load = async (name) => { const r = await ask('ident_get', { name }); if (r.ok) setShown(r.data); };
+  return html`<section class="panel ident" aria-label="Frequency response">
+    <div class="head"><h2>Frequency response</h2><span class="small">system identification · the axis must be enabled</span></div>
+    <div class="toolbar">
+      <label>Axis <${Select} aria-label="Identification axis" value=${ax} options=${axes.map((a) => [a.name, a.name])} onChange=${setAxis} /></label>
+      <label>Preset <${Select} aria-label="Identification preset" value=${Object.keys(PRESETS).find((k) => PRESETS[k].label === p.label) || ''}
+        options=${Object.entries(PRESETS).map(([k, v]) => [k, v.label])} onChange=${(k) => setP(PRESETS[k])} /></label>
+      ${field('amplitude_arcsec', 'Amplitude ″', 0.5)} ${field('f_lo_hz', 'From Hz', 1)} ${field('f_hi_hz', 'To Hz', 10)}
+      ${field('corner_hz', 'Corner Hz', 5)} ${field('period_s', 'Period s', 0.5)} ${field('periods', 'Periods', 1)}
+      <button class="btn primary" disabled=${!enabled || job?.state === 'running'} title=${enabled ? '' : 'enable the axis first'} onClick=${start}>Measure</button>
+      ${job?.state === 'running' && html`<button class="btn" onClick=${() => ask('ident_abort', { job: job.id })}>Abort</button>`}
+    </div>
+    ${job && html`<div class="mprogress" aria-live="polite">
+      ${job.state === 'running' && html`<progress max="100" value=${job.percent || 0} aria-label="Identification progress"></progress>`}
+      <span class=${'small mono' + (job.state === 'error' ? ' warn' : '')}>${job.state === 'running' ? `${job.percent || 0}% · ` : `${job.state}: `}${job.progress}${job.link ? ` · gateway not answering (${job.link}): retrying` : ''}</span>
+    </div>`}
+    ${list.length ? html`<div class="toolbar"><label>Earlier <${Select} aria-label="Earlier measurements" value=${''}
+      options=${[['', '—'], ...list.map((x) => [x.name, `${x.axis} ${x.time_utc || ''} · J ${x.inertia ?? '—'} · ${x.spec?.f_lo_hz}–${x.spec?.f_hi_hz} Hz${x.resonances?.length ? ' · ' + x.resonances.map(Math.round).join('/') + ' Hz' : ''}`])]}
+      onChange=${(n) => n && load(n)} /></label></div>` : ''}
+    ${shown && html`<${IdentResult} res=${shown} />`}
+  </section>`;
+}
+
+export function DrivesScreen({ tel, hello, status, send, ask, history, now, events, faults }) {
   const axes = hello?.axes || [];
   const hardware = (hello?.backend || '') !== 'sim';
   return html`<div class="drives">
@@ -291,6 +419,7 @@ export function DrivesScreen({ tel, hello, status, send, history, now, events, f
         status=${status} history=${history} now=${now} hardware=${hardware} lastFault=${faults[cfg.name]} />`)}
       ${axes.length === 0 && html`<section class="panel"><span class="small">Waiting for the gateway's axis list…</span></section>`}
     </div>
+    ${ask && html`<${IdentPanel} hello=${hello} tel=${tel} ask=${ask} />`}
     <${EventLog} events=${events} />
   </div>`;
 }

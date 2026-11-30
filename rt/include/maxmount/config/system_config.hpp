@@ -9,6 +9,7 @@
 #include "maxmount/axis/axis.hpp"
 #include "maxmount/common/time.hpp"
 #include "maxmount/fieldbus/drive_descriptor.hpp"
+#include "maxmount/sim/sim_plant.hpp"
 
 namespace maxmount::config {
 
@@ -19,6 +20,9 @@ struct AxisEntry {
     DriveDescriptor descriptor;
     bool scaled = false;          // false while counts_per_rev is unknown (axis not commissioned)
     double counts_per_rev = 0.0;  // as configured (unsigned); 0 when unknown
+    // Optional `sim:` section: the simulated axis mechanics and drive servo (simulator only).
+    bool has_sim = false;
+    sim::SimPlantParams sim;
 };
 
 // Optional `zenoh:` section. Without it mount-rt runs without the Zenoh bridge.

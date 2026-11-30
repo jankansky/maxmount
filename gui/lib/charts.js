@@ -435,3 +435,64 @@ export function drawHist(canvas, hist) {
   ctx.fillStyle = cssVar('--accent');
   hist.forEach((n, i) => { const bh = (Math.log10(n + 1) / max) * (h - 2); ctx.fillRect(i * bw, h - bh, Math.max(1, bw - 1), bh); });
 }
+
+// Frequency response: log-frequency x axis, dB y axis. curves: [{ mag: [dB...], good: [bool...]
+// (optional; poorly measured points are drawn faint), color, label }] on the shared freq (Hz)
+// array. marks: [{ f, label, color }] vertical markers (modes, notches).
+export function drawBode(canvas, { freq, curves, marks = [], aspect = 0.42, ylabel = 'dB' }) {
+  const { ctx, w, h } = setup(canvas, aspect);
+  const L = 44, R = 10, T = 10, B = 22;
+  const pw = w - L - R, ph = h - T - B;
+  if (!freq || freq.length < 2) return;
+  const f0 = Math.min(...freq), f1 = Math.max(...freq);
+  const lx0 = Math.log10(f0), lx1 = Math.log10(f1);
+  let lo = Infinity, hi = -Infinity;
+  for (const c of curves) {
+    c.mag.forEach((v, i) => { if (Number.isFinite(v) && (!c.good || c.good[i])) { lo = Math.min(lo, v); hi = Math.max(hi, v); } });
+  }
+  if (!Number.isFinite(lo)) { lo = -40; hi = 40; }
+  const { ticks } = niceTicks(Math.floor(lo / 10) * 10, Math.ceil(hi / 10) * 10, 5);
+  const ymin = ticks[0], ymax = ticks[ticks.length - 1] > ymin ? ticks[ticks.length - 1] : ymin + 10;
+  const X = (f) => L + pw * (Math.log10(f) - lx0) / (lx1 - lx0);
+  const Y = (v) => T + ph * (1 - (Math.min(Math.max(v, ymin), ymax) - ymin) / (ymax - ymin));
+  const grid = cssVar('--grid'), muted = cssVar('--muted');
+  ctx.lineWidth = 1; ctx.strokeStyle = grid; ctx.fillStyle = muted; ctx.font = MONO;
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (const v of ticks) {
+    ctx.beginPath(); ctx.moveTo(L, Y(v) + 0.5); ctx.lineTo(L + pw, Y(v) + 0.5); ctx.stroke();
+    ctx.fillText(`${v}`, L - 4, Y(v));
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (let e = Math.floor(lx0); e <= Math.ceil(lx1); e++) {
+    for (const m of [1, 2, 5]) {
+      const f = m * 10 ** e;
+      if (f < f0 * 0.999 || f > f1 * 1.001) continue;
+      ctx.beginPath(); ctx.moveTo(X(f) + 0.5, T); ctx.lineTo(X(f) + 0.5, T + ph); ctx.stroke();
+      ctx.fillText(f >= 1000 ? `${f / 1000}k` : String(f), X(f), T + ph + 4);
+    }
+  }
+  ctx.save(); ctx.translate(10, T + ph / 2); ctx.rotate(-Math.PI / 2); ctx.textBaseline = 'top'; ctx.fillText(ylabel, 0, 0); ctx.restore();
+  for (const mk of marks) {
+    ctx.strokeStyle = mk.color || muted; ctx.setLineDash([3, 3]);
+    ctx.beginPath(); ctx.moveTo(X(mk.f) + 0.5, T); ctx.lineTo(X(mk.f) + 0.5, T + ph); ctx.stroke();
+    ctx.setLineDash([]); ctx.fillStyle = mk.color || muted; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+    ctx.fillText(mk.label, X(mk.f) + 3, T + 2);
+  }
+  for (const c of curves) {
+    // Well-measured stretches as solid lines; the rest faint.
+    for (const pass of ['faint', 'solid']) {
+      ctx.strokeStyle = c.color; ctx.globalAlpha = pass === 'faint' ? 0.25 : 1; ctx.lineWidth = pass === 'faint' ? 1 : 1.5;
+      ctx.beginPath();
+      let pen = false;
+      c.mag.forEach((v, i) => {
+        const ok = !c.good || c.good[i];
+        if (!Number.isFinite(v) || (pass === 'solid' && !ok)) { pen = false; return; }
+        if (pen) ctx.lineTo(X(freq[i]), Y(v)); else { ctx.moveTo(X(freq[i]), Y(v)); pen = true; }
+      });
+      ctx.stroke();
+    }
+  }
+  ctx.globalAlpha = 1;
+  ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  curves.forEach((c, k) => { ctx.fillStyle = c.color; ctx.fillText(c.label || '', L + 8 + k * 120, T + ph - 14); });
+}

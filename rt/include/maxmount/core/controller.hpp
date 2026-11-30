@@ -13,6 +13,7 @@
 #include "maxmount/cia402/cia402.hpp"
 #include "maxmount/common/spsc_ring.hpp"
 #include "maxmount/common/time.hpp"
+#include "maxmount/core/excitation.hpp"
 #include "maxmount/fieldbus/fieldbus.hpp"
 #include "maxmount/trajectory/trajectory.hpp"
 
@@ -28,12 +29,15 @@ enum class CommandType : std::uint8_t {
     FaultReset,       // all axes: request a fault reset; also clears a following-error trip
     ClearTrajectory,  // axis = index or kAllAxes
     PushPoint,        // append point to axis
+    Excite,           // axis = index: add a multisine to the axis's command (system identification)
+    StopExcitation,   // axis = index or kAllAxes
 };
 
 struct Command {
     CommandType type = CommandType::Enable;
     std::uint8_t axis = 0;
     TrajPoint point{};
+    ExcitationSpec excitation{};  // Excite
 };
 
 namespace axis_flags {
@@ -42,6 +46,7 @@ inline constexpr std::uint8_t Starved = 1u << 1;
 inline constexpr std::uint8_t Holding = 1u << 2;
 inline constexpr std::uint8_t BeforeStart = 1u << 3;
 inline constexpr std::uint8_t FollowingErrorTrip = 1u << 4;  // this axis caused the trip
+inline constexpr std::uint8_t Exciting = 1u << 5;            // a multisine is being added
 }  // namespace axis_flags
 
 struct AxisTelemetry {
@@ -53,6 +58,10 @@ struct AxisTelemetry {
     std::uint32_t vendor_error = 0;    // descriptor's error_register, read by SDO on a fault
     std::int32_t following_error = 0;  // drive counts, if mapped
     std::uint32_t digital_inputs = 0;  // raw 0x60FD, if mapped
+    double excitation = 0.0;           // rad, included in cmd_pos (system identification)
+    std::int32_t motor_position = 0;   // raw motor encoder (0x2088), if mapped
+    std::int32_t velocity_actual = 0;  // raw 0x606C, if mapped
+    std::int16_t torque_actual = 0;    // raw 0x6077, if mapped
     cia402::State state = cia402::State::Unknown;
     std::uint8_t flags = 0;
     std::uint32_t buffered = 0;
@@ -100,6 +109,9 @@ private:
         bool stopping = false;
         bool tripped = false;  // this axis exceeded max_following_error
         double last_cmd = 0.0;
+        Multisine excitation;
+        bool excite_pending = false;
+        ExcitationSpec excite_spec{};
     };
 
     void apply(const Command& c) noexcept;

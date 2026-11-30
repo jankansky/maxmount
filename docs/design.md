@@ -73,6 +73,32 @@ low correction latency (~1–2 ms vs. 60 ms+) and direct alignment of motion to 
 - **Backends:** a `Fieldbus` interface with a SOEM CSP backend, a simulated backend for development and CI, and an optional PVT backend later.
 - **Acceptance test:** 1 kHz with cameras, WiFi and services loaded; worst-case cycle jitter well under 1 ms and zero lost frames over several hours.
 
+### System identification
+
+`mount-rt` can add a periodic multisine to one enabled axis's command (`MountCommand.excite`).
+It is RT-safe: up to 512 tones rotated as phasors, about 3 µs per cycle on a Pi 4, and only while
+exciting.
+- **Signal:** each tone is a harmonic of the period, with Schroeder phases. There is one fade-in
+  and one fade-out period around the steady ones. An optional 1/f² shaping above a corner keeps
+  the acceleration flat.
+- **Data:** the raw telemetry carries the excitation, the motor encoder (Technosoft 0x2088 in
+  dual loop), velocity and torque.
+- **Analysis:** `mount-svc` (`ident.py`) averages the steady periods and computes:
+  - the plant for each encoder (torque → position) and the closed loop;
+  - the inertia, from |G|·ω² where the axis moves as a rigid body;
+  - resonances and antiresonances, from the well-measured points only;
+  - notch suggestions as iPOS BiQuads.
+- **Quality gates:** scatter between periods, torque dropouts (the drive's own notches), an
+  undithered encoder's resolution floor, and torque saturation.
+- **Simulator:** each axis can have a `sim:` plant in `system.yaml` (rigid inertia plus modes,
+  or a two-mass belt) behind a model of the iPOS servo, with filters and feedforward. The whole
+  chain is tested end to end without hardware.
+
+Next steps: verify the BX-CAT drive memory map (0x2064/0x2066 against the archived F514 addresses
+in `hardware/easymotion/`); design gains and filters against the measured plant (loop margins
+from the measured plant times the controller model); write them to drive RAM to test, then to
+EEPROM.
+
 ## Targets and tracking
 
 The elevation axis reaching +180° does **not** remove the alt-az zenith keyhole. Every sky

@@ -14,6 +14,11 @@ SimCia402Drive::SimCia402Drive(SimDriveParams params, double initial_position)
     publish(static_cast<std::int8_t>(cia402::Mode::CyclicSyncPosition));
 }
 
+void SimCia402Drive::set_plant(const SimPlantParams& plant, double dt_s) {
+    plant_ = std::make_unique<SimPlant>(plant, dt_s);
+    plant_->reset(pos_);
+}
+
 void SimCia402Drive::enter(State s) noexcept {
     state_ = s;
     state_cycles_ = 0;
@@ -77,6 +82,25 @@ void SimCia402Drive::step(const Cia402Outputs& out, double dt_s) noexcept {
     }
 
     const bool csp = out.mode == static_cast<std::int8_t>(cia402::Mode::CyclicSyncPosition);
+    if (plant_) {
+        if (state_ == State::OperationEnabled && csp) {
+            const double target = static_cast<double>(out.target_position);
+            plant_->servo(target);
+            pos_ = plant_->load_counts();
+            vel_ = plant_->velocity_counts_per_s();
+            if (std::abs(target - pos_) > p_.following_error_limit) {
+                following_error_ = true;
+                error_code_ = 0x8611;
+                enter(State::FaultReactionActive);
+            }
+        } else {
+            plant_->brake();  // quick stop, fault reaction or disabled: stop at once
+            pos_ = plant_->load_counts();
+            vel_ = 0.0;
+        }
+        publish(out.mode);
+        return;
+    }
     if (state_ == State::OperationEnabled && csp) {
         // Like a real CSP drive, interpolate from the previous target to the new one over the
         // cycle and run the servo loops at a faster internal rate.
@@ -116,11 +140,19 @@ void SimCia402Drive::publish(std::int8_t mode) noexcept {
     in_.position_actual = static_cast<std::int32_t>(std::llround(pos_));
     in_.velocity_actual = static_cast<std::int32_t>(std::llround(vel_));
     in_.torque_actual = 0;
+    in_.motor_position = in_.position_actual;
+    if (plant_) {
+        in_.torque_actual = static_cast<std::int16_t>(std::clamp(std::lround(plant_->torque_permille()), -32768L, 32767L));
+        in_.motor_position = static_cast<std::int32_t>(static_cast<std::int64_t>(std::llround(plant_->motor_counts())) & 0xFFFFFFFF);
+    }
     in_.error_code = error_code_;
 }
 
 SimFieldbus::SimFieldbus(std::size_t drive_count, double cycle_s, SimDriveParams params)
-    : cycle_s_(cycle_s), drives_(drive_count, SimCia402Drive(params)), outputs_(drive_count) {}
+    : cycle_s_(cycle_s), outputs_(drive_count) {
+    drives_.reserve(drive_count);
+    for (std::size_t i = 0; i < drive_count; ++i) drives_.emplace_back(params);
+}
 
 bool SimFieldbus::start() {
     running_ = true;

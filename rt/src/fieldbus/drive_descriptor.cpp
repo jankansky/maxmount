@@ -36,6 +36,7 @@ bool is_input_field(PdoField f) noexcept {
         case PdoField::PositionActual:
         case PdoField::VelocityActual:
         case PdoField::TorqueActual:
+        case PdoField::MotorPosition:
         case PdoField::ErrorCode:
         case PdoField::FollowingError:
         case PdoField::DigitalInputs: return true;
@@ -215,6 +216,7 @@ void PdoCodec::decode(const std::uint8_t* src, Cia402Inputs& in) const noexcept 
             case PdoField::PositionActual: in.position_actual = static_cast<std::int32_t>(v); break;
             case PdoField::VelocityActual: in.velocity_actual = static_cast<std::int32_t>(v); break;
             case PdoField::TorqueActual: in.torque_actual = static_cast<std::int16_t>(v); break;
+            case PdoField::MotorPosition: in.motor_position = static_cast<std::int32_t>(v); break;
             case PdoField::ErrorCode: in.error_code = static_cast<std::uint16_t>(v); break;
             case PdoField::FollowingError: in.following_error = static_cast<std::int32_t>(v); break;
             case PdoField::DigitalInputs: in.digital_inputs = static_cast<std::uint32_t>(v); break;

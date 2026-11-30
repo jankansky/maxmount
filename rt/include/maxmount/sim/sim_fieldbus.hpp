@@ -3,10 +3,12 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "maxmount/cia402/cia402.hpp"
 #include "maxmount/fieldbus/fieldbus.hpp"
+#include "maxmount/sim/sim_plant.hpp"
 
 namespace maxmount::sim {
 
@@ -20,10 +22,16 @@ struct SimDriveParams {
     int fault_reaction_cycles = 10;        // minimum cycles in Fault Reaction Active
 };
 
-// A CSP-capable servo drive with a simple position/velocity loop model.
+// A CSP-capable servo drive with a simple position/velocity loop model, or, with a plant
+// (set_plant), the axis mechanics and drive servo of sim_plant.hpp.
 class SimCia402Drive {
 public:
     explicit SimCia402Drive(SimDriveParams params = {}, double initial_position = 0.0);
+    SimCia402Drive(SimCia402Drive&&) noexcept = default;
+    SimCia402Drive& operator=(SimCia402Drive&&) noexcept = default;
+
+    void set_plant(const SimPlantParams& plant, double dt_s);
+    const SimPlant* plant() const noexcept { return plant_.get(); }
 
     void step(const Cia402Outputs& out, double dt_s) noexcept;
     void inject_fault(std::uint16_t error_code) noexcept;
@@ -49,6 +57,7 @@ private:
     std::uint16_t error_code_ = 0;
     bool following_error_ = false;
     Cia402Inputs in_{};
+    std::unique_ptr<SimPlant> plant_;
 };
 
 class SimFieldbus final : public Fieldbus {
@@ -72,6 +81,7 @@ public:
     }
 
     SimCia402Drive& drive(std::size_t i) { return drives_[i]; }
+    void set_plant(std::size_t i, const SimPlantParams& plant) { drives_.at(i).set_plant(plant, cycle_s_); }
 
 private:
     double cycle_s_;

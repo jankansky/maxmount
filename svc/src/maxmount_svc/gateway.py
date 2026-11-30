@@ -37,6 +37,7 @@ import json
 import logging
 import math
 import os
+import threading
 import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -47,7 +48,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import acquire, adsb, astro, kinematics, neo, neomeasure, planner, satcat, socrates
+from . import acquire, adsb, astro, ident, kinematics, neo, neomeasure, planner, satcat, socrates
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -57,7 +58,7 @@ from .targets import SatelliteTarget, SgpError
 log = logging.getLogger(__name__)
 
 # Job-status polls: answered on the event loop (no thread hop) so they always reply quickly.
-_INLINE_OPS = frozenset({"neo_measure_status", "neo_acquire_status"})
+_INLINE_OPS = frozenset({"neo_measure_status", "neo_acquire_status", "ident_status"})
 DEG = math.pi / 180
 NS = 1_000_000_000
 REPO = Path(__file__).resolve().parents[3]
@@ -217,6 +218,12 @@ class Gateway:
         # Measure & report (neomeasure.py): frames -> checked tracklet -> ADES file.
         self.measurer = neomeasure.Measurer(settings, self.neo, tles=self._active_satellites)
         self.acquirer = self._make_acquirer()
+        # System identification (ident.py): one job at a time; results in <state>/ident/.
+        self._ident_jobs: dict[int, ident.Job] = {}
+        self._ident_abort: dict[int, threading.Event] = {}
+        self._ident_next = 1
+        self._ident_lock = threading.Lock()
+        self.ident_dir = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "maxmount" / "ident"
         self.clients: set[web.WebSocketResponse] = set()
         # Requests run in their own pool: some wait on the network or the mount (up to tens
         # of seconds), and must not hold up the quick ones behind them.
@@ -654,6 +661,23 @@ class Gateway:
             return True, j["progress"], j
         if op == "neo_acquire_abort":
             return True, self.acquirer.abort(int(args.get("job") or 0)), None
+        if op == "ident_start":
+            return self._ident_start(args)
+        if op == "ident_status":
+            return self._ident_status(int(args.get("job") or 0))
+        if op == "ident_abort":
+            ev = self._ident_abort.get(int(args.get("job") or 0))
+            if ev:
+                ev.set()
+            return True, "aborting", None
+        if op == "ident_list":
+            return True, "", self._ident_list()
+        if op == "ident_get":
+            name = Path(str(args.get("name", ""))).name  # no paths
+            p = self.ident_dir / name
+            if not name.endswith(".json") or not p.is_file():
+                return False, f"no result '{name}'", None
+            return True, name, json.loads(p.read_text())
         if op == "neo_synth":
             if self.settings.backend != "sim":
                 return False, "synthetic frames are for the simulator only", None
@@ -665,6 +689,89 @@ class Gateway:
             return True, (f"wrote {r['files']} synthetic frames of {ev['des']} (V {r['mag']:.1f}, {r['stars']} Gaia stars, "
                           f"every {r['cadence_s']:.0f} s over {r['span_min']:g} min) to {r['dir']}"), r
         return False, f"unknown op '{op}'", None
+
+    # -- system identification (ident.py) ----------------------------------------------------
+    def _ident_start(self, args: dict):
+        axis = str(args.get("axis", ""))
+        info = next((a for a in self.settings.axes_info if a.get("name") == axis), None)
+        if info is None:
+            return False, f"no axis '{axis}'", None
+        try:
+            scale = ident.axis_scale(info, info)
+            spec = ident.IdentSpec(
+                axis,
+                amplitude_arcsec=min(max(float(args.get("amplitude_arcsec", 60)), 0.05), 3600.0),
+                f_lo_hz=max(float(args.get("f_lo_hz", 1.0)), 0.1),
+                f_hi_hz=float(args.get("f_hi_hz", 450.0)),
+                period_s=min(max(float(args.get("period_s", 1.0)), 0.1), 60.0),
+                periods=int(min(max(int(args.get("periods", 8)), 1), 200)),
+                corner_hz=max(float(args.get("corner_hz", 30.0)), 0.0),
+            )
+        except (TypeError, ValueError) as e:
+            return False, str(e), None
+        with self._ident_lock:
+            if any(j.state == "running" for j in self._ident_jobs.values()):
+                return False, "an identification is already running", None
+            jid = self._ident_next
+            self._ident_next += 1
+            job = ident.Job(jid, spec)
+            self._ident_jobs[jid] = job
+            abort = self._ident_abort[jid] = threading.Event()
+        dt = float((self.settings.fieldbus or {}).get("cycle_us") or 1000) * 1e-6
+
+        def say(msg, pct=None):
+            job.progress = msg
+            if pct is not None:
+                job.percent = int(pct)
+
+        def hold():
+            self._target(mpb.TargetCommand(stop=mpb.Stop(keep_enabled=True)))
+
+        def work():
+            try:
+                res = ident.run(self.client, spec, scale, dt, say=say, hold=hold, abort=abort)
+                res["time_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                res["system"] = self.settings.name
+                self.ident_dir.mkdir(parents=True, exist_ok=True)
+                name = f"{axis}_{time.strftime('%Y%m%d_%H%M%S', time.gmtime())}.json"
+                (self.ident_dir / name).write_text(json.dumps(res))
+                job.file = name
+                job.result = res
+                job.state, job.percent = "done", 100
+                job.progress = (f"{axis}: J {res['inertia']} {res['inertia_units']}, {len(res['resonances'])} resonance(s)"
+                                + (f"; {'; '.join(res['warnings'])}" if res["warnings"] else ""))
+            except Exception as e:  # noqa: BLE001 - reported to the GUI
+                job.state = "error"
+                job.progress = str(e)
+                try:
+                    self.client.stop_excitation(axis)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        threading.Thread(target=work, daemon=True, name=f"ident-{jid}").start()
+        return True, f"identifying {axis}…", {"job": jid}
+
+    def _ident_status(self, jid: int):
+        job = self._ident_jobs.get(jid)
+        if job is None:
+            return False, f"no identification job {jid}", None
+        d = {"id": job.id, "state": job.state, "progress": job.progress, "percent": job.percent, "file": job.file,
+             "started": job.started, "spec": job.spec.__dict__}
+        if job.state == "done":
+            d["result"] = job.result
+        return True, job.progress, d
+
+    def _ident_list(self) -> list[dict]:
+        out = []
+        if self.ident_dir.is_dir():
+            for p in sorted(self.ident_dir.glob("*.json"), key=lambda q: q.stat().st_mtime, reverse=True)[:50]:
+                try:
+                    r = json.loads(p.read_text())
+                except (OSError, ValueError):
+                    continue
+                out.append({"name": p.name, "axis": r.get("axis"), "time_utc": r.get("time_utc"), "inertia": r.get("inertia"),
+                            "resonances": [d["freq_hz"] for d in r.get("resonances", [])], "spec": r.get("spec")})
+        return out
 
     # -- near-Earth objects (neo.py) ---------------------------------------------------------
     def _make_acquirer(self):

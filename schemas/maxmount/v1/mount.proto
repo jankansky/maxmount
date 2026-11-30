@@ -33,6 +33,8 @@ message MountCommand {
     QuickStop quick_stop = 3;
     FaultReset fault_reset = 4;
     ClearTrajectory clear_trajectory = 5;
+    Excite excite = 6;
+    StopExcitation stop_excitation = 7;
   }
 }
 
@@ -50,6 +52,25 @@ message QuickStop {}
 // All axes: reset drive faults and a latched following-error trip.
 message FaultReset {}
 message ClearTrajectory {
+  string axis = 1;  // empty = all axes
+}
+// System identification: add a periodic multisine to one axis's position command while it
+// follows under position control (enabled, not stopping). One fade-in period, `periods`
+// steady periods, one fade-out period; stops early if the axis leaves position control.
+// mount-rt rejects amplitudes over 1 deg, bands outside (0, Nyquist) and period lengths
+// outside 64..65536 cycles.
+message Excite {
+  string axis = 1;            // required
+  double amplitude_rad = 2;   // approximate peak
+  double f_lo_hz = 3;
+  double f_hi_hz = 4;
+  uint32 period_cycles = 5;   // frequency resolution = 1 / (period_cycles x cycle time)
+  uint32 periods = 6;         // 1..200
+  // 0 = flat spectrum; else tone amplitudes ~ 1 / (1 + (f / corner)^2): constant acceleration
+  // above the corner, so a drive with acceleration feedforward is not driven into its limit.
+  double corner_hz = 7;
+}
+message StopExcitation {
   string axis = 1;  // empty = all axes
 }
 
@@ -90,6 +111,13 @@ message AxisTelemetry {
   // Drive descriptor's diagnostics.error_register (e.g. Technosoft MER), read by SDO while
   // the drive is in Fault; 0 otherwise.
   uint32 vendor_error_register = 12;
+  // System identification (raw telemetry): the excitation included in cmd_position_rad, and
+  // the drive's raw motor encoder (0x2088, dual loop), velocity (0x606C) and torque (0x6077)
+  // when mapped; flags bit5 = exciting.
+  double excitation_rad = 13;
+  int32 motor_position_counts = 14;
+  int32 velocity_actual = 15;
+  int32 torque_actual = 16;
 }
 
 message LoopStats {

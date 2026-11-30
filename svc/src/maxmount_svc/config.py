@@ -382,6 +382,11 @@ def _axes_info(doc: dict, drives_dir: Path) -> list[dict]:
             "invert": bool(a.get("invert", False)),
             "offset_deg": float(a.get("offset_deg") or 0.0),
             "limits": {k: (None if v is None else float(v)) for k, v in lim.items()},
+            # System identification scaling (ident.axis_scale): motor encoder counts per load
+            # revolution and torque_actual -> N m; the simulator's sim section supplies both.
+            "motor_counts_per_rev": a.get("motor_counts_per_rev"),
+            "torque_nm_per_unit": a.get("torque_nm_per_unit"),
+            "sim": a.get("sim"),
             "vendor": "", "model": "", "error_register": None,
         }
         try:

@@ -1397,7 +1397,7 @@ function App() {
         profile=${activeProfile(imaging)} send=${send} ask=${ask} />
     </div>
     <div class="layout" hidden=${screen !== 'drives'}>
-      <${DrivesScreen} tel=${tel} hello=${hello} status=${status} send=${send}
+      <${DrivesScreen} tel=${tel} hello=${hello} status=${status} send=${send} ask=${ask}
         history=${history.current} now=${now} events=${events.current} faults=${faults.current} />
     </div>
     <div class="layout" hidden=${screen !== 'pointing'}>

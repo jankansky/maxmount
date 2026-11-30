@@ -265,7 +265,14 @@ axes:
     drive: technosoft_ipos4808_bx_cat
     bus_position: 1
     mechanics: Teknic Hudson M-2321P + Bell-Everman ServoBelt; Renishaw RGH41 + REE2000 load encoder (dual loop)
-    counts_per_rev: null     # TODO: 2*pi*r / (tape pitch / interpolation)
+    counts_per_rev: null     # TODO: 2*pi*r / (tape pitch / interpolation); CAN-era setup: 6,419,975 lines x4
+    # System identification (Drives > Frequency response): the motor encoder per LOAD revolution
+    # (Hudson 4000 lines x4 x ServoBelt 5:1, from hardware/easymotion/can-f514i/maxmount_el_celestron)
+    # and the torque scale (0x6077 is current in drive units: A = 2 Ipeak IU / 65520, x Kt for
+    # N m; leave null until Kt is known, the plots are then in drive units). The motor encoder
+    # reaches mount-rt only with 0x2088 in the TxPDO (technosoft_ipos4808_bx_cat_dual).
+    motor_counts_per_rev: 80000
+    torque_nm_per_unit: null
     invert: false
     offset_deg: 0
     limits:

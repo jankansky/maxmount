@@ -33,6 +33,7 @@ enum class PdoField : std::uint8_t {
     PositionActual,
     VelocityActual,
     TorqueActual,
+    MotorPosition,  // 0x2088 (Technosoft): motor-side encoder in dual-loop control
     ErrorCode,
     FollowingError,
     DigitalInputs,
