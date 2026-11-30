@@ -104,7 +104,8 @@ void SimPlant::reset(double load_counts) {
     for (auto& f : fstate_) f = {0.0, 0.0, 0.0, 0.0};
     have_target_ = false;
     measure();
-    prev_motor_ = p_.motor_counts_per_rad != 0.0 ? meas_motor_ / p_.motor_counts_per_rad : meas_load_ / p_.counts_per_rad;
+    prev_motor_ = (p_.motor_counts_per_rad != 0.0 && !p_.speed_on_load) ? meas_motor_ / p_.motor_counts_per_rad
+                                                                        : meas_load_ / p_.counts_per_rad;
     vel_meas_ = 0.0;
     integ_ = 0.0;
     torque_ = 0.0;
@@ -116,7 +117,8 @@ void SimPlant::brake() noexcept {
     for (auto& f : fstate_) f = {0.0, 0.0, 0.0, 0.0};
     have_target_ = false;
     measure();
-    prev_motor_ = p_.motor_counts_per_rad != 0.0 ? meas_motor_ / p_.motor_counts_per_rad : meas_load_ / p_.counts_per_rad;
+    prev_motor_ = (p_.motor_counts_per_rad != 0.0 && !p_.speed_on_load) ? meas_motor_ / p_.motor_counts_per_rad
+                                                                        : meas_load_ / p_.counts_per_rad;
     vel_meas_ = 0.0;
     integ_ = 0.0;
     torque_ = 0.0;
@@ -152,6 +154,7 @@ void SimPlant::take_pending() noexcept {
     p_.kv = u.kv;
     p_.ki_speed = u.ki_speed;
     p_.accel_ff = u.accel_ff / p_.inertia;  // stored as a fraction of the inertia
+    p_.speed_on_load = u.speed_on_load;
     p_.filters.clear();
     fstate_.clear();
     for (int i = 0; i < std::min(u.n_filters, SimServoUpdate::kMaxFilters); ++i) {
@@ -176,8 +179,8 @@ void SimPlant::servo(double target_counts) noexcept {
 
     // Slow loop on the encoder readings: position P on the load encoder, speed PI on the motor
     // encoder (load-equivalent radians).
-    const double motor = p_.motor_counts_per_rad != 0.0 ? meas_motor_ / p_.motor_counts_per_rad
-                                                         : meas_load_ / p_.counts_per_rad;
+    const double motor = (p_.motor_counts_per_rad != 0.0 && !p_.speed_on_load) ? meas_motor_ / p_.motor_counts_per_rad
+                                                                                : meas_load_ / p_.counts_per_rad;
     vel_meas_ = (motor - prev_motor_) / dt_;
     prev_motor_ = motor;
     const double v_ref = p_.kp_pos * (target - meas_load_ / p_.counts_per_rad) + v_ff;

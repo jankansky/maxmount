@@ -161,12 +161,17 @@ axes:
     bus_position: 1
     counts_per_rev: 16777216
     limits: {min_deg: -45, max_deg: 180, max_vel_deg_s: 10, max_acc_deg_s2: 10, max_following_error_deg: 1.0}
-    # ServoBelt 5:1 with a C8: motor inertia reflected to the load (Jm x 25), the belt as a
-    # spring. Placeholder values until measured: load antiresonance 40 Hz, resonance 133 Hz.
+    # ServoBelt 5:1 with a C8. Motor: Teknic Hudson M-2321P-LN-16D, rotor 4.8e-6 kg m^2 (from
+    # hardware/easymotion/can-f514i/maxmount_el_celestron), x 5^2 = 1.2e-4 kg m^2 at the load:
+    # some 2000 x less than the C8 side, so a speed loop on the motor encoder cannot reach the
+    # load and the drive closes it on the load encoder (the archived setup ran a position PID
+    # without a speed loop). The belt stiffness is a placeholder until measured (load
+    # antiresonance 40 Hz; the resonance is then ~1.8 kHz, above the 1 kHz loop's band).
+    # Torque limit: the Hudson's 10 A peak x 0.0965 N m/A x 5 = 4.8 N m at the load.
     sim:
-      two_mass: {motor_inertia: 0.025, load_inertia: 0.25, stiffness: 15791, zeta: 0.03}
-      servo: {kp_pos: 10, kv: 6, ki_speed: 10, torque_limit: 10, rated_torque: 1}
+      two_mass: {motor_inertia: 0.00012, load_inertia: 0.25, stiffness: 15791, zeta: 0.03}
+      servo: {kp_pos: 15, kv: 15.7, ki_speed: 12, torque_limit: 4.8, rated_torque: 1, speed_feedback: load}
       filters:
-        - {type: lowpass, freq_hz: 40, q: 0.707}
+        - {type: lowpass, freq_hz: 400, q: 0.707}   # as in the archived setup
       motor_counts_per_rev: 80000  # Hudson 4000 lines x4 x 5:1, per load revolution
       noise: {encoder_counts: 0.5, torque: 0.0005}

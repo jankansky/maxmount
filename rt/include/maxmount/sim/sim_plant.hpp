@@ -11,7 +11,8 @@
 // Modes are propagated exactly (zero-order hold on torque) at `substeps` per bus cycle.
 //
 // Drive (like the iPOS slow loop, once per bus cycle): CSP target -> position P on the load
-// encoder plus velocity feedforward from successive targets -> speed PI on the motor encoder,
+// encoder plus velocity feedforward from successive targets -> speed PI on the motor encoder
+// (or the load encoder: speed_on_load),
 // plus acceleration feedforward -> BiQuad filters on the torque reference -> torque limit.
 // The current loop is ideal.
 #pragma once
@@ -48,6 +49,11 @@ struct SimPlantParams {
     double kv = 30.0;            // N m s / rad
     double ki_speed = 10.0;      // 1/s: integral corner of the speed PI
     double accel_ff = 1.0;       // acceleration feedforward, x inertia (iPOS KFFA; 0 = off)
+    // Speed feedback from the load encoder instead of the motor encoder: with a large inertia
+    // ratio (a small motor behind a reduction) a motor-side speed loop cannot reach the load,
+    // and the drive runs, in effect, a PID on the load position (iPOS position control without
+    // a speed loop).
+    bool speed_on_load = false;
     double torque_limit = 8.0;   // N m
     double rated_torque = 2.0;   // N m: torque_actual is per mille of this
     std::vector<Biquad> filters; // on the torque reference
@@ -72,6 +78,7 @@ struct SimPlantParams {
 struct SimServoUpdate {
     static constexpr int kMaxFilters = 10;  // like the iPOS
     double kp_pos = 0.0, kv = 0.0, ki_speed = 0.0, accel_ff = 0.0;
+    bool speed_on_load = false;
     int n_filters = 0;
     std::array<Biquad, kMaxFilters> filters{};
 };

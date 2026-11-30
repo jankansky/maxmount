@@ -432,9 +432,9 @@ function DesignPanel({ res, name, list, ask, hello }) {
         ${row('Peak sensitivity', 'ms_db', 1, ' dB')} ${row('Bandwidth (−3 dB)', 'bandwidth_hz', 1, ' Hz')}
         ${row('Disturbance at 1 Hz', 'stiffness_db_1hz', 1, ' dB')} ${row('Torque noise rms', 'torque_noise_rms', 4)}
       </tbody></table>
-      ${p?.ok && html`<table class="mono small gains"><thead><tr><th></th><th>kp_pos 1/s</th><th>kv</th><th>ki_speed 1/s</th><th>accel ff</th></tr></thead><tbody>
-          ${cur && html`<tr><th>current</th><td>${fmt(cur.controller.kp_pos, 2)}</td><td>${fmt(cur.controller.kv, 3)}</td><td>${fmt(cur.controller.ki_speed, 2)}</td><td>${fmt(cur.controller.accel_ff, 2)} J</td></tr>`}
-          <tr><th>proposed</th><td>${fmt(p.controller.kp_pos, 2)}</td><td>${fmt(p.controller.kv, 3)}</td><td>${fmt(p.controller.ki_speed, 2)}</td><td>${fmt(p.controller.accel_ff, 2)} J</td></tr>
+      ${p?.ok && html`<table class="mono small gains"><thead><tr><th></th><th>kp_pos 1/s</th><th>kv</th><th>ki_speed 1/s</th><th>accel ff</th><th>speed fb</th></tr></thead><tbody>
+          ${cur && html`<tr><th>current</th><td>${fmt(cur.controller.kp_pos, 2)}</td><td>${fmt(cur.controller.kv, 3)}</td><td>${fmt(cur.controller.ki_speed, 2)}</td><td>${fmt(cur.controller.accel_ff, 2)} J</td><td>${cur.controller.speed_feedback}</td></tr>`}
+          <tr><th>proposed</th><td>${fmt(p.controller.kp_pos, 2)}</td><td>${fmt(p.controller.kv, 3)}</td><td>${fmt(p.controller.ki_speed, 2)}</td><td>${fmt(p.controller.accel_ff, 2)} J</td><td>${p.controller.speed_feedback}</td></tr>
         </tbody></table>
         <table class="mono small notches"><thead><tr><th>Filter</th><th>Hz</th><th>Q</th><th>A1</th><th>A2</th><th>B0</th><th>B1</th><th>B2</th></tr></thead><tbody>
           ${p.controller.filters.map((f) => html`<tr><td>${f.type}${f.kept ? ' (kept)' : ''}</td><td>${f.freq_hz}</td><td>${f.q}</td>${['A1', 'A2', 'B0', 'B1', 'B2'].map((k) => html`<td>${f.ipos_hex[k]}</td>`)}</tr>`)}

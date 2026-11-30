@@ -1,0 +1,176 @@
+# Commissioning the iPOS4808 BX-CAT drives
+
+This sheet sets up each axis's drive with EasyMotion Studio II (or EasySetUp, its free setup-only
+part). After that, `mount-rt` runs the drives over EtherCAT, and the Drives screen's
+**Frequency response → Design** tunes them.
+
+**Why EasyMotion is needed.** Its setup table is specific to the drive model and firmware: the
+BX-CAT manual says each part number has its own template. The Hall, phasing and current-loop
+tests are programs that EasyMotion runs inside the drive. The archived CAN projects
+(`easymotion/can-f514i/`, iPOS4808 MY-CAN, F514I) cannot be loaded into a BX-CAT. They hold
+the values to enter, and this sheet collects them.
+
+**Sources:**
+- archived setups: `maxmount_az_notched`, `maxmount_el_celestron`;
+- Aerotech ADRT hardware manual (`vendor/aerotech/`, not in git): Table 3-4 and the motor
+  table, p. 39;
+- Teknic Hudson motor user manual, rev. 1.24 (`vendor/teknic/`, not in git): Molex pinout p. 10,
+  Hall signalling p. 17, part-number key p. 22, NEMA 23 table p. 23;
+- iPOS4808 BX-CAT Technical Reference (P091.027): connectors J2, J3 and J4.
+
+**Before you start:**
+- **Drive revision:** the drives report themselves as "iPOS4808 BX-CAT v10" (hardware v10,
+  p/n P027.214.E221). In EasyMotion use *New → iPOS Drives → iPOS4808 → iPOS4808 BX-CAT → v10*.
+- **Configuration link:** EasyMotion talks to the drive over its serial/USB link while EtherCAT
+  is idle (mount-rt stopped: `tools/mm stop rt`).
+- **After a successful setup:** save the project into `hardware/easymotion/bx-cat-f515/<axis>/`
+  so it is versioned like the old ones.
+
+## Wiring (both axes)
+
+| Connector | Pins | Used for |
+|---|---|---|
+| J2 motor | 1 A, 6 B, 2 C | motor phases |
+| J2 | 3 Hall 1, 4 Hall 2, 5 Hall 3 | digital Halls: TTL or open collector, internal 4.7 kΩ pull-ups to 5 V |
+| J2 | 9 +5 V out, 8/10 GND | Hall supply |
+| J3 Feedback #1 | A1±/Sin±, B1±/Cos±, Z1± | incremental encoder (single-ended or differential) or 1 Vpp sin/cos |
+| J3 | 8 Temp Mot, 7/9 GND, 10 +5 V | motor temperature sensor, encoder supply |
+| J4 Feedback #2 | differential incremental | second encoder (dual loop) |
+
+- **Pin numbers:** the J3 pins above are for p/n P027.214.E221. Check them against the manual.
+- **5 V budget:** the drive's +5 V output gives 200 mA (250 mA maximum).
+  - az: the ADRT's Halls take 50 mA; the sin/cos encoder takes its own share (see its label).
+  - el: the Hudson's encoder and Hall board alone takes 180 mA loaded. Power the Renishaw
+    readhead and REE2000 interpolator from a separate 5 V supply, with its ground tied to the
+    drive's GND.
+- **Hall naming:** Aerotech's and Technosoft's names for phases and Halls differ. Do not try to
+  match them by hand: the Hall configuration test finds the mapping.
+
+## az: Aerotech ADRT150-115 (direct drive)
+
+| Setting | Value | Source |
+|---|---|---|
+| Motor type | brushless PMSM, rotary, sinusoidal | |
+| Pole pairs | 9 (18 poles) | ADRT manual; archive `pp` = 9 |
+| Torque constant | 0.75 N·m/A (peak) | ADRT manual; archive `K` = 0.75 |
+| Resistance, line-line | 5.6 Ω | ADRT manual; identified 5.77 Ω |
+| Inductance, line-line | 1.70 mH | ADRT manual; identified 1.49 mH |
+| Rotor inertia | 3.379e-3 kg·m² | ADRT manual; archive `Jm` |
+| Continuous / peak current | 3.8 A / 15.2 A (peak values) | ADRT manual; archive `In` / `ImaxM` |
+| Current limit | 3.8 A, as the archive's `MAX_CURRENT` | raise once the I²t protection is set |
+| Feedback #1 (motor = load) | analog sin/cos, 1 Vpp | ADRT encoder; archive used 11,840 lines (check the stage label) |
+| Halls | digital Halls on J2 (open collector, 5 V) | ADRT manual, Table 3-4 |
+| Motor temperature | J3 Temp Mot | ADRT thermistor is a switch (0 = OK, 1 = over-temperature): set it up as a PTC/switch |
+| Total inertia (for tuning) | 0.544 kg·m² | archive `Jt`, measured with the old payload |
+
+**Commutation:** sinusoidal, **start with Halls**. At power-up the drive commutates from the
+Hall sector (±30° electrical), with no motion, and switches to the encoder angle at the first
+Hall transition. This replaces the motion-based phasing that was unreliable without Halls.
+
+**Tests, in order:**
+1. motor phase connection;
+2. Hall configuration detection (the archive found Hall case 8 with the CAN wiring; expect a new
+   value);
+3. encoder resolution and direction (or sin/cos gain and offset detection);
+4. current controller tuning;
+5. inertia identification, with the C8 mounted.
+
+**Control (starting point):**
+- speed loop and position loop, at the 1 ms slow loop;
+- speed bandwidth 10 Hz and position bandwidth 30 rad/s;
+- acceleration feedforward on;
+- BiQuads on the current reference: notches at 211, 369 and 422 Hz, Q 0.95. Leave out the
+  archive's 4th notch at 499 Hz, which does nothing.
+
+**Later:** measure with Frequency response (a shaped full-band pass plus a flat 100–450 Hz pass)
+and use Design. In the simulator it reached a 41–52 Hz speed loop. It keeps the 422 Hz notch,
+whose mode hides under it.
+
+## el: Teknic Hudson M-2321P-LN-16D + Bell-Everman ServoBelt 5:1 + Renishaw RGH41
+
+| Setting | Value | Source |
+|---|---|---|
+| Motor type | brushless PMSM, rotary, sinusoidal | |
+| Part number | M-2321**P**-L**N**-**16D**: NEMA 23, stack 2, winding 1; Molex Mini-Fit Jr pigtail, parallel winding; standard shaft; IP41; 16,000 counts/rev (4000 lines) differential | Hudson manual, p. 22 |
+| Pole pairs | 4 (8 poles) | Hudson manual; archive `pp` |
+| Torque constant | 0.100 N·m/A (14.2 oz-in/A); the archive used 0.0965 | Hudson manual, p. 23; archive `K` |
+| Back-EMF | 11.65 V peak per 1000 rpm | Hudson manual |
+| Resistance, phase-phase | 0.62 Ω (identified 0.68 Ω) | Hudson manual; archive `R_line` |
+| Inductance, phase-phase | 0.92 mH (identified 0.75 mH) | Hudson manual; archive `L_line` |
+| Rotor inertia | 4.8e-6 kg·m² | archive `Jm` (not in the manual) |
+| Peak current | 10 A, as in the archive's `ImaxM` | archive |
+| Current limit | 4 A, as the archive's `MAX_CURRENT` | |
+| Connector limit | the Molex Mini-Fit Jr limits continuous current to 10 A rms | Hudson manual |
+| Transmission | 5 motor revolutions : 1 load revolution | archive |
+| Motor encoder | 4000 lines (16,000 counts), differential A/B; index single-ended | Hudson manual (ENC I comes from a 74HC14) |
+| Load encoder | Renishaw RGH41 + REE2000, 6,419,975 lines/rev, RS-422 | archive (Feedback 1 in the CAN setup) |
+| **Halls** | **yes:** every Hudson has optical commutation sensors, 120° spaced, 5 V TTL totem-pole outputs (10 mA), on pigtail pins 3/4/5 | Hudson manual, pp. 15, 17 |
+
+Hudson pigtail (Molex Mini-Fit Jr, 16 positions) → iPOS:
+
+| Pin | Hudson signal | iPOS |
+|---|---|---|
+| 9, 10, 11 | PHASE R, PHASE S, PHASE T | J2 A, B, C. Order: the phase connection and Hall tests check it |
+| 3 / 4 / 5 | COMM S-T / R-S / T-R | J2 Hall 1–3, any order: the Hall configuration test finds it |
+| 12 / 7 | +5 V IN / GND | J2 or J3 +5 V and GND (180 mA) |
+| 15, 8 / 14, 16 / 13 | ENC A, A~ / ENC B, B~ / ENC I | J3 A1±, B1±, Z1+. The index is single-ended: with differential A/B, check how the drive wants Z1−, or leave the index unused |
+| 1, 6 | phase and logic cable drains | shield / PE, as in the iPOS manual |
+
+Teknic's convention: wired correctly, the encoder counts up when the shaft turns CCW (looking
+into the shaft), and the Hall codes then run 100, 101, 001, 011, 010, 110. If the counts go the
+other way, swap A and A~.
+
+**Suggested layout:**
+- motor encoder on **J3 (Feedback #1)**, its Halls (if any) on J2;
+- load encoder on **J4 (Feedback #2)**;
+- dual loop: the motor encoder for commutation, position on the load.
+
+This keeps the commutation sensors together. It is the reverse of the CAN setup, so confirm in
+EasyMotion that a Hall start works with the motor encoder on the feedback you choose.
+
+**Commutation:** sinusoidal, **start with Halls**, as for az. The Hudson has Halls, so no
+motion-based phasing is needed. Six-step (Hall-only) commutation also works with a Hudson, but
+gives more torque ripple; use the encoder-based sinusoidal mode.
+
+**Tests:** as for az, plus the load encoder's resolution and direction (the transmission sign
+must make motor and load agree).
+
+**Control: the inertia ratio decides the structure.**
+- The motor's rotor, reflected through 5:1, is 4.8e-6 × 25 = 1.2e-4 kg·m², about 2000 times less
+  than the C8 side (≈ 0.25 kg·m²).
+- A speed loop closed on the motor encoder therefore sees almost only the motor. At any gain
+  that does something useful at the load, it crosses over far above what a 1 ms loop allows,
+  and the 4000-line encoder (16″ of load angle per count) turns it into torque noise.
+- Close the loops on the **load** encoder instead. The archive did this: position control
+  without a speed loop (PID), on the load. Start from its values, with the 400 Hz low-pass
+  BiQuad.
+
+**Later:**
+- Frequency response gives the belt's stiffness, which is not yet known. The simulator assumes
+  a 40 Hz load antiresonance and a resonance near 1.8 kHz.
+- Design then proposes gains with the speed loop on the load encoder. In the simulator: a 52 Hz
+  speed loop, 47° phase margin.
+
+## After commissioning, in maxmount
+
+**1. Check the setup over EtherCAT.** With mount-rt running, read a few setup variables through
+objects 0x2064/0x2066 and compare them with EasyMotion. For example SLPER (0x0251) should be 20,
+and the BiQuad block starts at 0xBF00. This confirms the memory map that writing tuned gains
+from maxmount will rely on.
+
+**2. Fill in `config/systems/maxmount-reference/system.yaml`:**
+- `counts_per_rev` for each axis, in drive position units per load revolution:
+  - az: the ADRT's interpolated sin/cos counts;
+  - el: 6,419,975 × 4 = 25,679,900 (load encoder).
+- `torque_nm_per_unit` (already filled in, marked *verify*). One unit of 0x6077 is
+  2 × Ipeak / 65520 A, with Ipeak = 20 A on this drive (0.61 mA per unit):
+  - az: × 0.75 N·m/A ≈ 4.58e-4 N·m;
+  - el: × 0.100 N·m/A × 5 ≈ 3.05e-4 N·m at the load, ignoring belt losses.
+
+  Check one point: hold a known torque, for example a weight on an arm, and compare.
+- el: `motor_counts_per_rev` 80000 (already set). The dual-loop descriptor
+  `technosoft_ipos4808_bx_cat_dual` maps 0x2088 (the motor encoder). Confirm 0x2088 is
+  mappable on this firmware with `slaveinfo -sdo` first.
+
+**3. Measure each axis** (Drives → Frequency response). The inertia should come out near the
+values above (az 0.544 kg·m² with the old payload). Then use **Design**.

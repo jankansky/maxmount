@@ -188,6 +188,7 @@ TEST(SimPlant, ServoUpdateIsTakenUpOnTheNextCycle) {
     u.kv = 2;
     u.ki_speed = 3;
     u.accel_ff = 0.5;
+    u.speed_on_load = true;
     u.n_filters = 2;
     u.filters[0] = sim::biquad_notch(100, 1, 1000);
     u.filters[1] = sim::biquad_lowpass(200, 0.7, 1000);
@@ -198,6 +199,7 @@ TEST(SimPlant, ServoUpdateIsTakenUpOnTheNextCycle) {
     EXPECT_EQ(plant.params().kv, 2);
     EXPECT_NEAR(plant.params().accel_ff, 0.5 / 0.3, 1e-12);  // absolute in the update
     EXPECT_EQ(plant.params().filters.size(), 2u);
+    EXPECT_TRUE(plant.params().speed_on_load);
     EXPECT_NEAR(plant.params().filters[0].a1, sim::biquad_notch(100, 1, 1000).a1, 1e-15);
     EXPECT_TRUE(plant.request_servo(u));
 }

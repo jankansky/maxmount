@@ -180,7 +180,12 @@ def test_sampled_target_matches_exact(site, which):
     from maxmount_svc.targets import Sampled, SiderealTarget
     exact = (SiderealTarget(site, math.radians(279.23), math.radians(38.78), name="Vega") if which == "star"
              else skyframe.BodyTarget(site, which))
-    t0 = time.time_ns()
+    # Start an hour before the body is next above 20 deg (within 3 days), so the window has
+    # points above the 5 deg cut whatever the time of day (the Moon can stay low for a day).
+    now = time.time_ns()
+    scan = now + np.arange(0, 72 * 3600, 600).astype(np.int64) * 10**9
+    _, e = exact.observed(scan)
+    t0 = int(scan[np.argmax(e > math.radians(20))]) - 3600 * 10**9 if (e > math.radians(20)).any() else now
     s = Sampled(exact, t0, t0 + 12 * 3600 * 10**9)
     t = t0 + np.arange(0, 12 * 3600, 7.3).astype(np.int64) * 10**9
     a1, e1 = exact.observed(t)

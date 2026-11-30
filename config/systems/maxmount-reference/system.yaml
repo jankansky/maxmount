@@ -252,6 +252,9 @@ axes:
     bus_position: 0
     mechanics: Aerotech ADRT-150-115 direct drive, sin/cos encoder + Halls
     counts_per_rev: null     # TODO: encoder line count x drive interpolation
+    # 0x6077 -> N m: 2 x 20 A / 65520 per unit x Kt 0.75 N m/A (ADRT150-115). VERIFY on the
+    # BX-CAT (hardware/commissioning.md); used by Drives > Frequency response.
+    torque_nm_per_unit: 4.58e-4
     invert: false
     offset_deg: 0
     limits:                  # cable wrap set by through-axis USB and Ethernet cables
@@ -268,11 +271,12 @@ axes:
     counts_per_rev: null     # TODO: 2*pi*r / (tape pitch / interpolation); CAN-era setup: 6,419,975 lines x4
     # System identification (Drives > Frequency response): the motor encoder per LOAD revolution
     # (Hudson 4000 lines x4 x ServoBelt 5:1, from hardware/easymotion/can-f514i/maxmount_el_celestron)
-    # and the torque scale (0x6077 is current in drive units: A = 2 Ipeak IU / 65520, x Kt for
-    # N m; leave null until Kt is known, the plots are then in drive units). The motor encoder
-    # reaches mount-rt only with 0x2088 in the TxPDO (technosoft_ipos4808_bx_cat_dual).
+    # and the torque scale (below). The motor encoder reaches mount-rt only with 0x2088 in the
+    # TxPDO (technosoft_ipos4808_bx_cat_dual).
     motor_counts_per_rev: 80000
-    torque_nm_per_unit: null
+    # 2 x 20 A / 65520 per unit x Kt 0.100 N m/A (Hudson manual; the archive used 0.0965) x 5:1,
+    # at the load, belt losses ignored. VERIFY on the BX-CAT (hardware/commissioning.md).
+    torque_nm_per_unit: 3.05e-4
     invert: false
     offset_deg: 0
     limits:

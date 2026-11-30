@@ -85,6 +85,7 @@ message SimServo {
   double ki_speed = 4;
   double accel_ff = 5;
   repeated BiquadCoeffs filters = 6;
+  bool speed_on_load = 7;  // speed feedback from the load encoder (default: the motor encoder)
 }
 message BiquadCoeffs {
   double b0 = 1;

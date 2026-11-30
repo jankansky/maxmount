@@ -9,13 +9,15 @@ import yaml
 from maxmount_svc import ident, tuning
 
 from .test_e2e_mount_rt import REPO, served  # noqa: F401 - fixture
-from .test_ident import _enable, _scale
+from .test_ident import _enable, _scale, served_soft_belt, soft_belt  # noqa: F401 - fixture
 
 FS = 1000.0
 
 
-def _axis(name):
+def _axis(name, patch=None):
     doc = yaml.safe_load((REPO / "config/systems/sim-altaz/system.yaml").read_text())
+    if patch:
+        patch(doc)
     a = next(x for x in doc["axes"] if x["name"] == name)
     sim = a["sim"]
     current = {**sim["servo"], "filters": sim.get("filters", [])}
@@ -24,8 +26,8 @@ def _axis(name):
     return current, quant, 0.02 * sim["servo"]["torque_limit"]
 
 
-def _design_and_verify(client, axis, specs, true_inertia):
-    current, quant, noise_max = _axis(axis)
+def _design_and_verify(client, axis, specs, true_inertia, patch=None):
+    current, quant, noise_max = _axis(axis, patch)
     _enable(client, axis)
     results = [ident.run(client, s, _scale(axis), dt=1 / FS) for s in specs]
     out = tuning.run(results, FS, current, quant=quant, noise_max=noise_max)
@@ -48,9 +50,19 @@ def _design_and_verify(client, axis, specs, true_inertia):
     return out
 
 
-def test_design_el_belt_drive(served):  # noqa: F811
+def test_design_real_el(served):  # noqa: F811
+    """The real el (a small motor behind 5:1): the design closes the speed loop on the load
+    encoder, as the archived setup did, and the simulated drive confirms the prediction."""
     client, _ = served
-    out = _design_and_verify(client, "el", [ident.IdentSpec("el", amplitude_arcsec=60, periods=8)], 0.275)
+    out = _design_and_verify(client, "el", [ident.IdentSpec("el", amplitude_arcsec=30, periods=8)], 0.25012)
+    c = out["proposed"]["controller"]
+    assert c["speed_feedback"] == "load", out["proposed"]["message"]
+    assert out["proposed"]["speed_bandwidth_hz"] > 10, out["proposed"]["message"]
+
+
+def test_design_el_belt_drive(served_soft_belt):  # noqa: F811
+    client, _ = served_soft_belt
+    out = _design_and_verify(client, "el", [ident.IdentSpec("el", amplitude_arcsec=60, periods=8)], 0.275, soft_belt)
     # The belt resonance is notched, and the design is stiffer against disturbances than the
     # configured controller, with a better phase margin.
     flt = out["proposed"]["controller"]["filters"]

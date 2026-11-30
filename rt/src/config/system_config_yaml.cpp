@@ -93,6 +93,11 @@ sim::SimPlantParams parse_sim(const YAML::Node& n, const std::string& axis, cons
         if (v["kv"]) s.kv = to_double(v["kv"], p + "servo.kv");
         if (v["ki_speed"]) s.ki_speed = to_double(v["ki_speed"], p + "servo.ki_speed");
         if (v["accel_ff"]) s.accel_ff = to_double(v["accel_ff"], p + "servo.accel_ff");
+        if (v["speed_feedback"]) {
+            const std::string fb = to_string(v["speed_feedback"], p + "servo.speed_feedback");
+            if (fb != "motor" && fb != "load") fail(p + "servo.speed_feedback must be motor or load");
+            s.speed_on_load = fb == "load";
+        }
         if (v["torque_limit"]) s.torque_limit = to_double(v["torque_limit"], p + "servo.torque_limit");
         if (v["rated_torque"]) s.rated_torque = to_double(v["rated_torque"], p + "servo.rated_torque");
         if (!(s.torque_limit > 0) || !(s.rated_torque > 0)) fail(p + "servo: torque_limit and rated_torque must be > 0");

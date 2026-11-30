@@ -193,6 +193,7 @@ Decoded decode_command(std::string_view bytes, const std::vector<std::string>& a
             d.sim_servo.kv = s.kv();
             d.sim_servo.ki_speed = s.ki_speed();
             d.sim_servo.accel_ff = s.accel_ff();
+            d.sim_servo.speed_on_load = s.speed_on_load();
             d.sim_servo.n_filters = s.filters_size();
             for (int i = 0; i < s.filters_size(); ++i) {
                 const pb::BiquadCoeffs& b = s.filters(i);

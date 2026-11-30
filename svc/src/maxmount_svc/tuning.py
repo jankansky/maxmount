@@ -13,15 +13,17 @@
    at the loop rate, with one sample from position to torque (the torque in a telemetry
    sample was computed from the previous sample's positions):
        v_ref  = kp_pos (r - y_load) + D r              D = (1 - 1/z) fs   (velocity)
-       torque = F [ kv (1 + ki_speed I) (v_ref - D y_motor) + accel_ff J D^2 r ]
+       torque = F [ kv (1 + ki_speed I) (v_ref - D y_fb) + accel_ff J D^2 r ]
+   y_fb is the motor encoder (dual loop) or the load encoder (speed_feedback = 'load': a PID on
+   the load position, for a small motor behind a reduction).
                                                        I = 1 / ((1 - 1/z) fs)
    F: the BiQuad filters on the torque reference. Broken at the plant input:
-       L = z^-d F kv (1 + ki I) (D G_motor + kp G_load)
+       L = z^-d F kv (1 + ki I) (D G_fb + kp G_load)
        S = 1 / (1 + L)                      sensitivity (Ms = its peak)
        T = G_load z^-d F (kv (1 + ki I)(kp + D) + accel_ff J D^2) / (1 + L)   command -> position
        Gd = G_load / (1 + L)                torque disturbance -> position (e.g. wind)
 
-3. Design: speed-loop bandwidth f_v sets kv = J 2 pi f_v, ki = 2 pi f_v / 5 and
+3. Design (for each speed feedback the axis has): speed-loop bandwidth f_v sets kv = J 2 pi f_v, ki = 2 pi f_v / 5 and
    kp_pos = 2 pi f_v / 4 (position loop a quarter of the speed loop); acceleration feedforward
    = J. Modes the loop would reach (|L| above -12 dB at the mode without filters) get notches;
    a low-pass is added where it helps the gain margin. The largest f_v meeting the phase
@@ -241,11 +243,15 @@ class Controller:
     accel_ff: float = 1.0  # x inertia
     filters: list[dict] = field(default_factory=list)
     delay_samples: float = 1.0
+    # Which encoder the speed loop differentiates: the motor's (dual loop) or the load's (in
+    # effect a PID on the load position, the only option with a large inertia ratio).
+    speed_feedback: str = "motor"
 
     @classmethod
     def from_dict(cls, d: dict) -> "Controller":
         return cls(float(d.get("kp_pos", 0)), float(d.get("kv", 0)), float(d.get("ki_speed", 0)),
-                   float(d.get("accel_ff", 1.0)), list(d.get("filters") or []), float(d.get("delay_samples", 1.0)))
+                   float(d.get("accel_ff", 1.0)), list(d.get("filters") or []), float(d.get("delay_samples", 1.0)),
+                   str(d.get("speed_feedback") or "motor"))
 
 
 def loop(pl: Plant, c: Controller, f: np.ndarray, fs: float, Gl=None, Gm=None) -> dict[str, np.ndarray]:
@@ -258,7 +264,8 @@ def loop(pl: Plant, c: Controller, f: np.ndarray, fs: float, Gl=None, Gm=None) -
     I = 1 / ((1 - zi) * fs)
     Cv = c.kv * (1 + c.ki_speed * I)
     F = _filters_resp(c.filters, f, fs) * zi**c.delay_samples
-    L = F * Cv * (D * Gm + c.kp_pos * Gl)
+    Gv = Gl if c.speed_feedback == "load" else Gm
+    L = F * Cv * (D * Gv + c.kp_pos * Gl)
     S = 1 / (1 + L)
     T = Gl * F * (Cv * (c.kp_pos + D) + c.accel_ff * pl.inertia * D**2) * S
     return {"L": L, "S": S, "T": T, "Gd": Gl * S}
@@ -309,10 +316,14 @@ def torque_noise_rms(pl: Plant, c: Controller, fs: float, q_motor: float | None,
     F = _filters_resp(c.filters, f, fs) * zi**c.delay_samples
     S = loop(pl, c, f, fs)["S"]
     psd = 0.0
-    if q_motor:
-        psd = psd + np.abs(S * F * Cv * D) ** 2 * (q_motor**2 / 12)
-    if q_load:
-        psd = psd + np.abs(S * F * Cv * c.kp_pos) ** 2 * (q_load**2 / 12)
+    if c.speed_feedback == "load":
+        if q_load:
+            psd = psd + np.abs(S * F * Cv * (D + c.kp_pos)) ** 2 * (q_load**2 / 12)
+    else:
+        if q_motor:
+            psd = psd + np.abs(S * F * Cv * D) ** 2 * (q_motor**2 / 12)
+        if q_load:
+            psd = psd + np.abs(S * F * Cv * c.kp_pos) ** 2 * (q_load**2 / 12)
     if np.isscalar(psd):
         return 0.0
     return float(np.sqrt(np.mean(psd)))
@@ -381,9 +392,11 @@ def design(pl: Plant, fs: float, pm: float = 45.0, gm: float = 8.0, ms_db: float
     q = quant or {}
     f_top = min(f_max or fs / 8, fs / 8)
     best = None
-    for fv in np.geomspace(1.0, f_top, 40):
+    feedbacks = ["motor", "load"] if pl.has_motor else ["motor"]
+    for fb, fv in ((fb, fv) for fb in feedbacks for fv in np.geomspace(1.0, f_top, 40)):
         w = 2 * math.pi * fv
-        base = dict(kp_pos=w / 4, kv=pl.inertia * w, ki_speed=w / 5, accel_ff=1.0, delay_samples=delay_samples)
+        base = dict(kp_pos=w / 4, kv=pl.inertia * w, ki_speed=w / 5, accel_ff=1.0, delay_samples=delay_samples,
+                    speed_feedback=fb)
         L0 = loop(pl, Controller(**base), np.array([m["freq_hz"] for m in pl.modes] or [1.0]), fs)["L"]
         notches = [{"type": "notch", "freq_hz": m["freq_hz"], "q": round(min(max(1 / (2 * m["zeta"]) / 2, 0.7), 5.0), 2)}
                    for m, l0 in zip(pl.modes, np.abs(L0)) if pl.modes and l0 > 10 ** (-12 / 20) and m["freq_hz"] < 0.45 * fs]
@@ -396,7 +409,7 @@ def design(pl: Plant, fs: float, pm: float = 45.0, gm: float = 8.0, ms_db: float
             m["torque_noise_rms"] = torque_noise_rms(pl, c, fs, q.get("motor"), q.get("load"))
             if meets(m, pm, gm, ms_db, fc_max, noise_max) and (found is None or m["ms_db"] < found[1]["ms_db"]):
                 found = (c, m)
-        if found:
+        if found and (best is None or fv > best[0]):
             best = (fv, *found)
     if best is None:
         return {"ok": False, "message": f"no speed-loop bandwidth from 1 to {f_top:.0f} Hz meets PM {pm} deg, "
@@ -405,7 +418,7 @@ def design(pl: Plant, fs: float, pm: float = 45.0, gm: float = 8.0, ms_db: float
     fv, c, _m = best
     ev = evaluate(pl, c, fs, f, quant)
     return {"ok": True, "speed_bandwidth_hz": round(fv, 2), "controller": _ctl_dict(c, fs), **ev,
-            "message": f"speed loop {fv:.1f} Hz, position loop {c.kp_pos / 2 / math.pi:.1f} Hz: "
+            "message": f"speed loop {fv:.1f} Hz on the {c.speed_feedback} encoder, position loop {c.kp_pos / 2 / math.pi:.1f} Hz: "
                        f"PM {ev['margins']['phase_margin_deg']} deg, GM {ev['margins']['gain_margin_db']} dB, "
                        f"Ms {ev['margins']['ms_db']} dB"}
 
@@ -424,8 +437,8 @@ def _ctl_dict(c: Controller, fs: float) -> dict:
 
 def model_check(pl: Plant, current: Controller, results: list[dict], fs: float) -> dict:
     """The current controller's predicted command -> position response against the measured one:
-    the rms difference in dB over the well-measured points where the response matters (above
-    -20 dB; deep in the roll-off a dB difference says little), and the curves."""
+    the rms difference in dB over the well-measured points up to fs/8 where the response matters
+    (above -20 dB; deep in the roll-off a dB difference says little), and the curves."""
     r = next((x for x in results if "closed_loop" in x), None)
     if r is None:
         return {}
@@ -433,7 +446,8 @@ def model_check(pl: Plant, current: Controller, results: list[dict], fs: float) 
     meas = _complex(r["closed_loop"])
     good = np.asarray(r["closed_loop"]["rel_err"]) < GOOD_REL
     pred = loop(pl, current, f, fs)["T"]
-    d = ident._db(pred / meas)[good & (f < 0.45 * fs) & (ident._db(meas) > -20)]
+    # Up to fs/8, the range the design relies on (crossovers are capped there).
+    d = ident._db(pred / meas)[good & (f <= fs / 8) & (ident._db(meas) > -20)]
     return {"rms_db": round(float(np.sqrt(np.mean(d**2))), 2) if len(d) else None, "freq_hz": f.tolist(),
             "measured_db": ident._db(meas).round(2).tolist(), "predicted_db": ident._db(pred).round(2).tolist()}
 
@@ -460,7 +474,8 @@ def run(results: list[dict], fs: float, current: dict | None, pm: float = 45, gm
 def apply_to_sim(client, axis: str, controller: dict, inertia: float, fs: float) -> tuple[bool, str]:
     """Loads a controller (a design's 'controller' dict) into mount-rt's simulated drive."""
     c = Controller.from_dict(controller)
-    return client.sim_servo(axis, c.kp_pos, c.kv, c.ki_speed, c.accel_ff * inertia, [biquad(f, fs) for f in c.filters])
+    return client.sim_servo(axis, c.kp_pos, c.kv, c.ki_speed, c.accel_ff * inertia, [biquad(f, fs) for f in c.filters],
+                            speed_on_load=c.speed_feedback == "load")
 
 
 def verify(pl: Plant, controller: dict, result: dict, fs: float) -> dict:

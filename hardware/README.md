@@ -1,5 +1,8 @@
 # Hardware reference
 
+Setting up the BX-CAT drives (EasyMotion Studio, wiring, Hall start, values for each axis):
+[commissioning.md](commissioning.md).
+
 ## `easymotion/can-f514i/`: archived drive setups
 
 These are EasyMotion Studio projects from the earlier CAN drives (Technosoft iPOS4808 MY-CAN-STO, firmware F514I, 2021–2022). They were built before the BX-CAT EtherCAT drives and without Hall sensors connected, so the drive had to find the commutation angle by moving the motor at power-up. They are kept as the starting point for tuning the EtherCAT drives.

@@ -2,6 +2,7 @@
 """End to end: mount-svc plans and streams a trajectory to a real `mount-rt --serve` running the
 simulated mount, over Zenoh on loopback TCP. Skipped unless a mount-rt built with
 -DMAXMOUNT_WITH_ZENOH=ON is found (MAXMOUNT_RT, or build*/rt/mount-rt in the repo)."""
+import contextlib
 import os
 import random
 import shutil
@@ -37,8 +38,9 @@ def _has_zenoh(binary):
     return "MAXMOUNT_WITH_ZENOH" not in (p.stdout + p.stderr)
 
 
-@pytest.fixture
-def served(tmp_path):
+@contextlib.contextmanager
+def serve_system(tmp_path, patch=None):
+    """mount-rt --serve on the sim-altaz system (patch(doc) may change it first), and a client."""
     binary = _mount_rt()
     if not binary:
         pytest.skip("no mount-rt built with Zenoh")
@@ -46,6 +48,8 @@ def served(tmp_path):
     sys_dir = tmp_path / "systems" / "e2e"
     sys_dir.mkdir(parents=True)
     doc = yaml.safe_load((REPO / "config/systems/sim-altaz/system.yaml").read_text())
+    if patch:
+        patch(doc)
     port = random.randint(20000, 40000)
     doc["zenoh"] = {"site": f"e2e{os.getpid()}", "listen": [f"tcp/127.0.0.1:{port}"], "multicast_scouting": False}
     (sys_dir / "system.yaml").write_text(yaml.safe_dump(doc))
@@ -66,6 +70,12 @@ def served(tmp_path):
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
+
+
+@pytest.fixture
+def served(tmp_path):
+    with serve_system(tmp_path) as s:
+        yield s
 
 
 def test_slew_and_track_a_moving_target(served):
