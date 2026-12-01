@@ -33,6 +33,7 @@ def test_camera_loop_corrects_pointing_and_calibrates(served, tmp_path, monkeypa
     svc.start()
     with MountClient(settings.zenoh) as cam_client, MountClient(settings.zenoh) as gui:
         backend = zwo.ZwoSimBackend()
+        settings.zwo.sim_model = None  # the raw encoder direction plus sim_az/el_error (no pointing model here)
         sky = SimSky(settings, cam_client)
         backend.sky = sky.offset_px
         cam = CameraService(cam_client, backend, "zwo", tmp_path, liveview_fps=5)

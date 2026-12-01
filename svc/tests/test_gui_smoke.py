@@ -584,6 +584,7 @@ def test_closed_loop_and_centroid_chart(gui_url, served, tmp_path):  # noqa: F81
     errors = []
     with MountClient(settings.zenoh) as cam_client, playwright.sync_playwright() as p:
         backend = zwo.ZwoSimBackend()
+        settings.zwo.sim_model = None  # the raw encoder direction plus sim_az/el_error (no pointing model here)
         sky = SimSky(settings, cam_client)
         backend.sky = sky.offset_px
         cam = CameraService(cam_client, backend, "zwo", tmp_path, liveview_fps=5)
@@ -849,6 +850,18 @@ def test_widefield_solve_and_pointing_run(gui_url, served, tmp_path):  # noqa: F
             screen.locator("[aria-label='Model history'] tr.current").wait_for(timeout=5000)
             page.wait_for_timeout(1200)
             page.screenshot(path=str(shots / "pointing-applied-dark.png"), full_page=True)
+            # Boresights: the aim switches; a measurement needs the C8 camera service (not running here).
+            bp = screen.locator("[aria-label='Boresights']")
+            assert "aim: Model" in bp.locator(".head").text_content()
+            bp.get_by_role("button", name="Widefield").click()
+            page.wait_for_function("() => document.querySelector(\"[aria-label='Boresights'] .head\").textContent.includes('aim: Widefield')", timeout=5000)
+            assert bp.get_by_role("button", name="Widefield").get_attribute("aria-pressed") == "true"
+            bp.get_by_role("button", name="Measure").click()
+            # Refused (nothing tracked) or failed (no C8 camera service): either way it says so.
+            bp.get_by_text(re.compile("track a star|camera service")).first.wait_for(timeout=30000)
+            assert bp.locator("[aria-label='Boresight offsets'] tbody tr").count() == 3
+            bp.get_by_role("button", name="Model").click()
+            page.wait_for_function("() => document.querySelector(\"[aria-label='Boresights'] .head\").textContent.includes('aim: Model')", timeout=5000)
             browser.close()
         finally:
             wf.close()

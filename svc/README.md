@@ -155,9 +155,41 @@ encoders through the inverse of `cameras.widefield.sim_model`. A 12-point full r
 that model to a few arcseconds, and after Apply a solve shows under 10″ of error
 (`tests/test_pointing_run.py`).
 
-The fitted model describes the widefield camera's boresight. The C8's boresight differs by a
-fixed offset (mostly IA, IE and CA). The camera loop takes that out while tracking; measuring it
-by solving a C8 frame too is not built yet.
+**Camera boresights** (`boresight.py`; `svc/pointing` boresight ops; GUI: Pointing model >
+Boresights). The fitted model says where the widefield camera pointed during the run. One
+measurement on a star gives two more offsets:
+
+- **model → widefield:** the model's zero point today, which picks up anything that has moved
+  since the run (a quick re-zero after setting up, a knock, mirror shift);
+- **widefield → C8:** the C8 camera's centre relative to the widefield's. It is fixed to the
+  tube, so it survives new pointing runs.
+
+With the mount tracking a star that the C8 camera's ROI tracking has locked, mount-svc opens
+the camera loop and averages the C8 centroid for 3 s. The centroid goes through the camera
+geometry (calibrated, or the system file's) and is combined with the az/el offsets and the aim
+in use. Meanwhile the widefield service plate-solves one frame. If ROI tracking is off it is
+turned on: it locks on the brightest object in the ROI, so click the star in the C8 view if a
+field star is brighter.
+
+Each offset is where a camera's centre points, cross-elevation and elevation as on the normal
+side. Because it is fixed to the tube, it acts like the CA and IE terms: pointing a camera's
+centre at a target adds CA −= o_x and IE −= o_e. That keeps it right over the whole sky and past
+the zenith, where the tube is upside down.
+
+**Apply** does three things:
+- stores the offsets in `~/.local/state/maxmount/<system>-boresight.json`;
+- sets the **aim** to the C8, so new targets land on its centre;
+- zeroes the az/el offsets (the measurement included them) and re-plans the current target.
+
+The aim can also be the model's direction or the widefield's centre. The widefield service's
+believed pointing includes model → widefield, so its solves report the error that remains. A
+new pointing run makes model → widefield stale (it belongs to a model version) and keeps
+widefield → C8.
+
+In simulation, `cameras.zwo.sim_model` gives the C8 its own true pointing: the widefield's plus
+CA +100″ and IE −60″ in the sim system. Run a pointing model first; the C8's field is a few
+arcminutes. `tests/test_boresight.py` measures both offsets to within 4″ in one go. After
+Apply, a target 67° away lands within 6″ of the C8's centre.
 
 ## Widefield camera setup (Pi)
 

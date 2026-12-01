@@ -19,6 +19,7 @@ run (or an abort) the mount holds the last point that long, then disables the dr
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 import threading
@@ -29,12 +30,13 @@ from concurrent.futures import Future
 import erfa
 import numpy as np
 
-from . import astro, kinematics, pointfit
+from . import astro, boresight, kinematics, pointfit
 from .pointing import TERMS, PointingModel
 from .proto import mpb
 
 log = logging.getLogger(__name__)
 DEG = math.pi / 180
+ARCSEC = DEG / 3600
 NS = 1_000_000_000
 GOLDEN = math.pi * (3 - math.sqrt(5))
 
@@ -98,6 +100,7 @@ class PointingRun:
         self._thread: threading.Thread | None = None
         self._solutions: dict[str, mpb.PlateSolution] = {}
         self._sub = None
+        self.boresight = BoresightCal(self)
 
     def start_listening(self) -> None:
         self._sub = self.svc.client.session.declare_subscriber(
@@ -134,6 +137,11 @@ class PointingRun:
                 if had:
                     self._state, self._message = "idle", "fit discarded"
             msg = "fit discarded" if had else "no fit to discard"
+        elif op and op.startswith("boresight_"):
+            if self.running:
+                ok, msg = False, "a pointing run is in progress"
+            else:
+                ok, msg = self.boresight.handle(op, getattr(req, op))
         else:
             msg = self._message
         return mpb.PointingReply(ok=ok, message=msg, status=self.status())
@@ -145,6 +153,8 @@ class PointingRun:
     def start(self, r) -> tuple[bool, str]:
         if self.running:
             return False, "a run is already in progress"
+        if self.boresight.running:
+            return False, "a boresight measurement is in progress"
         mode = r.mode or "site"
         if mode not in ("site", "full"):
             return False, f"mode must be site or full, not '{mode}'"
@@ -376,4 +386,254 @@ class PointingRun:
         st.current.CopyFrom(info)
         for d in pointfit.history(self.settings, 10):
             st.history.add().CopyFrom(self._info(d, active=d.get("version") == cur.get("version")))
+        st.boresight.CopyFrom(self.boresight.status())
         return st
+
+
+class BoresightCal:
+    """One boresight measurement (boresight.py) and the stored offsets, for svc/pointing.
+
+    Needs the mount tracking a star (any target: what matters is that the C8 camera's ROI
+    tracking has locked a star near its centre) and the widefield camera service. Opens the
+    camera loop, turns ROI tracking on if no locked centroid arrives, averages the C8 centroid
+    for avg_s while the widefield solves one frame, and keeps the result until it is applied
+    (stored; aim at the C8; az/el offsets zeroed and the current target re-planned, so it
+    lands on the C8's centre) or discarded."""
+
+    def __init__(self, run: PointingRun):
+        self.run, self.svc, self.settings = run, run.svc, run.settings
+        self._lock = threading.Lock()
+        self._state, self._message = "idle", "no measurement yet"
+        self._m: dict | None = None
+        self._applied = False
+        self._thread: threading.Thread | None = None
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def handle(self, op: str, arg) -> tuple[bool, str]:
+        if op == "boresight_measure":
+            if self.running:
+                return False, "already measuring"
+            if self.svc._loop_target() is None:
+                return False, "track a star first (its image must be in the C8 camera's field)"
+            avg = arg.avg_s if arg.avg_s > 0 else 3.0
+            with self._lock:
+                self._state, self._message, self._m, self._applied = "measuring", "measuring", None, False
+            self._thread = threading.Thread(target=self._measure, args=(min(avg, 30.0),), daemon=True, name="boresight")
+            self._thread.start()
+            return True, "measuring the boresights"
+        if self.running:
+            return False, "a boresight measurement is in progress"
+        if op == "boresight_apply":
+            return self._apply()
+        if op == "boresight_discard":
+            with self._lock:
+                had, self._m = self._m is not None, None
+                self._state, self._message = "idle", "measurement discarded" if had else self._message
+            return True, "measurement discarded" if had else "no measurement to discard"
+        if op == "boresight_aim":
+            if arg not in boresight.AIMS:
+                return False, f"aim must be one of {', '.join(boresight.AIMS)}, not '{arg}'"
+            b = dataclasses.replace(self.svc.boresights, aim=arg)
+            b.save(self.settings)
+            self.svc.boresights = b
+            return True, f"new targets land on the {_AIM_TEXT[arg]}" + self._replan()
+        if op == "boresight_clear":
+            b = boresight.Boresights()
+            b.save(self.settings)
+            self.svc.boresights = b
+            with self._lock:
+                self._message = "boresights cleared"
+            return True, "boresights cleared: new targets land on the model's direction" + self._replan()
+        return False, f"unknown boresight op {op}"
+
+    def _say(self, msg: str) -> None:
+        with self._lock:
+            self._message = msg
+
+    def _locked_since(self, t_ns: int) -> list:
+        with self.svc._loop_lock:
+            return [m for m in self.svc._recent if m.t_ns >= t_ns]
+
+    def _wait_locked(self, t_ns: int, timeout_s: float) -> bool:
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            if len(self._locked_since(t_ns)) >= 3:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def _measure(self, avg_s: float) -> None:
+        try:
+            m = self._measure_inner(avg_s)
+            with self._lock:
+                self._m, self._state = m, "done"
+                self._message = m["summary"]
+        except Exception as e:  # noqa: BLE001 - always report
+            if not isinstance(e, _Failed):
+                log.exception("boresight measurement failed")
+            with self._lock:
+                self._state, self._message = "error", str(e) if isinstance(e, _Failed) else f"{type(e).__name__}: {e}"
+
+    def _measure_inner(self, avg_s: float) -> dict:
+        svc, cam = self.svc, self.settings.closed_loop.camera
+        notes = []
+        with svc._loop_lock:
+            loop_on = svc._loop.st.on
+        if loop_on:
+            self.run._request(mpb.TargetCommand(closed_loop=mpb.ClosedLoop(on=False)))
+            notes.append("the camera loop was turned off (it would move the offsets during the measurement)")
+            time.sleep(1.0)
+        self._say(f"waiting for a locked star on the {cam} camera")
+        if not self._wait_locked(time.time_ns(), 4.0):
+            cmd = mpb.CameraCommand(roi_track=mpb.RoiTrack(on=True))
+            out = svc.client.query(f"camera/{cam}/cmd", cmd.SerializeToString(), timeout=5, discovery_s=3)
+            if out is None:
+                raise _Failed(f"no reply from the {cam} camera service: is it running?")
+            if not self._wait_locked(time.time_ns(), 20.0):
+                raise _Failed(f"the {cam} camera has no locked star: is the star in its field? "
+                              "(centre it with the hand control, or pick it in the camera view)")
+        lt = svc._loop_target()
+        if lt is None:
+            raise _Failed("the mount stopped tracking")
+        plan = lt[0]
+        with svc._lock:
+            gen = svc._gen
+            target = getattr(svc._target, "name", "")
+        # The widefield solves its next frame while the C8 centroids are averaged.
+        out: dict = {}
+        solver = threading.Thread(target=lambda: out.__setitem__("sol", self.run._solve()), daemon=True)
+        solver.start()
+        self._say(f"averaging the {cam} centroid for {avg_s:g} s; solving a widefield frame")
+        t0 = time.time_ns()
+        time.sleep(avg_s)
+        ms = self._locked_since(t0)
+        with svc._loop_lock:
+            geom = svc._geom
+        with svc._lock:
+            same = svc._gen == gen
+            off = (svc._offsets.az_arcsec * ARCSEC, svc._offsets.el_arcsec * ARCSEC)
+        try:
+            a_mech = svc.client.axis("az").act_position_rad
+            e_mech = svc.client.axis("el").act_position_rad
+        except Exception as e:  # noqa: BLE001
+            raise _Failed(f"no mount telemetry: {e}") from None
+        if not same or svc._loop_target() is None:
+            raise _Failed("the target changed during the measurement")
+        if len(ms) < 3:
+            raise _Failed(f"the {cam} camera lost the star ({len(ms)} locked centroids in {avg_s:g} s)")
+        p = np.array([m.p for m in ms])
+        pm = p.mean(axis=0)
+        q = (geom.m @ (p - pm).T).T / ARCSEC
+        scatter = float(np.sqrt(np.mean(np.sum(q * q, axis=1))))
+        o_c8 = boresight.c8_offset(geom.m, pm, e_mech, off, plan.aim_offset)
+        flipped = e_mech > math.pi / 2
+        if geom.source == "config":
+            notes.append(f"the {cam} camera geometry is the system file's guess, not calibrated: a wrong rotation "
+                         "or scale shows up as an error in the C8 offset (calibrate it with the camera loop)")
+        if flipped:
+            notes.append("measured past the zenith (elevation axis > 90 deg)")
+        version = boresight.model_version(self.settings)
+        b = svc.boresights
+        zero = b.widefield_valid(version)
+        self._say("waiting for the widefield solve")
+        solver.join(timeout=self.run.cfg.solve_timeout_s + 10)
+        sol = out.get("sol")
+        o_wf, wf_note = None, ""
+        if sol is None:
+            wf_note = "the widefield solve did not finish"
+        elif isinstance(sol, str):
+            wf_note = sol
+        elif not sol.ok or not sol.has_mount:
+            wf_note = sol.message or "not solved"
+        else:
+            o_wf = boresight.widefield_offset(sol.err_xel_arcsec, sol.err_el_arcsec, flipped, zero)
+        ref = o_wf if o_wf is not None else (zero or (0.0, 0.0))
+        rel = (o_c8[0] - ref[0], o_c8[1] - ref[1])
+        if o_wf is None:
+            notes.append(f"widefield not solved ({wf_note}): the C8 offset is taken relative to the stored "
+                         "model -> widefield offset, which is kept")
+        az, el = (float(v) for v in kinematics.from_mech(a_mech, e_mech))
+        tot = math.hypot(*o_c8)
+        summary = (f"C8 centre {tot:.0f}\" from the model ({o_c8[0]:+.0f}\" x-el, {o_c8[1]:+.0f}\" el)"
+                   + (f"; widefield {math.hypot(*o_wf):.0f}\"" if o_wf is not None else "; widefield not solved")
+                   + "; Apply to use them")
+        return {"o_c8": o_c8, "o_wf": o_wf, "wf_note": wf_note, "rel": rel, "target": target, "t_ns": t0,
+                "az": math.degrees(az) % 360, "el": math.degrees(el), "flipped": flipped, "geometry": geom.source,
+                "n": len(ms), "scatter": scatter, "notes": notes, "summary": summary, "version": version}
+
+    def _apply(self) -> tuple[bool, str]:
+        with self._lock:
+            m = self._m
+        if m is None:
+            return False, "no measurement to apply"
+        old = self.svc.boresights
+        b = boresight.Boresights(aim="c8", widefield=old.widefield, widefield_version=old.widefield_version,
+                                 widefield_date=old.widefield_date)
+        now = boresight.stamp()
+        if m["o_wf"] is not None:
+            b.widefield, b.widefield_version, b.widefield_date = m["o_wf"], m["version"], now
+        b.c8, b.c8_date = m["rel"], now
+        b.last = {k: m[k] for k in ("target", "az", "el", "flipped", "geometry", "n", "scatter")}
+        b.last.update(date=now, model_version=m["version"])
+        b.save(self.settings)
+        self.svc.boresights = b
+        # The measurement included the offsets; the aim now carries them.
+        o = self.svc._offsets
+        self.run._request(mpb.TargetCommand(set_offsets=mpb.Offsets(time_offset_s=o.time_offset_s,
+                                                                    cross_track_deg=o.cross_track_deg)))
+        with self._lock:
+            self._applied = True
+            self._message = "applied: new targets land on the C8's centre (az/el offsets zeroed)"
+        return True, self._message + self._replan()
+
+    def _replan(self) -> str:
+        """Re-plans the current target in the background, so the new aim takes effect now."""
+        with self.svc._lock:
+            cmd = self.svc._last_track_cmd if self.svc._state in ("slewing", "tracking") else None
+        if cmd is None:
+            return ""
+
+        def go():
+            try:
+                r = self.run._request(cmd)
+                if not r.accepted:
+                    self._say(f"re-pointing the current target failed: {r.message}")
+            except Exception as e:  # noqa: BLE001
+                self._say(f"re-pointing the current target failed: {e}")
+        threading.Thread(target=go, daemon=True, name="boresight-replan").start()
+        return "; re-pointing the current target"
+
+    def status(self) -> mpb.BoresightStatus:
+        b = self.svc.boresights
+        version = boresight.model_version(self.settings)
+
+        def off(o, note=""):
+            return mpb.BoresightOffset(ok=o is not None, xel_arcsec=o[0] if o else 0.0, el_arcsec=o[1] if o else 0.0, note=note)
+        st = mpb.BoresightStatus(aim=b.aim, camera=self.settings.closed_loop.camera,
+                                 widefield_date=b.widefield_date, c8_date=b.c8_date)
+        wf = b.widefield_valid(version)
+        st.widefield_stale = b.widefield is not None and wf is None
+        st.model_to_widefield.CopyFrom(off(wf, "measured against an earlier pointing model" if st.widefield_stale else ""))
+        st.widefield_to_c8.CopyFrom(off(b.c8))
+        st.aim_offset.CopyFrom(off(b.offset(version)))
+        with self._lock:
+            st.state, st.message, st.applied = self._state, self._message, self._applied
+            m = self._m
+        if m is not None:
+            st.m_model_to_widefield.CopyFrom(off(m["o_wf"], m["wf_note"]))
+            st.m_model_to_c8.CopyFrom(off(m["o_c8"]))
+            st.m_widefield_to_c8.CopyFrom(off(m["rel"]))
+            st.m_target, st.m_az_deg, st.m_el_deg, st.m_flipped = m["target"], m["az"], m["el"], m["flipped"]
+            st.m_t_ns, st.m_geometry, st.m_centroids, st.m_scatter_arcsec = m["t_ns"], m["geometry"], m["n"], m["scatter"]
+            st.notes.extend(m["notes"])
+        return st
+
+
+_AIM_TEXT = {"model": "pointing model's direction", "widefield": "widefield camera's centre", "c8": "C8 camera's centre"}
+
+
+class _Failed(Exception):
+    pass

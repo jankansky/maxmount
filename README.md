@@ -47,6 +47,9 @@ A browser GUI runs the whole system over the local network.
   accelerations, the horizon mask and the Sun keep-out.
 - **Pointing model:** standard alt-az terms, fitted from automatic pointing runs. The widefield
   camera's frames are plate-solved against the catalogue.
+- **Boresights:** one measurement on a star gives the offsets between the pointing model, the
+  widefield camera and the C8 camera. New targets then land on the C8's centre (or the
+  widefield's) anywhere in the sky.
 - **Camera closed loop:** ZWO region-of-interest centroids become tracking corrections. For
   satellites they are time and cross-track offsets; for other targets, axis offsets. The camera
   geometry is calibrated automatically.
@@ -136,6 +139,8 @@ Follow the current target. The screen shows:
 An automatic pointing run: the mount slews to a set of points, and the widefield frames are
 plate-solved and fitted. The screen shows the error vectors before and after the fit, the
 terms with their uncertainties, and the model history. **Apply** makes the fitted model active.
+**Boresights** measures, on one star, where the widefield's and the C8's centres point relative
+to the model, and aims new targets at the chosen camera.
 
 ![Pointing model: a 12-point run fitted from 569″ to 54″ rms](docs/images/pointing.png)
 

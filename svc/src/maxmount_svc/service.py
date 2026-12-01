@@ -25,7 +25,7 @@ from concurrent.futures import Future
 
 import numpy as np
 
-from . import adsb, clock, closedloop, planner, pointfit, pointrun, skyframe, tracker
+from . import adsb, boresight, clock, closedloop, planner, pointfit, pointrun, skyframe, tracker
 from .config import SystemSettings
 from .mount import MountClient, MountError
 from .planner import NS, Plan
@@ -80,7 +80,9 @@ class MountService:
             raise ValueError("mount-svc serve needs a site (system file `site:` section)")
         self.settings = settings
         self.client = client
-        self.model = model or pointfit.load_model(settings)
+        self.model = model or pointfit.load_model(settings)  # the fitted model (the widefield's)
+        self.boresights = boresight.Boresights.load(settings)  # camera offsets; set by svc/pointing
+        self._last_track_cmd: mpb.TargetCommand | None = None  # re-planned when the aim changes
         self.pointing = pointrun.PointingRun(self)
         self._requests: queue.Queue = queue.Queue()
         self._lock = threading.Lock()
@@ -222,6 +224,9 @@ class MountService:
             return self._jog_axis(cmd.jog_axis)
         target, kind, plan, disable_after = getattr(self, f"_plan_{which}")(getattr(cmd, which), cmd.allow_clock_error)
         self._start_track(target, kind, plan, disable_after)
+        with self._lock:
+            self._last_track_cmd = mpb.TargetCommand()
+            self._last_track_cmd.CopyFrom(cmd)
         return mpb.TargetReply(accepted=True, message=f"{plan.mode} plan for {target.name}", plan=plan_summary(plan))
 
     def _near_az(self) -> float | None:
@@ -398,12 +403,21 @@ class MountService:
             raise Rejected(_rejection(plans))
         return target, "altaz", best, a.hold_s > 0
 
+    def aim_model(self) -> tuple[PointingModel, tuple[float, float]]:
+        """The model that puts targets on the aimed-at camera's centre (boresight.py), and
+        that camera's offset from the fitted model (arcsec)."""
+        o = self.boresights.offset(boresight.model_version(self.settings))
+        return boresight.shifted(self.model, o), o
+
     def _make_plan(self, target, t0, t1, modes, step_s=0.1):
         s = self.settings
+        model, o = self.aim_model()
         plans = [
-            planner.plan_mode(m, target, t0, t1, s.az, s.el, s.tracking, s.site, self.model, self._near_az(), step_s)
+            planner.plan_mode(m, target, t0, t1, s.az, s.el, s.tracking, s.site, model, self._near_az(), step_s)
             for m in modes
         ]
+        for p in plans:
+            p.aim_offset = o
         return planner.choose_plan(plans), plans
 
     def _clock_gate(self, allow: bool) -> None:
@@ -840,7 +854,7 @@ class MountService:
         except SgpError as e:
             return mpb.PassesReply(ok=False, message=str(e))
         for p in found:
-            best, plans = planner.plan_all(target, p.rise_ns, p.set_ns, s.az, s.el, s.tracking, s.site, self.model)
+            best, plans = planner.plan_all(target, p.rise_ns, p.set_ns, s.az, s.el, s.tracking, s.site, self.aim_model()[0])
             info = reply.passes.add()
             info.rise_ns, info.culmination_ns, info.set_ns = p.rise_ns, p.culmination_ns, p.set_ns
             info.max_el_deg = float(np.degrees(p.max_el))

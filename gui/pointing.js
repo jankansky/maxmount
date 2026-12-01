@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pointing model screen (#pointing): runs in mount-svc (svc/pointing, through the gateway's
 // `pointing` op). A run slews to points over the sky, plate-solves the widefield camera at
-// each, and fits the pointing model's terms; Apply makes the fit the active model.
+// each, and fits the pointing model's terms; Apply makes the fit the active model. Boresights:
+// the widefield's and the C8's offsets from the model, from one measurement on a star.
 import { html, useState, useEffect, useRef } from './vendor/preact-htm-standalone.module.js';
 import { cssVar } from './lib/charts.js';
 import { Select } from './lib/ui.js';
@@ -93,9 +94,60 @@ function TermsTable({ fit, current }) {
     </tr>`)}</tbody></table></div>`;
 }
 
+// Camera boresights (mount-svc boresight.py): where the widefield's and the C8's centres point
+// relative to the pointing model, measured at once on a star; the aim says where new targets land.
+const AIMS = [['model', 'Model'], ['widefield', 'Widefield'], ['c8', 'C8']];
+const sgn = (v) => (Number(v) >= 0 ? '+' : '−') + fmt(Math.abs(Number(v)), 0);
+const offText = (o) => (o?.ok ? `${sgn(o.xel_arcsec)}″ x-el · ${sgn(o.el_arcsec)}″ el (${fmt(hyp(o.xel_arcsec, o.el_arcsec), 0)}″)` : '—');
+const sum = (a, b) => (a?.ok || b?.ok ? { ok: true, xel_arcsec: (a?.ok ? a.xel_arcsec : 0) + (b?.ok ? b.xel_arcsec : 0),
+  el_arcsec: (a?.ok ? a.el_arcsec : 0) + (b?.ok ? b.el_arcsec : 0) } : null);
+
+function BoresightPanel({ b, note, ask, connected, running }) {
+  const measuring = b?.state === 'measuring';
+  const measured = b?.state === 'done';
+  const stored = b?.model_to_widefield?.ok || b?.widefield_to_c8?.ok || b?.widefield_stale;
+  const rows = [
+    ['Model → widefield', b?.model_to_widefield, b?.m_model_to_widefield,
+      b?.widefield_stale ? 'stale: measured against an earlier model' : b?.widefield_date],
+    ['Widefield → C8', b?.widefield_to_c8, b?.m_widefield_to_c8, b?.c8_date],
+    ['Model → C8', sum(b?.model_to_widefield, b?.widefield_to_c8), b?.m_model_to_c8, ''],
+  ];
+  return html`<section class="panel boresight" aria-label="Boresights">
+    <div class="head"><h2>Boresights</h2>
+      <span class="small mono">${b ? `aim: ${AIMS.find((a) => a[0] === b.aim)?.[1] || b.aim}${b.aim_offset?.ok && b.aim !== 'model' ? ` (${offText(b.aim_offset)})` : ''}` : ''}</span></div>
+    <div class="toolbar">
+      <span class="small">New targets land on</span>
+      <div class="seg" role="group" aria-label="Aim new targets at">
+        ${AIMS.map(([k, label]) => html`<button class=${b?.aim === k ? 'on' : ''} aria-pressed=${b?.aim === k}
+          disabled=${!connected || measuring || running} onClick=${() => ask('boresight_aim', { aim: k })}>${label}</button>`)}</div>
+      <button class="btn primary" disabled=${!connected || measuring || running} onClick=${() => ask('boresight_measure')}>${measuring ? 'Measuring…' : 'Measure'}</button>
+      ${measured && !b.applied && html`<button class="btn primary" onClick=${() => ask('boresight_apply')}>Apply</button>
+        <button class="btn" onClick=${() => ask('boresight_discard')}>Discard</button>`}
+      ${stored && html`<button class="btn" disabled=${measuring || running} onClick=${() => ask('boresight_clear')}>Clear</button>`}
+    </div>
+    <span class=${`small ${b?.state === 'error' ? 'warn' : ''}`}>${b?.message || ''}</span>
+    ${note && note !== b?.message && html`<span class="small">${note}</span>`}
+    ${(b?.notes || []).length > 0 && html`<ul class="small problems">${b.notes.map((n) => html`<li>${n}</li>`)}</ul>`}
+    <div class="tablewrap"><table aria-label="Boresight offsets">
+      <thead><tr><th></th><th>Active</th><th>${measured ? `Measured${b.applied ? ' (applied)' : ''}` : 'Measured'}</th><th></th></tr></thead>
+      <tbody class="mono">${rows.map(([name, act, m, note]) => html`<tr>
+        <td style="font-family:inherit">${name}</td><td>${offText(act)}</td>
+        <td>${measured ? html`${offText(m)}${m && !m.ok && m.note ? html` <span class="warn small">${m.note}</span>` : ''}` : '—'}</td>
+        <td class="small muted" style="font-family:inherit">${note || ''}</td></tr>`)}</tbody></table></div>
+    ${measured && html`<span class="small mono">${b.m_target} · az ${fmt(b.m_az_deg)}° el ${fmt(b.m_el_deg)}°${b.m_flipped ? ' · past the zenith' : ''}
+      · ${b.m_centroids} centroids, scatter ${fmt(b.m_scatter_arcsec)}″ · C8 geometry: ${b.m_geometry}</span>`}
+    <p class="small muted">Track a star and get it in the C8 camera's field (click it in the C8 view if field stars are
+      brighter), then Measure: the C8 centroid is averaged while the widefield frame is plate-solved, which gives the
+      offsets between the pointing model, the widefield and the C8 at once. Apply aims new targets at the C8's centre
+      (the offsets are fixed to the tube, so they hold over the sky) and zeroes the az/el offsets. A new pointing run
+      replaces model → widefield; widefield → C8 is kept. Offsets: where a camera's centre points, as on the normal side.</p>
+  </section>`;
+}
+
 export function PointingScreen({ send, hello, connected, active, cam }) {
   const [st, setSt] = useState(null);
   const [note, setNote] = useState('');
+  const [bnote, setBnote] = useState('');
   const [mode, setMode] = useState(loadPref('pt_mode', 'site'));
   const [npts, setNpts] = useState(loadPref('pt_points', 10));
   const [flipped, setFlipped] = useState(loadPref('pt_flipped', true));
@@ -104,7 +156,8 @@ export function PointingScreen({ send, hello, connected, active, cam }) {
   const ask = async (op, extra = {}) => {
     const r = await send('pointing', { op, ...extra });
     if (r.data) setSt(r.data);
-    if (op !== 'status') setNote(r.message);
+    if (op.startsWith('boresight')) setBnote(r.message);
+    else if (op !== 'status') setNote(r.message);
     return r;
   };
   useEffect(() => {
@@ -148,6 +201,7 @@ export function PointingScreen({ send, hello, connected, active, cam }) {
         pointing terms are fitted (az/el offsets are zeroed and the camera loop opened first). Site refit: 8–12 points,
         a few minutes, after moving the mount. Full model: 30–60 points. The fit applies to new targets.</p>
     </section>
+    <${BoresightPanel} b=${st?.boresight} note=${bnote} ask=${ask} connected=${connected} running=${running} />
     <div class="pt-row">
       <section class="panel" aria-label="Pointing errors">
         <div class="head"><h2>Pointing errors</h2>

@@ -55,6 +55,7 @@ class Plan:
     _target: Target | None = field(default=None, repr=False)
     _model: PointingModel | None = field(default=None, repr=False)
     _a0: float = 0.0  # over-the-top azimuth
+    aim_offset: tuple[float, float] = (0.0, 0.0)  # boresight.py: the camera centre aimed at (arcsec)
 
     @property
     def feasible(self) -> bool:

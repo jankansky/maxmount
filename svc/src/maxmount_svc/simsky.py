@@ -17,9 +17,10 @@ import time
 
 import numpy as np
 
-from . import astro
+from . import astro, pointfit
 from .closedloop import CameraGeometry
 from .config import SystemSettings
+from .pointing import PointingModel
 from .proto import mpb
 from .targets import SatelliteTarget
 
@@ -34,6 +35,7 @@ class SimSky:
         self.client = client
         self.cfg = z
         self.truth = CameraGeometry.from_config(z.sim_arcsec_per_px, z.sim_rotation_deg, bool(z.sim_flip))
+        self.model = PointingModel(dict(z.sim_model)) if z.sim_model else None  # where the C8 really points
         self._lock = threading.Lock()
         self._status: mpb.ServiceStatus | None = None
         self._sat: SatelliteTarget | None = None
@@ -73,6 +75,8 @@ class SimSky:
             el = math.radians(st.target_el_deg + st.target_el_rate_deg_s * dt)
         else:
             return None
+        if self.model is not None:
+            return az, el  # the errors are in the C8's true pointing model
         el2 = el + self.cfg.sim_el_error_arcsec * ARCSEC
         az2 = az + self.cfg.sim_az_error_arcsec * ARCSEC / max(math.cos(el), 0.05)
         return az2, el2
@@ -100,6 +104,8 @@ class SimSky:
         dt = (t_ns - tel.t_ns) / NS
         a = ax["az"].act_position_rad + ax["az"].cmd_velocity_rad_s * dt
         e = ax["el"].act_position_rad + ax["el"].cmd_velocity_rad_s * dt
+        if self.model is not None:  # the encoders through the C8's true model: where its centre points
+            a, e = (float(v) for v in pointfit.ideal_from_commanded(self.model, a, e))
         true = self._true_azel(st, t_ns)
         if true is None:
             return None

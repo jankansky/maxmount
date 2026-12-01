@@ -84,6 +84,11 @@ class ZwoSettings:
     sim_rotation_deg: float = 20.0        # sensor +x from +azimuth (see closedloop.CameraGeometry)
     sim_flip: float = 0.0                 # 1 = mirrored
     sim_arcsec_per_px: float = 0.38       # ASI224MC (3.75 um) at 2032 mm
+    # The C8's true pointing (terms as in pointing.py, arcsec): the encoder angles through this
+    # model give where its centre really points, e.g. the widefield's sim_model plus the C8's
+    # own offset in CA and IE (boresight.py measures it). Then sim_az/el_error are not used.
+    # None: the centre is the raw encoder direction plus sim_az/el_error.
+    sim_model: dict | None = None
 
 
 def _default_sim_model() -> dict:
@@ -507,7 +512,8 @@ def load_system(path: str | Path) -> SystemSettings:
         imaging=_imaging(doc),
         dslr=DslrSettings(**{k: (float(v) if k == "liveview_fps" else str(v))
                              for k, v in ((doc.get("cameras") or {}).get("dslr") or {}).items() if k in DslrSettings.__dataclass_fields__}),
-        zwo=ZwoSettings(**{k: (str(v) if k in ("backend", "sdk_lib", "data_dir") else float(v))
+        zwo=ZwoSettings(**{k: (str(v) if k in ("backend", "sdk_lib", "data_dir")
+                               else ({str(t): float(c) for t, c in v.items()} if v else None) if k == "sim_model" else float(v))
                            for k, v in ((doc.get("cameras") or {}).get("zwo") or {}).items() if k in ZwoSettings.__dataclass_fields__}),
         closed_loop=_closed_loop(doc.get("closed_loop") or {}),
         widefield=_typed(WidefieldSettings, (doc.get("cameras") or {}).get("widefield") or {}, "cameras.widefield"),

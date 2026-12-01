@@ -90,6 +90,7 @@ def test_track_screen(adsb_file, gui_url, served, tmp_path):  # noqa: F811
     settings.widefield.data_dir = str(tmp_path / "wf")
     with MountClient(settings.zenoh) as cam_client, playwright.sync_playwright() as p:
         backend = zwo.ZwoSimBackend()
+        settings.zwo.sim_model = None  # the raw encoder direction plus sim_az/el_error (no pointing model here)
         sky = SimSky(settings, cam_client)
         backend.sky = sky.offset_px
         cam = CameraService(cam_client, backend, "zwo", tmp_path, liveview_fps=5)

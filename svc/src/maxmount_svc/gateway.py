@@ -24,6 +24,7 @@ WebSocket messages (JSON):
                   | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg}}
             (to camera/<id>/cmd; status arrives as {"type": "camera"}, frames as {"type": "camframe"}),
           pointing {op: start {mode, points, settle_s, flipped} | abort | apply | discard | status}
+            | boresight_measure {avg_s} | boresight_apply | boresight_discard | boresight_aim {aim} | boresight_clear
             (pointing model runs, svc/pointing in mount-svc; data: the run's status),
           conjunction_detail {cat1, cat2, primary, tca_ns} (both paths, separation, the pass to track),
           enable/disable {axis} and fault_reset (straight to mount-rt),
@@ -951,8 +952,10 @@ class Gateway:
         return self._target(mpb.TargetCommand(track_ephem=e))
 
     def _pointing(self, args: dict):
-        """Pointing model runs in mount-svc (svc/pointing): op start {mode, points, settle_s,
-        flipped} | abort | apply | discard | status; the reply's data is the run's status."""
+        """Pointing model runs and camera boresights in mount-svc (svc/pointing): op start
+        {mode, points, settle_s, flipped} | abort | apply | discard | status | boresight_measure
+        {avg_s} | boresight_apply | boresight_discard | boresight_aim {aim: model | widefield |
+        c8} | boresight_clear; the reply's data is the status (with .boresight)."""
         what = str(args.get("op") or "status")
         req = mpb.PointingRequest()
         if what == "start":
@@ -960,8 +963,12 @@ class Gateway:
             req.start.points = int(args.get("points") or 0)
             req.start.settle_s = float(args.get("settle_s") or 0)
             req.start.flipped = bool(args.get("flipped", False))
-        elif what in ("abort", "apply", "discard", "status"):
+        elif what in ("abort", "apply", "discard", "status", "boresight_apply", "boresight_discard", "boresight_clear"):
             setattr(req, what, True)
+        elif what == "boresight_measure":
+            req.boresight_measure.avg_s = float(args.get("avg_s") or 0)
+        elif what == "boresight_aim":
+            req.boresight_aim = str(args.get("aim") or "")
         else:
             return False, f"unknown pointing op '{what}'", None
         out = self.client.query("svc/pointing", req.SerializeToString(), timeout=10)

@@ -298,6 +298,13 @@ A pointing run in mount-svc (svc/README.md, "Pointing model"), through the gatew
   outliers), the active model's version and file, and the history of applied models.
 - **Points:** az/el, side, state, stars matched, error before and residual after, and why a
   point failed.
+- **Boresights:** where new targets land (Model / Widefield / C8) and Measure. Measure needs the
+  mount tracking a star that is in the C8 camera's field. It averages the C8 centroid while a
+  widefield frame is plate-solved. Apply / Discard handle the result.
+  - **Table:** model → widefield, widefield → C8 and model → C8, active and measured, with the
+    date of each. Model → widefield is marked stale after a new pointing run.
+  - **Measurement details:** the target, az/el, side, centroid count and scatter, and whether
+    the C8 geometry was calibrated.
 
 ## The Drives screen (`#drives`)
 

@@ -162,12 +162,19 @@ Setting up at a new site takes about 5 minutes: home the axes, plate-solve 6–1
 only the site terms.
 
 1. **Plan points:** spread over the sky within the horizon mask, on both sides of zenith, away from the Moon, ordered to minimize slews and cable wrap. Presets: site refit (6–12 points) and full model (30–60 points).
-2. **Measure:** slew, settle, expose the widefield camera, and plate-solve it. The built-in hinted solver works in observed az/el against the bundled catalogue; ASTAP is optional. Optionally solve the C8/ZWO frame too, which measures the boresight offset between cameras.
+2. **Measure:** slew, settle, expose the widefield camera, and plate-solve it. The built-in hinted solver works in observed az/el against the bundled catalogue; ASTAP is optional. The C8's offset is measured separately (camera boresights, below).
 3. **Record:** commanded and encoder axis angles, mid-exposure UTC, solved RA/Dec, side of zenith, temperature, pressure and focuser position.
 4. **Reduce:** ERFA converts each solved position to apparent topocentric az/el, including refraction.
 5. **Fit:** weighted least squares over a term library, with robust outlier rejection and significance tests to drop unsupported terms.
 6. **Validate and apply:** residual RMS, residual sky map and term uncertainties shown in the GUI; the model is versioned and applied (inverse) on every pointing.
 7. **Keep learning:** every plate solve in normal operation is logged as a candidate point.
+8. **Camera boresights** (`boresight.py`). One measurement on a star gives the offsets between
+   the model, the widefield and the C8. The C8 camera's centroid of the star is averaged while
+   a widefield frame is plate-solved. The offsets are fixed to the tube, so they are applied as
+   CA and IE corrections, which hold over the whole sky and past the zenith.
+   - **Aim:** new targets land on the model's direction, the widefield's centre or the C8's.
+   - **Model-to-widefield:** belongs to one model version; a new pointing run replaces it.
+   - **Widefield-to-C8:** kept across runs.
 
 | Term group | Examples | Kept across sites? |
 | --- | --- | --- |
@@ -176,7 +183,7 @@ only the site terms.
 | Optical/mechanical | CA, NPAE, TF (tube flexure) | Yes |
 | Encoder and bearing errors | Harmonic terms in az and el | Yes |
 | Flip-side terms | Offsets for elevation > 90° | Yes |
-| Camera boresight | Widefield-to-C8 offset | Yes, refit occasionally |
+| Camera boresights | Model-to-widefield (zero point), widefield-to-C8 | Zero point: per session; C8: yes |
 
 ## Cameras and focus
 

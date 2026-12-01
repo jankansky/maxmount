@@ -35,7 +35,7 @@ from pathlib import Path
 import erfa
 import numpy as np
 
-from . import astro, kinematics, platesolve, pointfit, skycat
+from . import astro, boresight, kinematics, platesolve, pointfit, skycat
 from .camera import CameraError, CameraService, Shot
 from .closedloop import CameraGeometry
 from .config import SystemSettings, WidefieldSettings
@@ -568,15 +568,20 @@ class WidefieldService(CameraService):
         return None if p is None else (p["act_a"], p["act_e"])
 
     def model(self) -> PointingModel:
-        """The active pointing model (reloaded when its file changes: a run was applied)."""
-        p = pointfit.model_path(self.settings)
-        try:
-            key = (str(p), p.stat().st_mtime)
-        except OSError:
-            key = (str(p), None)
+        """Where the mount believes this camera points: the active pointing model with its
+        measured zero point (boresight.py: model -> widefield), reloaded when either file
+        changes (a run or a boresight measurement was applied)."""
+        def mtime(p):
+            try:
+                return p.stat().st_mtime
+            except OSError:
+                return None
+        p, b = pointfit.model_path(self.settings), boresight.path(self.settings)
+        key = (str(p), mtime(p), mtime(b))
         if key != self._pmodel_key:
             self._pmodel_key = key
-            self._pmodel = pointfit.load_model(self.settings)
+            zero = boresight.Boresights.load(self.settings).widefield_valid(boresight.model_version(self.settings))
+            self._pmodel = boresight.shifted(pointfit.load_model(self.settings), zero or (0.0, 0.0))
         return self._pmodel
 
     # -- commands -----------------------------------------------------------------------------

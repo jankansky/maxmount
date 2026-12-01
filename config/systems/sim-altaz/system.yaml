@@ -57,6 +57,12 @@ cameras:
     sim_distortion_k1: 0.008  # a typical machine-vision lens: 0.8 % at the corners; solves fit it
     sim_rotation_deg: 12
     sim_model: {IA: 420, IE: -300, CA: 150, NPAE: 40, AN: 90, AW: -60, TF: 30}
+  # The C8 camera (`mount-svc zwo --sim`) sits on the same tube: its true pointing is the
+  # widefield's plus its own offset (CA +100", IE -60": its centre points -100" in cross-elevation
+  # and +60" in elevation from the widefield's). Run a pointing model first; then Pointing >
+  # Boresights measures the offset.
+  zwo:
+    sim_model: {IA: 420, IE: -360, CA: 250, NPAE: 40, AN: 90, AW: -60, TF: 30}
 
 pointing_run:
   settle_s: 1

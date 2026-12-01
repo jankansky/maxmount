@@ -265,6 +265,7 @@ label.imaging select { max-width: 330px; }
 .pointing .seg button { min-height: 28px; }
 .pointing th.num, .pointing td.num { text-align: right; }
 .pointing th.nocase { text-transform: none; }
+.boresight table td:first-child { white-space: nowrap; }
 .pointing [aria-label='Pointing points'] .tablewrap { max-height: 50vh; overflow-y: auto; }
 .pointing [aria-label='Pointing points'] thead th { position: sticky; top: 0; background: var(--panel); }
 .pointing .tablewrap tbody tr { cursor: default; }

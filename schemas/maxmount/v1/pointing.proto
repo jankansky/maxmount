@@ -20,7 +20,56 @@ message PointingRequest {
     bool status = 3;
     bool apply = 4;             // the run's fit becomes the active model (mount-svc uses it from the next target)
     bool discard = 5;           // forget the run's fit
+    BoresightMeasure boresight_measure = 6;
+    bool boresight_apply = 7;   // the measurement becomes the active boresights; aim at the C8
+    bool boresight_discard = 8;
+    string boresight_aim = 9;   // model | widefield | c8: where new targets land
+    bool boresight_clear = 10;  // forget the stored boresights (aim at the model)
   }
+}
+
+// Camera boresights (boresight.py): with the mount tracking a star that the C8 camera's ROI
+// tracking has locked, one measurement averages the C8 centroid and plate-solves a widefield
+// frame. Offsets are where a camera's centre points relative to the pointing model's (or the
+// widefield's) direction, cross-elevation and elevation in arcsec as on the normal side of the
+// zenith; they are fixed to the tube, so they hold over the whole sky and past the zenith.
+message BoresightMeasure {
+  double avg_s = 1;             // C8 centroids averaged; 0: 3 s
+}
+
+message BoresightOffset {
+  bool ok = 1;
+  double xel_arcsec = 2;
+  double el_arcsec = 3;
+  string note = 4;
+}
+
+message BoresightStatus {
+  string state = 1;             // idle | measuring | done | error
+  string message = 2;
+  string aim = 3;               // model | widefield | c8
+  string camera = 4;            // the narrow-field camera service (C8)
+  // Active (stored).
+  BoresightOffset model_to_widefield = 5;
+  BoresightOffset widefield_to_c8 = 6;
+  BoresightOffset aim_offset = 7;   // the total applied to new targets
+  string widefield_date = 8;
+  string c8_date = 9;
+  bool widefield_stale = 10;    // measured against another pointing model: not used
+  // The last measurement (state done) until applied or discarded.
+  BoresightOffset m_model_to_widefield = 11;
+  BoresightOffset m_model_to_c8 = 12;
+  BoresightOffset m_widefield_to_c8 = 13;
+  string m_target = 14;
+  double m_az_deg = 15;
+  double m_el_deg = 16;
+  bool m_flipped = 17;
+  int64 m_t_ns = 18;
+  string m_geometry = 19;       // the C8 camera geometry used: config | calibrated <time>
+  int32 m_centroids = 20;
+  double m_scatter_arcsec = 21; // rms of the C8 centroids about their mean
+  bool applied = 22;
+  repeated string notes = 23;
 }
 
 message PointingPoint {
@@ -76,6 +125,7 @@ message PointingStatus {
   PointingModelInfo current = 8;  // the active model
   repeated PointingModelInfo history = 9;
   bool applied = 10;            // the run's fit has been applied
+  BoresightStatus boresight = 11;
 }
 
 message PointingReply {
