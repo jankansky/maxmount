@@ -81,6 +81,23 @@ SPECTRUM_MAX_POINTS = 700
 COORBIT_KM_S = 0.1     # conjunctions slower than this are formation flyers or co-located
 
 
+def _jsonable(o):
+    """NaN and numpy values made JSON-safe (NaN -> None)."""
+    import numpy as np
+
+    if isinstance(o, dict):
+        return {k: _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    if isinstance(o, (np.floating, float)):
+        return float(o) if math.isfinite(o) else None
+    if isinstance(o, np.integer):
+        return int(o)
+    if isinstance(o, np.ndarray):
+        return _jsonable(o.tolist())
+    return o
+
+
 def _msg_to_dict(m) -> dict:
     return json_format.MessageToDict(m, preserving_proto_field_name=True, always_print_fields_with_no_presence=True)
 
@@ -335,7 +352,9 @@ class Gateway:
                          "frames": sp.frames, "exposure_s": sp.exposure_s, "wl": [fin(v) for v in wl],
                          "flux": [fin(v) for v in fl], "sky": [fin(v) for v in sky], "snr": fin(sp.snr),
                          "angle_deg": fin(sp.angle_deg), "cross_sigma_px": fin(sp.cross_sigma_px), "focus_nm": sp.focus_nm,
-                         "zero_x": fin(sp.zero_x), "zero_y": fin(sp.zero_y), "saved": sp.saved, "target": sp.target})
+                         "zero_x": fin(sp.zero_x), "zero_y": fin(sp.zero_y), "saved": sp.saved, "target": sp.target,
+                         "integrating": sp.integrating, "total_frames": sp.total_frames, "total_s": fin(sp.total_s),
+                         "session": sp.session})
 
     def _focuser_cmd(self, args: dict):
         """focuser {id, move_to | move_by | stop | abort | autofocus {mode, wavelength_nm, points,
@@ -367,6 +386,106 @@ class Gateway:
         r = mpb.FocuserReply()
         r.ParseFromString(out)
         return r.ok, r.message, None
+
+    # -- spectra: sessions, reduction, standards, darks (specrec.py, specreduce.py) -------------------
+    def _spec_dir(self):
+        from pathlib import Path
+
+        return Path(self.settings.zwo.data_dir).expanduser() / "zwo"
+
+    def _spec_op(self, op: str, args: dict):
+        """spec_sessions | spec_reduce {session, standard, dark, flat, time_bin_s} | spec_result
+        {session} | spec_standards | spec_darks {frames}: spectrum sessions on the Pi and their
+        reduction to ARAS / AVSpec FITS (nothing is uploaded)."""
+        import json
+        from pathlib import Path
+
+        from . import specrec, specreduce
+
+        base = self._spec_dir() / "spectra"
+
+        def session(name):
+            p = (base / str(name or "")).resolve()
+            if p.parent != base.resolve() or not (p / "session.json").exists():
+                raise ValueError(f"no session '{name}'")
+            return p
+        if op == "spec_sessions":
+            rows = specrec.list_sessions(self._spec_dir())
+            keep = ("name", "kind", "target", "start_ns", "end_ns", "frames", "complete", "reason", "exposure_s", "reduced", "filter")
+            return True, f"{len(rows)} sessions", {"sessions": [{k: r.get(k) for k in keep} for r in rows]}
+        if op == "spec_reduce":
+            s = session(args.get("session"))
+            std = session(args["standard"]) if args.get("standard") else None
+            opts = specreduce.Options(dark=str(args.get("dark") or "auto"), flat=str(args.get("flat") or "none"),
+                                      standard=str(std) if std else "", time_bin_s=float(args.get("time_bin_s") or 0))
+            out = specreduce.reduce_session(s, opts, self.settings)
+            msg = (f"{out['frames_used']}/{out['frames_recorded']} frames, R {out['resolution']:.0f}, "
+                   f"{len(out['wavecal']['lines'])} lines (rms {out['wavecal']['rms_nm']:.2f} nm), response: {out['response']}")
+            return True, msg, _jsonable(out)
+        if op == "spec_result":
+            s = session(args.get("session"))
+            try:
+                out = json.loads((s / "reduced" / "reduction.json").read_text())
+            except OSError:
+                return False, "not reduced yet", None
+            fit = next((f for f in out.get("files", []) if f.endswith(".fit")), None)
+            if fit:
+                from . import fitsio
+                data, hdr = fitsio.read(fit)
+                out["spectrum"] = {"wl": [round((hdr["CRVAL1"] + hdr["CDELT1"] * i) / 10, 2) for i in range(len(data))],
+                                   "flux": [round(float(v), 5) for v in data]}
+            return True, "", _jsonable(out)
+        if op == "spec_standards":
+            st = self._latest_status
+            if self.settings.site is None:
+                return False, "no site", None
+            az = st.target_az_deg if st is not None and st.target_name else float("nan")
+            el = st.target_el_deg if st is not None and st.target_name else float("nan")
+            rows = specreduce.suggest_standards(self.settings.site, time.time_ns(), az, el)
+            return True, f"{len(rows)} candidates", {"standards": rows, "target": st.target_name if st is not None else ""}
+        if op == "spec_darks":
+            import threading
+
+            n = int(args.get("frames") or 20)
+            threading.Thread(target=self._spec_darks, args=(n,), daemon=True, name="spec-darks").start()
+            return True, f"darks: wheel to the opaque slot, {n} frames, then back", None
+        return False, f"unknown op {op}", None
+
+    def _spec_darks(self, n: int) -> None:
+        """The opaque slot, n dark frames (same exposure, gain, format), the wheel back."""
+        wheel = (self._optics.get("filterwheel/c8") or {})
+        slots = wheel.get("slots") or []
+        back = wheel.get("position", -1)
+        dark = next((s["index"] for s in slots if s.get("kind") == "dark"), None)
+        if dark is None:
+            log.warning("darks: no opaque slot on the wheel")
+            return
+        def wheel_to(i):
+            self._filterwheel_cmd({"slot": i})
+            end = time.monotonic() + 30
+            while time.monotonic() < end:
+                w = self._optics.get("filterwheel/c8") or {}
+                if w.get("position") == i and not w.get("moving"):
+                    return True
+                time.sleep(0.2)
+            return False
+        if not wheel_to(dark):
+            log.warning("darks: the wheel did not reach the opaque slot")
+            return
+        time.sleep(1.0)
+        ok, msg, _ = self._camera_cmd({"camera_id": "zwo", "spec_integrate": {"on": True, "kind": "dark", "max_frames": n}})
+        if ok:
+            time.sleep(2.0)
+            end = time.monotonic() + 600
+            while time.monotonic() < end:
+                cam = self._cameras.get("zwo") or {}
+                if not cam.get("spec_active"):
+                    break
+                time.sleep(0.5)
+        else:
+            log.warning("darks: %s", msg)
+        if back is not None and back >= 0:
+            wheel_to(back)
 
     def _filterwheel_cmd(self, args: dict):
         """filterwheel {id, slot | slot_name} -> filterwheel/<id>/cmd."""
@@ -430,6 +549,13 @@ class Gateway:
                 cmd.roi_track.has_pick, cmd.roi_track.pick_x, cmd.roi_track.pick_y = True, float(r["x"]), float(r["y"])
         elif "solve" in args:
             cmd.solve.search_radius_deg = float((args["solve"] or {}).get("search_radius_deg") or 0)
+        elif "spec_integrate" in args:
+            a = args["spec_integrate"] or {}
+            cmd.spec_integrate.on = bool(a.get("on", True))
+            cmd.spec_integrate.kind = str(a.get("kind") or "object")
+            cmd.spec_integrate.max_s = float(a.get("max_s") or 0)
+            cmd.spec_integrate.max_frames = int(a.get("max_frames") or 0)
+            cmd.spec_integrate.name = str(a.get("name") or "")
         elif "save_spectrum" in args:
             cmd.save_spectrum.seconds = float((args["save_spectrum"] or {}).get("seconds") or 0)
         elif "record" in args:
@@ -725,6 +851,8 @@ class Gateway:
             return self._camera_cmd(args)
         if op == "focuser":
             return self._focuser_cmd(args)
+        if op.startswith("spec_"):
+            return self._spec_op(op, args)
         if op == "filterwheel":
             return self._filterwheel_cmd(args)
         if op == "set_imaging":

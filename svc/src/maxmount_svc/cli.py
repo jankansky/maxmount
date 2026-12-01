@@ -363,6 +363,26 @@ def cmd_zwo(args, sys_: SystemSettings) -> int:
     return _serve_camera(sys_, backend, "zwo", cfg.data_dir, cfg.liveview_fps, "pi", setup, wheel_id=wheel)
 
 
+def cmd_spec_reduce(args, sys_: SystemSettings) -> int:
+    """Reduce a spectrum session to ARAS / AVSpec FITS (specreduce.py)."""
+    from . import specreduce
+
+    try:
+        out = specreduce.reduce_session(args.session, specreduce.Options(dark=args.dark, flat=args.flat, standard=args.standard or "",
+                                                                          time_bin_s=args.time_bin), sys_)
+    except (ValueError, OSError) as e:
+        print(f"mount-svc: {e}", file=sys.stderr)
+        return 1
+    wc = out["wavecal"]
+    print(f"{out['target']}: {out['frames_used']}/{out['frames_recorded']} frames {out['rejected']}, dark {out['dark'] or 'none'}")
+    print(f"R {out['resolution']:.0f}, {len(wc['lines'])} lines (rms {wc['rms_nm']:.2f} nm): "
+          + ", ".join(f"{L['line']} {L['fitted_nm']:.1f}" for L in wc["lines"]))
+    print(f"response: {out['response']}")
+    for f in out["files"]:
+        print(f)
+    return 0
+
+
 def cmd_optics(args, sys_: SystemSettings) -> int:
     """The C8's focuser and filter wheel (focuser.py, filterwheel.py)."""
     from . import filterwheel, focuser
@@ -506,6 +526,14 @@ def main(argv=None) -> int:
     p = sub.add_parser("zwo", help="serve the ZWO camera (ASI SDK) for the GUI: video, ROI, FITS frames, SER recording")
     p.add_argument("--sim", action="store_true", help="a simulated camera (cameras.zwo.sim_camera: ASI224MC or ASI533MM)")
     p.set_defaults(func=cmd_zwo)
+
+    p = sub.add_parser("spec-reduce", help="reduce a spectrum session (SA200) to ARAS / AVSpec FITS")
+    p.add_argument("session", help="<data_dir>/zwo/spectra/<session>")
+    p.add_argument("--standard", help="a standard star's session, for the instrument response")
+    p.add_argument("--dark", default="auto", help="auto | none | a dark session")
+    p.add_argument("--flat", default="none", help="none | auto | a flat session")
+    p.add_argument("--time-bin", type=float, default=0.0, help="also one spectrum per this many seconds")
+    p.set_defaults(func=cmd_spec_reduce)
 
     p = sub.add_parser("optics", help="serve the C8's focuser (ZWO EAF) and filter wheel (ZWO EFW): autofocus, filter offsets")
     p.add_argument("--sim", action="store_true", help="a simulated focuser (with backlash) and filter wheel")

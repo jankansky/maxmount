@@ -373,6 +373,8 @@ class CameraService:
         self._filter = ""
         self._wheel_key = None
         self._saving: dict | None = None  # Save spectrum: the stack being collected
+        self._integ: dict | None = None   # a spectrum integration's running sum (object / standard)
+        self._integ_rec = None
         self.backend = backend
         self.id = camera_id
         self.data_dir = Path(data_dir).expanduser() / camera_id
@@ -459,6 +461,8 @@ class CameraService:
         self._wheel_key = key
         with self._lock:
             self._filter = slot.name
+        if hasattr(self.backend, "set_filter"):
+            self.backend.set_filter(slot.name, slot.kind)
         if hasattr(self.backend, "set_spectro"):
             from . import slitless
             from .filterwheel import grating_dict
@@ -472,12 +476,27 @@ class CameraService:
         """A stacked spectrum from the backend's video thread -> camera/<id>/spectrum; also
         collected while saving."""
         with self._lock:
-            svc, saving = self._svc_status, self._saving
+            svc, saving, integ = self._svc_status, self._saving, self._integ
+        if integ is not None:
+            import numpy as np
+
+            n = int(d["frames"])
+            if integ["flux"] is None or len(integ["flux"]) != len(d["flux"]):
+                integ.update(flux=np.zeros(len(d["flux"])), sky=np.zeros(len(d["sky"])), n=0)
+            integ["flux"] += np.nan_to_num(np.asarray(d["flux"], float)) * n
+            integ["sky"] += np.asarray(d["sky"], float) * n
+            integ["n"] += n
+            tot = integ["n"]
+            d = {**d, "flux": integ["flux"] / tot, "sky": integ["sky"] / tot,
+                 "snr": float(d["snr"]) * math.sqrt(tot / max(n, 1))}
         sp = mpb.CameraSpectrum(t_ns=int(d["t_ns"]), camera_id=self.id, grating=d["grating"], frames=int(d["frames"]),
                                 exposure_s=float(d["exposure_s"]), zero_x=float(d["zero_x"]), zero_y=float(d["zero_y"]),
                                 angle_deg=float(d["angle_deg"]), cross_sigma_px=float(d["cross_sigma_px"]),
                                 focus_nm=float(d["focus_nm"]), snr=float(d["snr"]),
                                 target=svc.target_name if svc is not None else "")
+        if integ is not None:
+            sp.integrating, sp.total_frames = True, int(integ["n"])
+            sp.total_s, sp.session = float(integ["n"] * d["exposure_s"]), str(integ["dir"])
         sp.wavelength_nm.extend(float(v) for v in d["wl_nm"])
         sp.flux.extend(float(v) for v in d["flux"])
         sp.sky.extend(float(v) for v in d["sky"])
@@ -500,6 +519,72 @@ class CameraService:
             self._spectrum_pub.put(sp.SerializeToString())
         except Exception:  # noqa: BLE001
             pass
+
+    def _spec_integrate(self, a) -> tuple[bool, str]:
+        """Start or stop recording a spectrum integration (specrec.py)."""
+        b = self.backend
+        if not hasattr(b, "start_spec"):
+            return False, "this camera cannot record spectra"
+        if not a.on:
+            rec = b.stop_spec("stopped")
+            if rec is None:
+                return False, "no integration running"
+            with self._lock:
+                self._integ = None
+            return True, f"{rec.kind} integration stopped: {rec.frames} frames in {rec.dir.name}"
+        kind = a.kind or "object"
+        with self._lock:
+            svc, filt = self._svc_status, self._filter
+            liveview = self._liveview
+        target = a.name or (svc.target_name if svc is not None else "") or ""
+        if kind in ("object", "standard") and not target:
+            return False, "name the object (or track it with the mount)"
+        meta = {"target": target, "filter": filt, "camera_id": self.id}
+        if svc is not None:
+            if svc.target_name:  # where the mount points (airmass, RA/Dec in the reduced FITS)
+                meta["mount"] = {"target": svc.target_name, "kind": svc.target_kind, "az_deg": svc.target_az_deg,
+                                 "el_deg": svc.target_el_deg, "t_ns": svc.t_ns}
+            if svc.site_lat_deg or svc.site_lon_deg:
+                meta["site"] = {"lat_deg": svc.site_lat_deg, "lon_deg": svc.site_lon_deg, "height_m": svc.site_height_m}
+        # The camera thread owns the camera (darks switch the ROI).
+        done, result = threading.Event(), {}
+        self._q.put(("spec_start", (kind, meta, a.max_s, a.max_frames), done, result))
+        if not done.wait(20):
+            return False, "camera busy"
+        if not result.get("ok"):
+            return False, result.get("message", "failed")
+        rec = result["rec"]
+        if not liveview:
+            self._set(liveview=True, state="liveview")
+        with self._lock:
+            self._integ = {"flux": None, "sky": None, "n": 0, "dir": rec.dir} if kind in ("object", "standard") else None
+            self._integ_rec = rec
+        limits = [f"{a.max_s:g} s" if a.max_s else "", f"{a.max_frames} frames" if a.max_frames else ""]
+        msg = f"{kind} integration: recording to {rec.dir.name} ({' or '.join(x for x in limits if x) or 'until stopped'})"
+        self._set(message=msg)
+        return True, msg
+
+    def _spec_housekeeping(self) -> None:
+        """Camera thread: an integration that ended by itself (its length, or darks done):
+        the ROI back, the mount's end position into the session, the live sum dropped."""
+        rec = self._integ_rec
+        if rec is None or rec.active:
+            return
+        if not rec.wait(0):
+            return
+        with self._lock:
+            self._integ_rec, self._integ, svc = None, None, self._svc_status
+        if hasattr(self.backend, "spec_cleanup"):
+            self.backend.spec_cleanup()
+        try:
+            p = rec.dir / "session.json"
+            d = json.loads(p.read_text())
+            if svc is not None and svc.target_name:
+                d["mount_end"] = {"target": svc.target_name, "az_deg": svc.target_az_deg, "el_deg": svc.target_el_deg, "t_ns": svc.t_ns}
+            p.write_text(json.dumps(d, indent=1))
+        except (OSError, ValueError):
+            pass
+        self._set(message=f"{rec.kind} integration done: {rec.frames} frames ({rec.reason}) in {rec.dir.name}")
 
     def _write_spectrum(self, sv: dict, d: dict, svc) -> str:
         """The stacked spectrum as CSV (wavelength, flux and sky per frame) with a commented
@@ -557,6 +642,8 @@ class CameraService:
         if which == "abort":
             self._abort.set()
             return True, "abort requested"
+        if which == "spec_integrate":
+            return self._spec_integrate(cmd.spec_integrate)
         if which == "save_spectrum":
             if getattr(self.backend, "spectro", None) is None:
                 return False, "no grating in the beam (choose it on the filter wheel)"
@@ -637,6 +724,7 @@ class CameraService:
             except queue.Empty:
                 item = None
             try:
+                self._spec_housekeeping()
                 if item:
                     self._run(*item)
                 elif self._liveview:
@@ -677,6 +765,10 @@ class CameraService:
                 result.update(ok=True, message=self._record(arg))
             elif which == "roi_track":
                 result.update(ok=True, message=self._roi_track(arg))
+            elif which == "spec_start":
+                kind, meta, max_s, max_frames = arg
+                rec = self.backend.start_spec(self.data_dir, kind, meta, max_s, max_frames)
+                result.update(ok=True, rec=rec)
         except CameraError as e:
             self._set(state="error" if which == "capture" else self._state, message=str(e))
             result.update(ok=False, message=str(e))
@@ -886,6 +978,10 @@ class CameraService:
                     st.track_err_x, st.track_err_y = float(x["track_err_x"]), float(x["track_err_y"])
                     st.track_snr, st.track_speed = float(x["track_snr"]), float(x["track_speed"])
                     st.roi_moves, st.roi_centered = int(x["roi_moves"]), bool(x.get("roi_centered", True))
+                if x.get("spec_session"):
+                    st.spec_active, st.spec_kind = bool(x["spec_active"]), str(x["spec_kind"])
+                    st.spec_frames, st.spec_elapsed_s = int(x["spec_frames"]), float(x["spec_elapsed_s"])
+                    st.spec_session = str(x["spec_session"])
                 if x.get("spectrum_mode"):
                     st.spectrum_mode, st.grating = True, str(x["grating"])
                     st.spectrum_home_x, st.spectrum_home_y = float(x["spectrum_home_x"]), float(x["spectrum_home_y"])

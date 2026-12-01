@@ -10,7 +10,7 @@ import { SkyChartScreen } from './skychart.js';
 import { PointingScreen } from './pointing.js';
 import { NeoScreen, NeoAlertBanner } from './neo.js';
 import { useSkyHover, SkyTip, sunText } from './lib/skyhover.js';
-import { OpticsPanel, SpectrumPanel } from './optics.js';
+import { OpticsPanel, SpectrumPanel, SpectraPanel } from './optics.js';
 
 
 const STATE = {
@@ -1453,6 +1453,7 @@ function App() {
         <div class="row optics-row">
           <${OpticsPanel} focuser=${optics.focuser} wheel=${optics.wheel} cam=${cameras.zwo} send=${send} />
           ${cameras.zwo?.spectrum_mode && html`<${SpectrumPanel} spectrum=${spectra.zwo} cam=${cameras.zwo} send=${send} />`}
+          ${(optics.wheel?.slots || []).some((x) => x.kind === 'grating') && html`<${SpectraPanel} send=${send} cam=${cameras.zwo} connected=${connected} />`}
         </div>
         <${Corrections} status=${status} send=${send} />
       </main>

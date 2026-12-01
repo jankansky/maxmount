@@ -327,6 +327,67 @@ With the SA200 selected on the wheel, the C8 camera service works in spectrum mo
   - Hα and Hβ land within 1.5 nm;
   - autofocus on the spectrum lands where 650 nm is sharp.
 
+### Reportable spectra (ARAS, AAVSO AVSpec)
+
+The live spectrum is a quick look. Reportable spectra come from integrations: every frame kept,
+then reduced.
+
+**Recording** (`specrec.py`, Spectrum panel → Integrate, or `SpecIntegrate`):
+- **Object and standard star:**
+  - every frame's cut-out around the zero order and the spectrum (about 0.4 MB, not the 3 MB
+    strip) goes into FITS cubes;
+  - `frames.jsonl` gives each frame's time, place on the sensor, zero order and flux;
+  - `session.json` gives the target, the grating geometry, the camera settings, the site and
+    the mount's position at the start and the end.
+- **Length:** until stopped, a set time, or a set number of frames.
+- **Darks and flats:** the ROI switches to the full sensor for these, so they cover wherever
+  tracking puts the cut-outs, and they are combined into a master frame (the mean without each
+  pixel's highest and lowest value).
+
+**Reduction** (`specreduce.py`, Spectra panel → Reduce, or `mount-svc spec-reduce`):
+- **Dark:** the matching master dark (exposure, gain, binning, format; within 5 °C; nearest in
+  time), subtracted from each cut-out at its place on the sensor.
+- **Frame selection:** frames whose zero order fades (cloud) or jumps (tracking) are dropped.
+- **Dispersion direction:** measured again on the aligned frames.
+- **Rectify and stack:** every frame is resampled around its own zero order (aligned to a
+  fraction of a pixel), then combined with per-pixel σ clipping (cosmic rays).
+- **Extraction:** a sky-subtracted sum.
+- **Wavelengths:** the geometry refined on the lines found (Balmer, the O₂ bands), with the
+  residual rms.
+- **Instrument response:** the standard's counts divided by a blackbody of its temperature
+  (from its B−V), with stellar lines and telluric bands masked, smoothed, and corrected for the
+  airmass difference.
+- **Output:**
+  - a linear wavelength grid in Å, relative flux 1 at 550 nm;
+  - named `_object_yyyymmdd_fff_observer.fit`, with the BeSS keywords ARAS and AVSpec read:
+    `OBJNAME`, `DATE-OBS`, `MID-HJD`, `EXPTIME`, `BSS_INST`, `BSS_SITE`, `BSS_RA`/`DEC`,
+    `BSS_ITRP`;
+  - a CSV and `reduction.json`;
+  - optionally one spectrum per time bin.
+- **Telluric bands** are left in (`BSS_TELL = 'None'`). **Nothing is uploaded.**
+
+**In simulation:**
+- 30 frames of an A star: Hα, Hβ, Hγ and the O₂ A band fitted with 0.15 nm rms;
+- R ≈ 280;
+- with a same-type standard, the response-corrected spectrum follows the star's blackbody to
+  within 15 %.
+
+**Limitation:** a field star whose zero order falls on the extraction band stays in the spectrum
+(as a spike). Move the field a little (the zero order's home) if one does.
+
+**Suggested calibration sequence** (also in the GUI):
+
+| When | Step |
+| --- | --- |
+| Before | Cool the camera and let it settle. Fix exposure, gain and format for the night: darks must match. |
+| Before | Autofocus on the spectrum (SA200 in) at the wavelength that matters most (Hα for a nova). |
+| Before | Darks: 20 frames behind the opaque slot (Darks button), same exposure, gain and temperature. |
+| Before | Standard star: Suggest, then Track an A0–A2 dwarf near the object's airmass (ΔX < 0.15); centre its zero order; integrate as standard star for 1–3 min. |
+| Object | Track the object; check the zero order is locked at its home; integrate as object for the whole time on it. |
+| After | If the object's airmass changed by more than 0.2, or the night is long: the standard again, or a second one at another airmass. |
+| After | Darks again if the sensor's temperature drifted by more than 1–2 °C. |
+| Reduce | Reduce the object with the standard. Check the lines, the rms and the response, then upload the `.fit` to ARAS or AVSpec yourself. |
+
 ### Sampling and imaging profiles
 
 Lucky imaging and deconvolution recover detail down to the diffraction limit only if the

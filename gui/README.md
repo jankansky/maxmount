@@ -157,7 +157,17 @@ it, **Sky chart** (`#sky`) to choose stars, deep-sky objects and planets, **Driv
   - spectrum (while a grating is in the beam):
     - the stacked slitless spectrum, relative or in ADU, with Balmer, Na D and O₂ lines marked;
     - frames, S/N, measured dispersion direction and the width across it;
-    - Save 10 s (CSV on the Pi). The gateway forwards spectra at up to 2 Hz.
+    - Save 10 s (CSV on the Pi; a quick look). The gateway forwards spectra at up to 2 Hz;
+    - Integrate (object or standard star, for a set time or until stopped): records every
+      frame for reduction, the head showing the running total.
+  - spectra & calibration (when the wheel has a grating):
+    - the suggested calibration sequence;
+    - Darks (the wheel to the opaque slot and back);
+    - Suggest standard (A0–A2 dwarfs near the target's airmass, each with Track);
+    - the recorded sessions, each with Reduce (with the standard chosen, optionally in time
+      bins);
+    - the reduced spectrum with its frames, resolution, lines and rms, dark and response, and
+      the FITS / CSV names.
 - **Right column:**
   - ground track (top right): for a satellite, its track with the visibility circle and night
     side; for an aircraft, a map around the site with its trail and next 10 minutes (from the

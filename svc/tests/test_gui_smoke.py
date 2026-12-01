@@ -1096,3 +1096,95 @@ def test_focus_filters_and_spectrum(gui_url, served, tmp_path, monkeypatch):  # 
         for c in cl:
             c.close()
     assert not errors, errors
+
+
+def test_spectra_calibration_and_reduction(gui_url, served, tmp_path, monkeypatch):  # noqa: F811
+    """Spectra & calibration: Darks (wheel to the opaque slot and back), a standard and an
+    object integrated from the Spectrum panel, Suggest standard, and Reduce with the standard:
+    the reduced spectrum is drawn and the ARAS FITS written."""
+    from pathlib import Path
+
+    from maxmount_svc import filterwheel, focuser, slitless, zwo
+    from maxmount_svc.camera import CameraService
+    from maxmount_svc.mount import MountClient
+    from maxmount_svc.proto import mpb
+
+    _client, settings = served
+    settings.zwo.data_dir = str(tmp_path)  # the gateway finds the sessions where the camera writes them
+    settings.spectra.observer = "Test Observer"
+    o = settings.optics
+    o.filter_wheel.sim_s_per_slot = 0.05
+    shots = Path(SHOTS) if SHOTS else tmp_path
+    cl = [MountClient(settings.zenoh) for _ in range(2)]
+    wheel = filterwheel.FilterWheelService(cl[0], filterwheel.SimBackend(len(o.filter_wheel.slots), 0.05), o.filter_wheel, o.id)
+    cam_b = zwo.ZwoSimBackend(model="ASI533MM")
+    h = slitless.Grating(200, 40, 0.0, 3.76).home()
+    cam_b.sky, cam_b.sky_kind = (lambda: (h[0], h[1], h[0], h[1])), (lambda: "radec")
+    cam_b.optics = lambda: {"defocus_um": 340.0, "shift_px": (0.0, 0.0)}
+    cam = CameraService(cl[1], cam_b, "zwo", tmp_path, liveview_fps=4, wheel_id=o.id)
+    for s in (wheel, cam):
+        s.start()
+    errors = []
+    try:
+        with playwright.sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch()
+            except Exception as e:  # noqa: BLE001
+                pytest.skip(f"no Chromium for Playwright: {e}")
+            page = browser.new_page(viewport={"width": 1600, "height": 1200})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+            page.goto(gui_url)
+            c8 = page.locator("[aria-label='C8 camera']")
+            c8.get_by_role("button", name="Video").wait_for(timeout=15000)
+            page.wait_for_function("() => !document.querySelector(\"[aria-label='C8 camera'] button\").disabled", timeout=15000)
+            for label, value in (("ROI", "3008x512"), ("Format", "RAW16")):
+                c8.get_by_label(label).select_option(value)
+                page.wait_for_timeout(300)
+            for name, value in (("exposure_ms", "40"), ("gain", "100")):  # enough light for the lines in 3 s
+                assert cam.handle(mpb.CameraCommand(set=mpb.SetCameraSetting(name=name, value=value)))[0]
+            panel = page.locator("[aria-label='Spectra and calibration']")
+            panel.wait_for(timeout=20000)
+            # Darks: the wheel goes to the opaque slot and back.
+            panel.get_by_label("Dark frames").fill("6")
+            panel.get_by_role("button", name="Darks").click()
+            panel.locator("[aria-label='Spectrum sessions'] td", has_text="dark").first.wait_for(timeout=60000)
+            # Done (the row no longer ends in "…") and the wheel back on L.
+            page.wait_for_function("""() => [...document.querySelectorAll("[aria-label='Spectrum sessions'] td")]
+                .some((td) => td.textContent === 'dark')""", timeout=60000)
+            page.wait_for_function("""() => document.querySelector("[aria-label='Filter wheel'] button[aria-pressed='true']")?.textContent === 'L'
+                && !document.querySelector("[aria-label='Filter wheel'] button").disabled""", timeout=30000)
+            # The SA200, ROI tracking, then a standard and an object, 3 s each.
+            page.locator("[aria-label='Filter wheel']").get_by_role("button", name="SA200").click()
+            spec = page.locator("[aria-label='Spectrum']")
+            spec.wait_for(timeout=20000)
+            page.wait_for_function("() => !document.querySelector(\"[aria-label='Filter wheel'] button\").disabled", timeout=20000)
+            c8.get_by_role("button", name="Track ROI").click()
+            page.wait_for_function("() => /S\\/N \\d+/.test(document.querySelector(\"[aria-label='Spectrum'] .head\")?.textContent)", timeout=40000)
+            for kind in ("standard", "object"):
+                name = "Vega" if kind == "standard" else "Test star"
+                cam.handle(mpb.CameraCommand(spec_integrate=mpb.SpecIntegrate(on=True, kind=kind, max_s=3, name=name)))
+                page.wait_for_function("() => /integrating \\d+ frames/.test(document.querySelector(\"[aria-label='Spectrum'] .head\").textContent)", timeout=20000)
+                page.wait_for_function("() => !/integrating/.test(document.querySelector(\"[aria-label='Spectrum'] .head\").textContent)", timeout=30000)
+            panel.get_by_role("button", name="Refresh").click()
+            panel.locator("[aria-label='Spectrum sessions'] td", has_text="Test star").wait_for(timeout=20000)
+            panel.get_by_label("Standard session").select_option(index=1)
+            row = panel.locator("[aria-label='Spectrum sessions'] tr", has_text="Test star")
+            row.get_by_role("button", name="Reduce").click()
+            panel.locator("canvas[aria-label='Reduced spectrum']").wait_for(timeout=60000)
+            text = panel.text_content()
+            assert "_teststar_" in text and ".fit" in text and "H-alpha" in text and "response: Vega" in text, text
+            page.wait_for_function("""() => [...document.querySelectorAll("[aria-label='Spectrum sessions'] tr")]
+                .some((tr) => tr.textContent.includes('Test star') && tr.textContent.includes('1 file'))""", timeout=20000)
+            panel.get_by_role("button", name="Suggest standard").click()
+            panel.locator("[aria-label='Standard stars'] tbody tr").first.wait_for(timeout=20000)
+            page.wait_for_timeout(800)
+            panel.screenshot(path=str(shots / "spectra-reduced.png"))
+            browser.close()
+    finally:
+        for s in (cam, wheel):
+            s.close()
+        cam_b.close()
+        for c in cl:
+            c.close()
+    assert not errors, errors

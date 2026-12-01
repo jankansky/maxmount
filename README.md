@@ -53,7 +53,8 @@ A browser GUI runs the whole system over the local network.
 - **Focus, filters and slitless spectra:** a ZWO EAF on the C8's focus knob (with mirror backlash
   handled) and a ZWO EFW. Autofocus is a V-curve on star size, or on the spectrum when the SA200
   grating is in. Per-filter focus offsets and automatic refocus. With the SA200, the camera
-  tracks the zero order and reads out spectra live.
+  tracks the zero order and reads out spectra live. Integrations record every frame. With darks
+  and a standard star, the reduction gives ARAS / AAVSO AVSpec FITS spectra; you upload them.
 - **Camera closed loop:** ZWO region-of-interest centroids become tracking corrections. For
   satellites they are time and cross-track offsets; for other targets, axis offsets. The camera
   geometry is calibrated automatically.

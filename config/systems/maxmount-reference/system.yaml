@@ -176,6 +176,15 @@ optics:
       - {name: "Pol 60", kind: polarizer, polarizer_deg: 60, focus_offset: 0}
       - {name: "Pol 120", kind: polarizer, polarizer_deg: 120, focus_offset: 0}
 
+# Reduced spectra (mount-svc spec-reduce; GUI: Spectra & calibration): what the ARAS / AAVSO AVSpec
+# FITS headers say. Nothing is uploaded. include_site puts the site's latitude, longitude and
+# height in the header (BSS_LAT/LONG/ELEV, which ARAS asks for); false leaves them out.
+spectra:
+  observer: ""              # your name as ARAS knows it
+  obscode: ""               # AAVSO observer code, for AVSpec
+  site_name: ""             # BSS_SITE
+  include_site: true
+
 # Cameras. dslr: a stills camera over USB through libgphoto2 (`mount-svc dslr`; the Nikon D500).
 cameras:
   dslr:

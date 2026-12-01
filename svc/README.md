@@ -229,6 +229,21 @@ beam, e.g. the SA200 screwed in by hand.
   sunlight for satellites; oxygen bands), each wavelength with its own defocus;
 - `tests/test_optics.py`.
 
+**Spectrum integrations and reduction** (`specrec.py`, `specreduce.py`):
+- **Recording:** `SpecIntegrate` (`kind` object, standard, dark or flat) records a session in
+  `<data_dir>/zwo/spectra/<UTC>_<kind>_<target>/`:
+  - object and standard: cut-out cubes, `frames.jsonl`, `session.json`;
+  - dark and flat: a full-sensor `master.fits`.
+- **Reduction:** `mount-svc --system $SYS spec-reduce <session> [--standard <session>]
+  [--dark auto|none|<session>] [--time-bin S]` reduces a session to an ARAS / AVSpec FITS in
+  `<session>/reduced/` (see docs/design.md, "Reportable spectra"). The gateway does the same
+  through `spec_reduce`. `spec_standards` suggests A0–A2 dwarfs near the target's airmass,
+  `spec_darks` takes darks behind the opaque slot and puts the wheel back, and `spec_sessions`
+  and `spec_result` list and show sessions.
+- **Header values:** the observer, AAVSO code, site name and instrument come from the system
+  file's `spectra:` section. `include_site` puts the site's latitude, longitude and height in
+  the header, as ARAS asks; set it to false to leave them out.
+
 ROI tracking's detector now sums every other pixel in its blocks (one Bayer colour), not every
 fourth or eighth. Compact stars on a full ASI533 frame used to fall between the samples.
 

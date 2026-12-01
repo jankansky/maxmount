@@ -90,6 +90,12 @@ message CameraStatus {
   double spectrum_home_y = 56;
   double spectrum_angle_deg = 57;  // measured (or configured) dispersion direction
   string filter = 58;           // what the wheel has in the beam
+  // A spectrum integration (specrec.py): object, standard, dark or flat.
+  bool spec_active = 59;
+  string spec_kind = 60;
+  int32 spec_frames = 61;
+  double spec_elapsed_s = 62;
+  string spec_session = 63;     // its directory on the Pi
 }
 
 // Where a frame points on the sky, from a plate solve, and where the mount believed it pointed.
@@ -174,7 +180,18 @@ message CameraCommand {
     Solve solve = 9;
     FocusMeasure focus_measure = 10;
     SaveSpectrum save_spectrum = 11;
+    SpecIntegrate spec_integrate = 12;
   }
+}
+
+// Record a spectrum integration for reduction (specrec.py): object and standard keep cut-outs of
+// every frame; dark and flat (full sensor) make a master frame.
+message SpecIntegrate {
+  bool on = 1;                  // false: stop the one running
+  string kind = 2;              // object | standard | dark | flat
+  double max_s = 3;             // 0: until stopped
+  int32 max_frames = 4;         // 0: no limit
+  string name = 5;              // object name (default: the mount's target)
 }
 
 // A focus metric from the next frames (autofocus, focuser.py).
@@ -223,6 +240,11 @@ message CameraSpectrum {
   double snr = 15;              // median S/N per wavelength bin
   string saved = 16;            // the file, when this one was saved
   string target = 17;
+  // During an integration: the sum since it started (instead of the last half second).
+  bool integrating = 18;
+  int32 total_frames = 19;
+  double total_s = 20;
+  string session = 21;
 }
 
 message CameraFrame {

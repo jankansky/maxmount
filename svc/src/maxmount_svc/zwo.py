@@ -50,7 +50,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import focusmetric, slitless
+from . import focusmetric, slitless, specrec
 from .camera import CameraError, Shot
 from .roitrack import RoiTracker, measure
 from .ser import SerWriter
@@ -312,6 +312,9 @@ class _ZwoBase:
         self._angles: list[float] = []           # recent measurements of the dispersion direction
         self._angle: float | None = None         # the measured direction, once steady
         self._spec_t = 0.0
+        self._spec_rec: specrec.SpecRecorder | None = None  # an integration being recorded
+        self._spec_roi: str | None = None        # the ROI to go back to after darks / flats
+        self.filter_kind = ""                    # what the wheel has in the beam (the simulator darkens for "dark")
 
     # ROI in binned pixels, centred, with the SDK's alignment (width % 8, height % 2, even origin).
     def roi(self) -> tuple[int, int, int, int]:
@@ -397,6 +400,8 @@ class _ZwoBase:
             out.update(self._rec.status())
         out.update(self.tracker.status((x, y), (w, h), int(self.v["bin"])))
         out["roi_centered"] = self._center is None
+        if self._spec_rec is not None:
+            out.update(self._spec_rec.status())
         g = self.spectro
         if g is not None:
             hx, hy = g.home()
@@ -426,26 +431,76 @@ class _ZwoBase:
         if info.get("state") == "locked" and math.isfinite(info.get("x", math.nan)):
             return info["x"], info["y"]
         d = measure(frame, snr_min=8.0, block=ZERO_ORDER_BLOCK)
+        if d is not None:
+            info["zero_flux"] = d.flux
         return (d.x, d.y) if d is not None else None
+
+    # -- spectrum integrations (specrec.py) ------------------------------------------------------
+    def start_spec(self, directory, kind: str, meta: dict, max_s: float = 0.0, max_frames: int = 0) -> specrec.SpecRecorder:
+        """Start recording an integration. Darks and flats switch the ROI to the full sensor
+        (back afterwards: spec_cleanup)."""
+        if self._spec_rec is not None and self._spec_rec.active:
+            raise CameraError(f"a {self._spec_rec.kind} integration is running")
+        if kind in ("object", "standard") and self.spectro is None:
+            raise CameraError("no grating in the beam")
+        if not self._video:
+            self.set_liveview(True)
+        if kind in ("dark", "flat") and self.v["roi"] != "full":
+            self._spec_roi = self.v["roi"]
+            self.set("roi", "full")
+        g = self._geom()
+        if self.spectro is not None:
+            meta = {**meta, "grating": {"name": self.spectro_name, "lines_per_mm": g.lines_per_mm, "distance_mm": g.distance_mm,
+                                        "angle_deg": g.angle_deg, "angle_measured": self._angle is not None,
+                                        "wl_min_nm": g.wl_min_nm, "wl_max_nm": g.wl_max_nm, "focus_nm": g.focus_nm,
+                                        "pixel_um": g.pixel_um}}
+        x, y, w, h = self.roi()
+        meta.update(camera=self.model, pixel_um=self.pixel_um, sensor=list(self.sensor), exposure_s=self.v["exposure_ms"] / 1000,
+                    gain=self.v["gain"], offset=self.v["offset"], image_type=self.v["image_type"], bin=int(self.v["bin"]),
+                    roi=[x, y, w, h], temperature_c=self._temperature if math.isfinite(self._temperature) else None,
+                    full_scale=65535.0 if self.v["image_type"] == "RAW16" else 65280.0)
+        self._spec_rec = specrec.SpecRecorder(Path(directory), kind, meta, max_s, max_frames)
+        return self._spec_rec
+
+    def stop_spec(self, reason: str = "stopped") -> specrec.SpecRecorder | None:
+        rec = self._spec_rec
+        if rec is not None and rec.active:
+            rec.stop(reason)
+        return rec
+
+    def spec_cleanup(self) -> None:
+        """After darks / flats: the ROI back to what it was (camera thread)."""
+        rec = self._spec_rec
+        if rec is not None and not rec.active and self._spec_roi is not None:
+            roi, self._spec_roi = self._spec_roi, None
+            try:
+                self.set("roi", roi)
+            except CameraError:
+                pass
+
+    def set_filter(self, name: str, kind: str) -> None:
+        self.filter_kind = kind
 
     def _spectrum_frame(self, frame: np.ndarray, info: dict, t_mid_ns: int) -> None:
         """Video thread, spectrum mode: extract this frame's spectrum and stack it."""
         g = self.spectro
-        if g is None or (self.on_spectrum is None and not self._angles_wanted()):
-            return
+        recording = self._spec_rec is not None and self._spec_rec.active
+        if g is None or (self.on_spectrum is None and not self._angles_wanted() and not recording):
+            return None
         z = self._zero_order(frame, info)
+        info["zero"] = z
         if z is None:
-            return
+            return None
         b = int(self.v["bin"])
         geom = self._geom()
         try:
             sp = slitless.extract(frame, z[0], z[1], geom, b)
         except Exception:  # noqa: BLE001 - never stop the video
-            return
+            return z
         now = time.monotonic()
         with self._spec_lock:
             if self.spectro is not g:
-                return
+                return z
             acc = self._spec_acc
             if acc is None or len(acc["flux"]) != len(sp["flux"]):
                 acc = self._spec_acc = {"flux": np.zeros_like(sp["flux"]), "sky": np.zeros_like(sp["sky"]),
@@ -467,7 +522,7 @@ class _ZwoBase:
                 acc["frame_sum"] += frame if frame.ndim == 2 else frame.mean(axis=2)
                 acc["frame_n"] += 1
             if now - self._spec_t < SPECTRUM_EVERY_S:
-                return
+                return z
             self._spec_t = now
             self._spec_acc = None
         n = acc["n"]
@@ -495,6 +550,7 @@ class _ZwoBase:
                                   "cross_sigma_px": sigma, "focus_nm": g.focus_nm, "snr": snr, "grating": self.spectro_name})
             except Exception:  # noqa: BLE001
                 pass
+        return z
 
     def _angles_wanted(self) -> bool:
         return self._angle is None
@@ -669,6 +725,14 @@ class _ZwoBase:
             info = self._track(frame, k, t_ns - exp_ns // 2)
             if self.spectro is not None:
                 self._spectrum_frame(frame, info, t_ns - exp_ns // 2)
+            srec = self._spec_rec
+            if srec is not None and srec.active:
+                z = info.get("zero")
+                zf = tr_flux = info.get("zero_flux", float("nan"))
+                if info.get("state") == "locked" and self.tracker.last is not None:
+                    zf = self.tracker.last.flux
+                srec.offer(frame, t_ns - exp_ns // 2, (info["roi"][0], info["roi"][1]), z, self._geom() if self.spectro else None,
+                           int(self.v["bin"]), exp_ns / NS, zf if zf is not None else tr_flux)
             rec = self._rec
             if rec is not None and not rec.stopping:
                 # SER times are the start of each exposure (approximate: arrival minus exposure).
@@ -825,6 +889,10 @@ class ZwoSimBackend(_ZwoBase):
         n = int(60 * w * h / (1304 * 976))
         # Field stars: position (unbinned px) and peak brightness (e-/px/ms when in focus).
         self._stars = np.stack([rng.uniform(0, w, n), rng.uniform(0, h, n), 10 ** rng.uniform(1.0, 2.2, n)], axis=1)
+        # Hot pixels: a fixed pattern of dark current (e-/s), as dark frames show.
+        nh = int(0.0005 * w * h)
+        self._hot = np.stack([rng.integers(0, w, nh), rng.integers(0, h, nh)], axis=1)
+        self._hot_rate = (10 ** rng.uniform(1.5, 3.5, nh)).astype(np.float32)
         self._rng = rng
         self._t0 = time.monotonic()
         self._next = 0.0
@@ -927,7 +995,11 @@ class ZwoSimBackend(_ZwoBase):
         defocus = opt["defocus_um"] if opt else 0.0
         shx, shy = opt["shift_px"] if opt else (0.0, 0.0)
         g = self.spectro
-        e = np.full((h, w), 2.0 * b * b, np.float32)  # sky, e-/ms per (binned) px
+        dark = self.filter_kind == "dark"
+        e = np.full((h, w), 0.0 if dark else 2.0 * b * b, np.float32)  # sky, e-/ms per (binned) px
+        hx, hy = self._hot[:, 0], self._hot[:, 1]
+        hin = (hx >= sx) & (hx < sx + sw) & (hy >= sy) & (hy < sy + sh)
+        np.add.at(e, ((hy[hin] - sy) // b, (hx[hin] - sx) // b), self._hot_rate[hin] / 1000.0)
         sig = self._sigma(defocus, b)
         W, H = self.sensor
         # Field stars: positions move with the pointing (wrapping round the sensor).
@@ -935,7 +1007,7 @@ class ZwoSimBackend(_ZwoBase):
         py = (self._stars[:, 1] + fy + shy) % H
         flux = self._stars[:, 2] * 2 * math.pi * self.SEEING_PX ** 2
         reach = 40 * b + (float(g.s_of(g.wl_max_nm)) if g is not None else 0)
-        near = (px > sx - reach) & (px < sx + sw + reach) & (py > sy - reach) & (py < sy + sh + reach)
+        near = (px > sx - reach) & (px < sx + sw + reach) & (py > sy - reach) & (py < sy + sh + reach) & (not dark)
         idx = np.nonzero(near)[0]
         bright = set(idx[np.argsort(flux[idx])[::-1][:6]].tolist()) if g is not None else set()
         for i in idx:
@@ -947,7 +1019,9 @@ class ZwoSimBackend(_ZwoBase):
                 if i in bright:
                     self._spectrum(e, cx, cy, float(flux[i]), "star", defocus, g, b, sx, sy)
         cx, cy = (tx + shx - sx) / b, (ty + shy - sy) / b
-        if self._kind() == "star":
+        if dark:
+            pass
+        elif self._kind() == "star":
             if g is None:
                 self._blob(e, cx, cy, self.star_flux, sig)
             else:

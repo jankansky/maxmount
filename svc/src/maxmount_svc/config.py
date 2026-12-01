@@ -139,6 +139,23 @@ class FilterWheelSettings:
 
 
 @dataclass
+class SpectraSettings:
+    """Reduced spectra for ARAS and AAVSO AVSpec (specreduce.py; system file spectra:). The
+    FITS files carry these; nothing is uploaded: check a spectrum, then submit it yourself."""
+    observer: str = ""              # name, as the database knows you
+    obscode: str = ""               # AAVSO observer code (AVSpec)
+    site_name: str = ""             # BSS_SITE, e.g. a town or observatory name
+    instrument: str = ""            # BSS_INST; empty: built from the grating, telescope and camera
+    telescope: str = "C8 + Corrector IV"  # TELESCOP, and the start of BSS_INST
+    include_site: bool = True       # BSS_LAT / BSS_LONG / BSS_ELEV in the FITS header (ARAS and BeSS ask for them)
+    normalize_nm: float = 550.0     # relative flux 1 here
+    clip_sigma: float = 5.0         # cosmic rays: per-pixel clipping across the frames
+    min_zero_flux: float = 0.5      # frames whose zero order is fainter than this x the median are dropped (cloud)
+    max_jump_px: float = 3.0        # ... or that moved this far from their neighbours
+    half_width_px: float = 6.0      # extraction across the spectrum, each side
+
+
+@dataclass
 class OpticsSettings:
     focuser: FocuserSettings = field(default_factory=FocuserSettings)
     filter_wheel: FilterWheelSettings = field(default_factory=FilterWheelSettings)
@@ -417,6 +434,7 @@ class SystemSettings:
     widefield: WidefieldSettings = field(default_factory=WidefieldSettings)
     pointing_run: PointingRunSettings = field(default_factory=PointingRunSettings)
     optics: OpticsSettings = field(default_factory=OpticsSettings)
+    spectra: SpectraSettings = field(default_factory=SpectraSettings)
 
     def loop_arcsec_per_px(self) -> float:
         """The camera loop's starting pixel scale: configured, or the imaging profile of the
@@ -592,6 +610,7 @@ def load_system(path: str | Path) -> SystemSettings:
                            for k, v in ((doc.get("cameras") or {}).get("zwo") or {}).items() if k in ZwoSettings.__dataclass_fields__}),
         closed_loop=_closed_loop(doc.get("closed_loop") or {}),
         optics=_optics(doc.get("optics") or {}),
+        spectra=_typed(SpectraSettings, doc.get("spectra") or {}, "spectra"),
         widefield=_typed(WidefieldSettings, (doc.get("cameras") or {}).get("widefield") or {}, "cameras.widefield"),
         pointing_run=_typed(PointingRunSettings, doc.get("pointing_run") or {}, "pointing_run"),
         adsb=AdsbSettings(**{k: (str(v) if k == "source" else float(v))

@@ -156,7 +156,7 @@ def extract(frame: np.ndarray, zx: float, zy: float, g: Grating, binning: int = 
 def cross_sigma(frame: np.ndarray, zx: float, zy: float, g: Grating, wl_nm: float | None = None, binning: int = 1,
                 band_nm: float = 15.0, half_width: float = 12.0) -> tuple[float, float]:
     """The spectrum's width across the dispersion near wl_nm (the autofocus metric in spectrum
-    mode): the second moment of the profile summed over +-band_nm, px; and its S/N."""
+    mode): the FWHM of the profile across it (median over +-band_nm) as a sigma, px; and its S/N."""
     img = _mono(frame)
     wl = g.focus_nm if wl_nm is None else wl_nm
     s = np.arange(math.floor(float(g.s_of(wl - band_nm, binning))), math.ceil(float(g.s_of(wl + band_nm, binning))) + 1,
@@ -165,16 +165,41 @@ def cross_sigma(frame: np.ndarray, zx: float, zy: float, g: Grating, wl_nm: floa
     v, inside = _strip(img, zx, zy, g, s, t)
     if not inside.any(axis=1).all():
         return float("nan"), 0.0
-    prof = v.sum(axis=0)
+    # The median along the band, per offset across it (a hot pixel or a cosmic ray must not
+    # widen the profile), times the number of samples.
+    prof = np.median(v, axis=0) * len(s)
     edge = np.concatenate([prof[:3], prof[-3:]])
     bg = float(np.median(edge))
-    p = np.clip(prof - bg, 0, None)
-    tot = float(p.sum())
-    noise = 1.4826 * float(np.median(np.abs(edge - bg))) * math.sqrt(len(t)) + 1e-6
-    if tot <= 0:
+    p = prof - bg
+    noise = 1.4826 * float(np.median(np.abs(edge - bg))) + 1e-6
+    k = int(np.argmax(p))
+    sig = fwhm_sigma(p, t)
+    if not math.isfinite(sig):
         return float("nan"), 0.0
-    mu = float((p * t).sum() / tot)
-    return math.sqrt(float((p * (t - mu) ** 2).sum() / tot)), tot / noise
+    snr = float(p[max(k - 3, 0):k + 4].sum()) / (noise * math.sqrt(7))
+    return sig, snr
+
+
+def fwhm_sigma(p: np.ndarray, t: np.ndarray) -> float:
+    """A background-subtracted profile's full width at half maximum, interpolated at the two
+    crossings (the wings, where the noise is, do not count), as a Gaussian sigma; NaN if the
+    peak or a crossing is missing."""
+    k = int(np.argmax(p))
+    peak = float(p[k])
+    if peak <= 0 or k == 0 or k == len(p) - 1:
+        return float("nan")
+    half = peak / 2
+    i = k
+    while i > 0 and p[i - 1] > half:
+        i -= 1
+    j = k
+    while j < len(p) - 1 and p[j + 1] > half:
+        j += 1
+    if i == 0 or j == len(p) - 1:
+        return float("nan")
+    left = t[i - 1] + (half - p[i - 1]) / (p[i] - p[i - 1]) * (t[i] - t[i - 1])
+    right = t[j] + (p[j] - half) / (p[j] - p[j + 1]) * (t[j + 1] - t[j])
+    return float(right - left) / 2.3548
 
 
 def find_angle(frame: np.ndarray, zx: float, zy: float, g: Grating, binning: int = 1, around: float | None = None,
@@ -226,7 +251,7 @@ def _planck(wl_nm, t_k):
 
 
 LINES_A = [(656.28, 0.55, 2.2), (486.13, 0.6, 2.6), (434.05, 0.55, 2.4), (410.17, 0.5, 2.2), (397.0, 0.45, 2.0)]
-LINES_TELLURIC = [(759.4, 0.45, 2.5), (686.9, 0.25, 1.5), (934.0, 0.3, 6.0)]
+LINES_TELLURIC = [(760.5, 0.45, 2.5), (686.9, 0.25, 1.5), (934.0, 0.3, 6.0)]
 
 
 def source_spectrum(wl_nm, kind: str = "star") -> np.ndarray:
