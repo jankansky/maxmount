@@ -191,6 +191,47 @@ CA +100″ and IE −60″ in the sim system. Run a pointing model first; the C8
 arcminutes. `tests/test_boresight.py` measures both offsets to within 4″ in one go. After
 Apply, a target 67° away lands within 6″ of the C8's centre.
 
+### Focuser, filter wheel and slitless spectra
+
+`mount-svc optics` (`focuser.py`, `filterwheel.py`; system file `optics:`) serves the C8's
+focuser and filter wheel; add `--sim` for simulated ones. Zenoh keys:
+- `focuser/<id>/cmd` and `/status`: move, autofocus, automatic refocus, backlash;
+- `filterwheel/<id>/cmd` and `/status`: slot.
+
+**Focuser:** a ZWO EAF on the C8's focus knob (EAF SDK, ctypes).
+- **Backlash:** every move finishes outward, overshooting by the backlash first when coming the
+  other way. Set the EAF's own backlash compensation to 0.
+- **Autofocus:**
+  - 9 positions, 100 steps apart, stepped in the approach direction;
+  - at each, the camera measures (`camera/<cam>/cmd FocusMeasure`): stars' half-flux radius,
+    or the spectrum's width across the dispersion when a grating is in the beam;
+  - a V-curve fit; the run shifts if the minimum is outside the measured range;
+  - runs are logged to `~/.local/state/maxmount/<system>-focus.jsonl`, from which the
+    steps/°C slope is learned.
+- **Filter offsets:** when the wheel moves, the slot's focus offset is applied.
+- **Automatic refocus** (off by default): on temperature, time, elevation or side changes; only
+  while the mount tracks a slow target and the camera is not recording.
+
+**Filter wheel:** ZWO EFW (EFW SDK), `sim`, or `manual`, where the operator says what's in the
+beam, e.g. the SA200 screwed in by hand.
+
+**Spectrum mode:** with a slot of kind `grating` in the beam:
+- the ZWO camera service tracks the zero order;
+- it reports centroids relative to the zero order's home, so the camera loop keeps the spectrum
+  on the sensor;
+- it publishes stacked spectra on `camera/zwo/spectrum`;
+- `SaveSpectrum` writes a CSV to `<data_dir>/zwo/<date>/`.
+
+**Simulation:**
+- the ZWO simulator (`cameras.zwo.sim_camera: ASI533MM`) blurs by the simulated defocus
+  (`focuser.SimOptics`: mirror slack, cooling tube, mirror-tilt image shift);
+- it draws each object's zero order and first-order spectrum (an A star with Balmer lines;
+  sunlight for satellites; oxygen bands), each wavelength with its own defocus;
+- `tests/test_optics.py`.
+
+ROI tracking's detector now sums every other pixel in its blocks (one Bayer colour), not every
+fourth or eighth. Compact stars on a full ASI533 frame used to fall between the samples.
+
 ## Widefield camera setup (Pi)
 
 The widefield finder is an Allied Vision Prosilica GS1380 (Sony ICX285 CCD, mono, global
