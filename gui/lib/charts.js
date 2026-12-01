@@ -95,6 +95,18 @@ export function drawStrip(canvas, { series, now_s, span_s = 60, unit = '', minTo
 // preview2: a second object's path (conjunctions), thinner and in the accent colour.
 // mark: [az, el] of an event (the time of closest approach), drawn as a cross.
 // points: [{ az, el, label, sel }] (aircraft); labels: the preview's two end labels.
+// The sky dome's projection for a canvas as drawSky draws it (CSS pixels): (az, el) deg -> [x, y].
+export function skyProjection(canvas) {
+  const w = canvas.clientWidth || 300, h = Math.round(w * 1);
+  const cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 18;
+  return (az, el) => {
+    const r = (R * (90 - el)) / 90;
+    return [cx - r * Math.sin(az * DEG), cy - r * Math.cos(az * DEG)];
+  };
+}
+
+// preview: [[az, el, lit, tone?], ...]. lit: solid (sunlit satellite) or dotted; tone, when
+// given, sets the style instead: 'dark' (thick), 'twilight' (thinner, fainter), 'day' (faint dots).
 export function drawSky(canvas, { maskEl = 10, path = [], target = null, mount = null, sun = null, preview = null, preview2 = null, mark = null,
   points = null, labels = ['AOS', 'LOS'] }) {
   const { ctx, w, h } = setup(canvas, 1);
@@ -130,10 +142,17 @@ export function drawSky(canvas, { maskEl = 10, path = [], target = null, mount =
     for (let i = 1; i < preview.length; i++) {
       // Only above the horizon: a path that sets and rises again must not be joined across the gap.
       if (preview[i - 1][1] < -1 || preview[i][1] < -1) continue;
-      const lit = preview[i][2];
-      ctx.lineWidth = lit ? 3 : 2; ctx.setLineDash(lit ? [] : [3, 4]);
+      const lit = preview[i][2], tone = preview[i][3];
+      if (tone) {
+        ctx.lineWidth = tone === 'dark' ? 3.5 : tone === 'twilight' ? 2 : 1.5;
+        ctx.globalAlpha = tone === 'dark' ? 1 : tone === 'twilight' ? 0.7 : 0.45;
+        ctx.setLineDash(tone === 'day' ? [2, 4] : []);
+      } else {
+        ctx.lineWidth = lit ? 3 : 2; ctx.setLineDash(lit ? [] : [3, 4]);
+      }
       const [x0, y0] = P(preview[i - 1][0], preview[i - 1][1]), [x1, y1] = P(preview[i][0], preview[i][1]);
       ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+      ctx.globalAlpha = 1;
     }
     ctx.setLineDash([]);
     const vis = preview.filter((q) => q[1] >= -1);

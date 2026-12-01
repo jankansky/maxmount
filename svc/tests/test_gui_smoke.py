@@ -864,7 +864,26 @@ def test_neo_screen_and_alerts(gui_url, tmp_path, engine):
         assert "33.3% of Scout's sampled orbits" in detail.text_content()
         table = page.locator("[aria-label='NEO events'] tbody tr")
         assert table.count() == 2 and "CRITICAL" in table.nth(0).text_content()  # medium and up: TST0001, 2099 ZZ
+        # Each interval above the mask says how dark it is; hovering over the path gives its time.
+        above = detail.locator("tr").filter(has_text="Above mask").text_content()
+        assert any(w in above for w in ("dark", "twilight", "daylight")), above
+        canvas = detail.locator("canvas.neo-sky")
+        box = canvas.bounding_box()
+        tip = detail.get_by_role("tooltip")
+        found = False
+        for gy in range(4, 60, 2):
+            for gx in range(4, 60, 2):
+                page.mouse.move(box["x"] + box["width"] * gx / 64, box["y"] + box["height"] * gy / 64)
+                if tip.count():
+                    found = True
+                    break
+            if found:
+                break
+        assert found, "no path point found under the mouse"
+        assert "UTC" in tip.text_content() and "Sun" in tip.text_content(), tip.text_content()
         page.screenshot(path=os.environ.get("MAXMOUNT_SHOT", str(tmp_path / "neo.png")))
+        page.mouse.move(box["x"] - 50, box["y"] - 50)
+        assert tip.count() == 0
         detail.get_by_role("button", name="Go to & track").click()
         page.wait_for_function("() => /plan for TST0001/.test(document.querySelector(\"[aria-label='NEO details']\").textContent)", timeout=30000)
         # Acknowledge: the next alert shows; acknowledge all: gone, also after a reload.

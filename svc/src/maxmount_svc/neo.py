@@ -485,8 +485,9 @@ class NeoFeeds:
 
 
 def sky_summary(site: Site, eph: Ephem, now_ns: int, mask_deg: float) -> dict:
-    """What the site sees: az/el, range, rate now; the path (every ~5 min, above -5 deg el) and
-    the intervals above the horizon mask within the table."""
+    """What the site sees: az/el, range, rate now; the path (every 5 min, with the Sun's
+    elevation at each point: dark, twilight or daylight) and the intervals above the horizon
+    mask within the table, each with its astronomically dark part (Sun below -18 deg)."""
     from . import planner
     from .targets import EphemTarget
 
@@ -499,10 +500,37 @@ def sky_summary(site: Site, eph: Ephem, now_ns: int, mask_deg: float) -> dict:
     paz, pel = tgt.observed(ts)
     # Every sample, below the horizon too: the GUI draws only the parts above it (no line across
     # the gap between setting and rising again).
-    path = [{"t_ns": int(t), "az_deg": round(math.degrees(a), 3), "el_deg": round(math.degrees(e), 3)}
-            for t, a, e in zip(ts, paz, pel)]
+    # The Sun, interpolated from 10-min samples (cheap on the Pi; the Sun moves 2.5 deg in 10 min).
+    from .skyframe import BodyTarget
+    from .targets import Sampled
+
+    sun = Sampled(BodyTarget(site, "sun"), int(min(ts[0], now_ns)) - 600 * NS, int(tgt.t1_ns) + 600 * NS, step_s=600)
+    _sa, sun_el = sun.observed(ts)
+    path = [{"t_ns": int(t), "az_deg": round(math.degrees(a), 3), "el_deg": round(math.degrees(e), 3),
+             "sun_el_deg": round(math.degrees(s), 1)}
+            for t, a, e, s in zip(ts, paz, pel, sun_el)]
     t_start = max(tgt.t0_ns, now_ns)
     up = planner.find_passes(tgt, t_start, tgt.t1_ns, math.radians(mask_deg), step_s=60) if tgt.t1_ns > t_start + 60 * NS else []
+
+    def dark_parts(rise_ns: int, set_ns: int) -> list[list[int]]:
+        """[start, end] spans within [rise, set] with the Sun below -18 deg (1-min steps)."""
+        tt = np.arange(int(rise_ns), int(set_ns) + 1, 60 * NS, dtype=np.int64)
+        if len(tt) == 0:
+            return []
+        dark = sun.observed(tt)[1] < math.radians(-18)
+        out, start = [], None
+        for t, d in zip(tt, dark):
+            if d and start is None:
+                start = int(t)
+            elif not d and start is not None:
+                out.append([start, int(t)])
+                start = None
+        if start is not None:
+            out.append([start, int(tt[-1])])
+        return out
+
+    def sun_at(t_ns: int) -> float:
+        return round(math.degrees(float(sun.observed(np.int64(t_ns))[1])), 1)
     rng = tgt.range_km(np.int64(t_now))
     # Motion against the stars (what trails in an exposure while tracking at the sidereal
     # rate; the mount itself moves at rate_arcsec_s): directions through each time's frame.
@@ -519,6 +547,8 @@ def sky_summary(site: Site, eph: Ephem, now_ns: int, mask_deg: float) -> dict:
         "az_deg": math.degrees(az), "el_deg": math.degrees(el), "range_km": rng, "rate_arcsec_s": rate, "rate_stars_arcsec_min": rate_stars,
         "parallax_deg": math.degrees(math.asin(min(1.0, 6378.0 / max(rng, 6378.0)))),
         "path": path, "closest_ns": int(t_all[k]), "closest_km": float(d_all[k]),
-        "up": [{"rise_ns": p.rise_ns, "set_ns": p.set_ns, "max_el_deg": math.degrees(p.max_el)} for p in up],
+        "up": [{"rise_ns": p.rise_ns, "set_ns": p.set_ns, "max_el_deg": math.degrees(p.max_el),
+                "dark": dark_parts(p.rise_ns, p.set_ns), "sun_el_rise_deg": sun_at(p.rise_ns),
+                "sun_el_set_deg": sun_at(p.set_ns)} for p in up],
         "span": [int(tgt.t0_ns), int(tgt.t1_ns)],
     }
