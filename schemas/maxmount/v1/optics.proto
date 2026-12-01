@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The C8's focuser and filter wheel (mount-svc optics: focuser.py, filterwheel.py).
+//   focuser/<id>/cmd      query  FocuserCommand -> FocuserReply
+//   focuser/<id>/status   pub    FocuserStatus (1 Hz and on change)
+//   filterwheel/<id>/cmd     query  FilterWheelCommand -> FilterWheelReply
+//   filterwheel/<id>/status  pub    FilterWheelStatus
+syntax = "proto3";
+
+package maxmount.v1;
+
+// A slitless grating in a wheel slot (an SA200, say): first order at
+// sin(theta) = lambda * lines_per_mm, theta = atan(s * pixel / distance) for s pixels from the
+// zero order along angle_deg (sensor x right, y down; towards longer wavelengths).
+message Grating {
+  double lines_per_mm = 1;
+  double distance_mm = 2;       // grating to sensor
+  double angle_deg = 3;         // dispersion direction on the sensor
+  double wl_min_nm = 4;         // extracted range
+  double wl_max_nm = 5;
+  double focus_nm = 6;          // autofocus on the spectrum here
+  bool has_home = 7;
+  double home_x_px = 8;         // where the camera loop holds the zero order, unbinned px from the
+  double home_y_px = 9;         //   sensor centre (default: zero order to red end centred)
+}
+
+message FilterSlot {
+  int32 index = 1;              // 0-based
+  string name = 2;
+  string kind = 3;              // filter | grating | polarizer | dark | empty
+  int32 focus_offset = 4;       // focuser steps relative to slot 0's focus
+  Grating grating = 5;          // kind grating
+  double polarizer_deg = 6;     // kind polarizer: nominal angle
+}
+
+message FilterWheelStatus {
+  int64 t_ns = 1;
+  string wheel_id = 2;
+  bool connected = 3;
+  string model = 4;
+  string backend = 5;           // efw | sim | manual (the operator says what is in the beam)
+  int32 position = 6;           // -1 while moving
+  bool moving = 7;
+  string message = 8;
+  repeated FilterSlot slots = 9;
+  bool simulated = 10;
+}
+
+message FilterWheelCommand {
+  oneof command {
+    int32 slot = 1;             // 0-based
+    string slot_name = 2;
+  }
+}
+
+message FilterWheelReply {
+  bool ok = 1;
+  string message = 2;
+}
+
+message Autofocus {
+  string mode = 1;              // stars (half-flux radius) | spectrum (width across the dispersion) | "" auto
+  double wavelength_nm = 2;     // spectrum mode; 0: the grating's focus_nm
+  int32 points = 3;             // 0: configured
+  int32 step = 4;               // focuser steps between points; 0: configured
+}
+
+message FocuserCommand {
+  oneof command {
+    int32 move_to = 1;          // absolute steps (finishing in the approach direction)
+    int32 move_by = 2;
+    bool stop = 3;
+    Autofocus autofocus = 4;
+    bool auto_refocus = 5;      // triggers on (temperature, time, elevation, side flip)
+    int32 backlash = 6;         // steps
+    bool abort = 7;             // stop an autofocus run
+  }
+}
+
+message FocuserReply {
+  bool ok = 1;
+  string message = 2;
+}
+
+message AutofocusResult {
+  int64 t_ns = 1;
+  bool ok = 2;
+  string message = 3;
+  string mode = 4;
+  double wavelength_nm = 5;
+  repeated int32 positions = 6;
+  repeated double metrics = 7;  // px (half-flux radius, or sigma across the dispersion)
+  int32 best = 8;
+  double best_metric = 9;       // the fit's minimum
+  double fit_a = 10;            // metric^2 = fit_a * (x - best)^2 + fit_c
+  double fit_c = 11;
+  double temperature_c = 12;
+  string filter = 13;
+  double el_deg = 14;
+  int32 start = 15;             // where it started
+}
+
+message FocuserStatus {
+  int64 t_ns = 1;
+  string focuser_id = 2;
+  bool connected = 3;
+  string model = 4;
+  bool simulated = 5;
+  int32 position = 6;
+  int32 target = 7;
+  int32 max_step = 8;
+  bool moving = 9;
+  double temperature_c = 10;    // NaN if unknown
+  string state = 11;            // idle | moving | focusing | error | disconnected
+  string message = 12;
+  int32 backlash = 13;
+  string approach = 14;         // out (+steps) | in: the direction every move finishes in
+  bool auto_refocus = 15;
+  string next_refocus = 16;     // what would trigger the next one
+  AutofocusResult last = 17;
+  double temp_slope_steps_per_c = 18;  // learned from past runs (0: not yet)
+  int32 temp_slope_runs = 19;
+  int32 filter_offset = 20;     // applied for the current slot
+  string filter = 21;
+  int32 sim_mirror = 22;        // simulator: where the mirror really is (steps)
+}

@@ -3,7 +3,8 @@
 (ROI) so that the target stays centred while it moves across the sensor.
 
 Detection (measure): the frame is summed in blocks (about 80 across; blocks of 8 px or more
-sample one Bayer colour, so a full frame costs a few ms on the Pi), smoothed by a 3 x 3 box,
+sum every other pixel, one Bayer colour, so a full frame stays fast on the Pi and compact
+stars are not missed), smoothed by a 3 x 3 box,
 and the brightest peak above the background (median) by snr_min times the noise (MAD) is the
 target. Block sums favour an extended,
 bright satellite over a star of similar peak brightness. Once locked, the search is gated
@@ -56,9 +57,10 @@ def block_size(width: int, height: int, target: int = 80) -> int:
 
 
 def _block_sums(a: np.ndarray, bs: int, hb: int, wb: int) -> tuple[np.ndarray, int]:
-    """Block sums, with blocks of 8 px or more decimated by an even step (one Bayer colour; on
-    the Pi this keeps a full frame to a few ms). Returns the sums and pixels per block."""
-    d = bs // 4 if bs >= 8 else 1
+    """Block sums, with blocks of 8 px or more sampling every other pixel (one Bayer colour; a
+    quarter of the pixels, which keeps a full frame fast on the Pi, while a star a few pixels
+    across still falls on the samples). Returns the sums and pixels per block."""
+    d = 2 if bs >= 8 else 1
     n = bs // d
     acc = np.zeros((hb, wb), np.float32)
     for i in range(n):
@@ -144,6 +146,7 @@ class RoiTracker:
         self.last: Detection | None = None   # in frame px
         self.last_sensor: tuple[float, float] | None = None
         self._frames_since_move = 10**9
+        self.block: int | None = None  # detection block size; None: about 80 blocks across (small blocks favour compact objects)
 
     def start(self, pick: tuple[float, float] | None = None) -> None:
         self.state, self.pick, self.pos, self.vel = "acquiring", pick, None, np.zeros(2)
@@ -180,7 +183,7 @@ class RoiTracker:
             gate = max(24.0, self.gate_frac * min(w, h)) + float(np.hypot(*self.vel)) * dt / b * 2 + radius
         elif self.pick is not None and self.state == "acquiring":
             near, gate = to_frame(self.pick), max(24.0, self.gate_frac * min(w, h))
-        d = measure(frame, near, gate, self.snr_min)
+        d = measure(frame, near, gate, self.snr_min, block=self.block)
         if d is None:
             self.misses += 1
             if self.state == "locked" and self.misses >= self.lost_after:

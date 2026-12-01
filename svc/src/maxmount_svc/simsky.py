@@ -81,6 +81,12 @@ class SimSky:
         az2 = az + self.cfg.sim_az_error_arcsec * ARCSEC / max(math.cos(el), 0.05)
         return az2, el2
 
+    def kind(self) -> str:
+        """The tracked target's kind (svc/status target_kind): tle, radec, body, altaz, ..."""
+        with self._lock:
+            st = self._status
+        return st.target_kind if st is not None else ""
+
     def offset_px(self, t_ns: int | None = None) -> tuple[float, float, float, float] | None:
         """The target's offset from the boresight (unbinned px, sensor x right, y down) and the
         star field's (the predicted target's, which the sky moves with), or None when the

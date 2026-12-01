@@ -21,8 +21,13 @@ WebSocket messages (JSON):
           aircraft {max_range_km, show, selected} (local ADS-B receiver: list, map, sky, the selected one's path),
           set_imaging {profile} (the active narrow-field imaging profile; broadcast as {"type": "imaging"}),
           camera {camera_id, set {name, value} | capture {bulb_s} | liveview | save_to | stretch | abort
-                  | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg}}
+                  | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg}
+                  | save_spectrum {seconds}}
             (to camera/<id>/cmd; status arrives as {"type": "camera"}, frames as {"type": "camframe"}),
+          focuser {id, move_to | move_by | stop | abort | autofocus {mode, wavelength_nm, points, step}
+                   | auto_refocus | backlash} and filterwheel {id, slot | slot_name} (mount-svc optics;
+            status arrives as {"type": "focuser"} and {"type": "filterwheel"}; slitless spectra as
+            {"type": "spectrum"}),
           pointing {op: start {mode, points, settle_s, flipped} | abort | apply | discard | status}
             | boresight_measure {avg_s} | boresight_apply | boresight_discard | boresight_aim {aim} | boresight_clear
             (pointing model runs, svc/pointing in mount-svc; data: the run's status),
@@ -71,6 +76,8 @@ ALL_MAX = 400          # largest group searched with "all objects"
 PASS_ROWS_MAX = 300    # passes returned to the GUI
 LIVEVIEW_MAX_FPS = 8   # live view frames forwarded to browsers
 CENTROID_MAX_HZ = 10   # ROI-tracking centroids forwarded to browsers (the stripchart)
+SPECTRUM_MAX_HZ = 2    # slitless spectra forwarded to browsers
+SPECTRUM_MAX_POINTS = 700
 COORBIT_KM_S = 0.1     # conjunctions slower than this are formation flyers or co-located
 
 
@@ -240,6 +247,8 @@ class Gateway:
         self._subs = []
         self._runner: web.AppRunner | None = None
         self._cameras: dict[str, dict] = {}       # latest {"type": "camera", ...} per camera id
+        self._optics: dict[str, dict] = {}        # latest {"type": "focuser" | "filterwheel", ...} per id
+        self._spec_sent: dict[str, float] = {}    # spectra: at most SPECTRUM_MAX_HZ per camera
         self._last_capture: dict[str, dict] = {}  # latest capture frame per camera id
         self._lv_sent: dict[str, float] = {}      # live view frames are sent at most LIVEVIEW_MAX_FPS
         self._cen_sent: dict[str, float] = {}     # centroids: at most CENTROID_MAX_HZ per camera
@@ -259,6 +268,16 @@ class Gateway:
             return
         if kind == "camframe":
             self._camera_frame(payload)
+            return
+        if kind in ("focuser", "filterwheel"):
+            m = mpb.FocuserStatus() if kind == "focuser" else mpb.FilterWheelStatus()
+            m.ParseFromString(payload)
+            msg = {"type": kind, **_msg_to_dict(m)}
+            self._optics[f"{kind}/{m.focuser_id if kind == 'focuser' else m.wheel_id}"] = msg
+            self._broadcast(msg)
+            return
+        if kind == "spectrum":
+            self._spectrum(payload)
             return
         if kind == "centroid":
             self._centroid(payload)
@@ -290,6 +309,81 @@ class Gateway:
         fin = lambda v: v * b if math.isfinite(v) else None  # noqa: E731 - JSON has no NaN
         self._broadcast({"type": "centroid", "camera_id": c.camera_id, "t_ns": str(c.t_ns), "state": c.state,
                          "dx": fin(c.dx), "dy": fin(c.dy), "snr": c.snr if math.isfinite(c.snr) else None})
+
+    def _spectrum(self, payload: bytes) -> None:
+        """A slitless spectrum to the browsers, at most SPECTRUM_MAX_HZ per camera and binned to
+        SPECTRUM_MAX_POINTS (saved ones always go through): {"type": "spectrum", camera_id,
+        grating, wl, flux, sky, frames, snr, angle_deg, cross_sigma_px, focus_nm, saved, ...}."""
+        sp = mpb.CameraSpectrum()
+        try:
+            sp.ParseFromString(payload)
+        except Exception:  # noqa: BLE001
+            return
+        now = time.monotonic()
+        if not sp.saved and now - self._spec_sent.get(sp.camera_id, 0) < 1 / SPECTRUM_MAX_HZ:
+            return
+        self._spec_sent[sp.camera_id] = now
+        import numpy as np
+
+        wl, fl, sky = (np.asarray(v, float) for v in (sp.wavelength_nm, sp.flux, sp.sky))
+        k = max(1, int(math.ceil(len(wl) / SPECTRUM_MAX_POINTS)))
+        n = len(wl) // k * k
+        if k > 1 and n:
+            wl, fl, sky = (a[:n].reshape(-1, k).mean(axis=1) for a in (wl, fl, sky))
+        fin = lambda v: round(float(v), 2) if math.isfinite(v) else None  # noqa: E731 - JSON has no NaN
+        self._broadcast({"type": "spectrum", "camera_id": sp.camera_id, "t_ns": str(sp.t_ns), "grating": sp.grating,
+                         "frames": sp.frames, "exposure_s": sp.exposure_s, "wl": [fin(v) for v in wl],
+                         "flux": [fin(v) for v in fl], "sky": [fin(v) for v in sky], "snr": fin(sp.snr),
+                         "angle_deg": fin(sp.angle_deg), "cross_sigma_px": fin(sp.cross_sigma_px), "focus_nm": sp.focus_nm,
+                         "zero_x": fin(sp.zero_x), "zero_y": fin(sp.zero_y), "saved": sp.saved, "target": sp.target})
+
+    def _focuser_cmd(self, args: dict):
+        """focuser {id, move_to | move_by | stop | abort | autofocus {mode, wavelength_nm, points,
+        step} | auto_refocus | backlash} -> focuser/<id>/cmd."""
+        fid = str(args.get("id") or "c8")
+        cmd = mpb.FocuserCommand()
+        if "move_to" in args:
+            cmd.move_to = int(args["move_to"])
+        elif "move_by" in args:
+            cmd.move_by = int(args["move_by"])
+        elif args.get("stop"):
+            cmd.stop = True
+        elif args.get("abort"):
+            cmd.abort = True
+        elif "autofocus" in args:
+            a = args["autofocus"] or {}
+            cmd.autofocus.mode = str(a.get("mode") or "")
+            cmd.autofocus.wavelength_nm = float(a.get("wavelength_nm") or 0)
+            cmd.autofocus.points, cmd.autofocus.step = int(a.get("points") or 0), int(a.get("step") or 0)
+        elif "auto_refocus" in args:
+            cmd.auto_refocus = bool(args["auto_refocus"])
+        elif "backlash" in args:
+            cmd.backlash = int(args["backlash"])
+        else:
+            return False, "empty focuser command", None
+        out = self.client.query(f"focuser/{fid}/cmd", cmd.SerializeToString(), timeout=10)
+        if out is None:
+            return False, "no reply from the focuser: is 'mount-svc optics' running?", None
+        r = mpb.FocuserReply()
+        r.ParseFromString(out)
+        return r.ok, r.message, None
+
+    def _filterwheel_cmd(self, args: dict):
+        """filterwheel {id, slot | slot_name} -> filterwheel/<id>/cmd."""
+        wid = str(args.get("id") or "c8")
+        cmd = mpb.FilterWheelCommand()
+        if "slot" in args:
+            cmd.slot = int(args["slot"])
+        elif "slot_name" in args:
+            cmd.slot_name = str(args["slot_name"])
+        else:
+            return False, "empty filter wheel command", None
+        out = self.client.query(f"filterwheel/{wid}/cmd", cmd.SerializeToString(), timeout=10)
+        if out is None:
+            return False, "no reply from the filter wheel: is 'mount-svc optics' running?", None
+        r = mpb.FilterWheelReply()
+        r.ParseFromString(out)
+        return r.ok, r.message, None
 
     def _camera_frame(self, payload: bytes) -> None:
         """A camera frame to the browsers as {"type": "camframe", ..., "jpeg": base64}; live view
@@ -336,6 +430,8 @@ class Gateway:
                 cmd.roi_track.has_pick, cmd.roi_track.pick_x, cmd.roi_track.pick_y = True, float(r["x"]), float(r["y"])
         elif "solve" in args:
             cmd.solve.search_radius_deg = float((args["solve"] or {}).get("search_radius_deg") or 0)
+        elif "save_spectrum" in args:
+            cmd.save_spectrum.seconds = float((args["save_spectrum"] or {}).get("seconds") or 0)
         elif "record" in args:
             r = args["record"] or {}
             cmd.record.on = bool(r.get("on", True))
@@ -545,7 +641,7 @@ class Gateway:
         if self._track_msg:
             await ws.send_str(json.dumps(self._track_msg))
         await ws.send_str(json.dumps(self._neo_alert_msg()))
-        for msg in [*self._cameras.values(), *self._last_capture.values()]:
+        for msg in [*self._cameras.values(), *self._last_capture.values(), *self._optics.values()]:
             await ws.send_str(json.dumps(msg))
         try:
             async for msg in ws:
@@ -627,6 +723,10 @@ class Gateway:
             return self._passes(args)
         if op == "camera":
             return self._camera_cmd(args)
+        if op == "focuser":
+            return self._focuser_cmd(args)
+        if op == "filterwheel":
+            return self._filterwheel_cmd(args)
         if op == "set_imaging":
             self.imaging.set(str(args.get("profile", "")))
             msg = self.imaging.message()
@@ -1364,6 +1464,9 @@ class Gateway:
             s.declare_subscriber(self.client.key("camera/*/status"), lambda smp: self._on_zenoh("camstatus", smp.payload.to_bytes())),
             s.declare_subscriber(self.client.key("camera/*/frame"), lambda smp: self._on_zenoh("camframe", smp.payload.to_bytes())),
             s.declare_subscriber(self.client.key("camera/*/centroid"), lambda smp: self._on_zenoh("centroid", smp.payload.to_bytes())),
+            s.declare_subscriber(self.client.key("camera/*/spectrum"), lambda smp: self._on_zenoh("spectrum", smp.payload.to_bytes())),
+            s.declare_subscriber(self.client.key("focuser/*/status"), lambda smp: self._on_zenoh("focuser", smp.payload.to_bytes())),
+            s.declare_subscriber(self.client.key("filterwheel/*/status"), lambda smp: self._on_zenoh("filterwheel", smp.payload.to_bytes())),
         ]
         self._pump = asyncio.ensure_future(self._telemetry_pump())
         if self.settings.neo.enabled:

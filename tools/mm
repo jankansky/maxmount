@@ -9,8 +9,8 @@
 #   tools/mm logs NAME           follow a component's log (Ctrl-C to stop following)
 #
 # Components (all simulated for now): rt (mount-rt, simulated drives), serve (mount-svc
-# tracking service), gui (web GUI on :8080), adsb (simulated ADS-B traffic), dslr, zwo and
-# widefield (simulated cameras). Each runs in the background, detached from the terminal, with
+# tracking service), gui (web GUI on :8080), adsb (simulated ADS-B traffic), optics (simulated
+# focuser and filter wheel), dslr, zwo and widefield (simulated cameras). Each runs in the background, detached from the terminal, with
 # its output in ~/.local/state/maxmount/NAME.log. A component is found by its command line,
 # so stop/status also see ones started by hand in a terminal.
 #
@@ -25,7 +25,7 @@ RT_CPU="${MM_RT_CPU:-3}"
 LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/maxmount"
 SVC="svc/.venv/bin/mount-svc"
 
-ORDER=(rt serve gui adsb dslr zwo widefield)
+ORDER=(rt serve gui adsb dslr optics zwo widefield)
 
 # Command line for each component, and a pgrep -f pattern that finds it.
 cmd_of() {
@@ -35,6 +35,7 @@ cmd_of() {
     gui)       echo "$SVC --system $SYS gui" ;;
     adsb)      echo "$SVC --system $SYS adsb-sim" ;;
     dslr)      echo "$SVC --system $SYS dslr --sim" ;;
+    optics)    echo "$SVC --system $SYS optics --sim" ;;
     zwo)       echo "$SVC --system $SYS zwo --sim" ;;
     widefield) echo "$SVC --system $SYS widefield --sim" ;;
     *) return 1 ;;

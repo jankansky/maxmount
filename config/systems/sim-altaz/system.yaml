@@ -27,12 +27,12 @@ imaging:
   default: c8_zwo
   profiles:
     c8_zwo:
-      name: "C8 + 0.63x corrector + ASI224MC"
-      camera: ZWO ASI224MC
+      name: "C8 + 0.63x corrector + ASI533MM Pro"
+      camera: ZWO ASI533MM Pro
       camera_service: zwo
-      pixel_um: 3.75
-      sensor_px: [1304, 976]
-      color: true
+      pixel_um: 3.76
+      sensor_px: [3008, 3008]
+      color: false
       focal_mm: 1350
     c8_d500:
       name: "C8 + 0.63x corrector + Nikon D500"
@@ -63,6 +63,35 @@ cameras:
   # Boresights measures the offset.
   zwo:
     sim_model: {IA: 420, IE: -360, CA: 250, NPAE: 40, AN: 90, AW: -60, TF: 30}
+    sim_camera: ASI533MM      # the camera simulated: ASI533MM (3008 x 3008 mono) or ASI224MC
+    sim_arcsec_per_px: 0.574  # its true scale on the C8 with the corrector (3.76 um at 1350 mm)
+    sim_f_ratio: 6.3
+
+# The C8's focuser and filter wheel (`mount-svc optics --sim`): a simulated EAF on the focus knob
+# (the mirror lags 140 steps after a reversal; best focus drifts -60 steps/degC as the tube
+# cools 1 degC/h) and an 8-slot wheel with the SA200 grating. The ZWO simulator blurs the image
+# by the simulated defocus and draws slitless spectra while the grating is in the beam.
+optics:
+  id: c8
+  focuser:
+    backend: sim
+    backlash: 140
+  filter_wheel:
+    backend: sim
+    slots:
+      - {name: L, kind: filter, focus_offset: 0}
+      - {name: "r'", kind: filter, focus_offset: 0}
+      - name: SA200
+        kind: grating
+        # The SA200's first order focuses distance x (1 - cos theta) in front of the zero order:
+        # ~340 um at 650 nm, so the offset puts focus on the spectrum (autofocus refines it).
+        focus_offset: 679
+        grating: {lines_per_mm: 200, distance_mm: 40, angle_deg: 0, wl_min_nm: 380, wl_max_nm: 950, focus_nm: 650}
+      - {name: IR685, kind: filter, focus_offset: 40}
+      - {name: Dark, kind: dark, focus_offset: 0}
+      - {name: "Pol 0", kind: polarizer, polarizer_deg: 0, focus_offset: 60}
+      - {name: "Pol 60", kind: polarizer, polarizer_deg: 60, focus_offset: 60}
+      - {name: "Pol 120", kind: polarizer, polarizer_deg: 120, focus_offset: 60}
 
 pointing_run:
   settle_s: 1

@@ -101,7 +101,7 @@ def test_main_screen(gui_url):
         # The centroid stripchart is there, with the geometry from mount-svc but no centroids.
         page.wait_for_function("() => document.querySelector('[aria-label=\"Centroid now\"]').textContent.includes('no locked centroid')", timeout=10000)
         assert page.locator("[aria-label=Centroid] canvas").is_visible()
-        assert "0.573″/px" in page.locator(".corr").text_content() and "(config)" in page.locator(".corr").text_content()
+        assert "0.575″/px" in page.locator(".corr").text_content() and "(config)" in page.locator(".corr").text_content()
         page.get_by_role("button", name="Calibrate").click()
         page.wait_for_function("() => document.querySelector('.statusline').textContent.includes('calibrating needs')", timeout=10000)
         page.get_by_role("button", name="Open loop").click()
@@ -1012,4 +1012,87 @@ def test_neo_acquire(gui_url, served, tmp_path, monkeypatch):  # noqa: F811
     finally:
         svc.close()
         cam_client.close()
+    assert not errors, errors
+
+
+def test_focus_filters_and_spectrum(gui_url, served, tmp_path, monkeypatch):  # noqa: F811
+    """Track screen with the simulated focuser, filter wheel and ASI533MM: the wheel's slots,
+    focuser steps, a stars autofocus with its V-curve; the SA200 switches on spectrum mode,
+    ROI tracking locks on the zero order and the spectrum is drawn and saved."""
+    from pathlib import Path
+
+    from maxmount_svc import filterwheel, focuser, slitless, zwo
+    from maxmount_svc.camera import CameraService
+    from maxmount_svc.mount import MountClient
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    _client, settings = served
+    o = settings.optics
+    o.focuser.af_settle_s, o.focuser.sim_speed, o.filter_wheel.sim_s_per_slot = 0.05, 20000.0, 0.05
+    shots = Path(SHOTS) if SHOTS else tmp_path
+    cl = [MountClient(settings.zenoh) for _ in range(2)]
+    wheel = filterwheel.FilterWheelService(cl[0], filterwheel.SimBackend(len(o.filter_wheel.slots), 0.05), o.filter_wheel, o.id)
+    fb = focuser.SimBackend(o.focuser)
+    foc = focuser.FocuserService(cl[0], fb, settings)
+    cam_b = zwo.ZwoSimBackend(model="ASI533MM")
+    sim_optics = focuser.SimOptics(settings, cl[1])
+    cam_b.optics = sim_optics.state
+    h = slitless.Grating(200, 40, 0.0, 3.76).home()
+    cam_b.sky, cam_b.sky_kind = (lambda: (h[0], h[1], h[0], h[1])), (lambda: "radec")
+    cam = CameraService(cl[1], cam_b, "zwo", tmp_path, liveview_fps=4, wheel_id=o.id)
+    for s in (wheel, foc, cam):
+        s.start()
+    errors = []
+    try:
+        with playwright.sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch()
+            except Exception as e:  # noqa: BLE001
+                pytest.skip(f"no Chromium for Playwright: {e}")
+            page = browser.new_page(viewport={"width": 1600, "height": 1100})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+            page.goto(gui_url)
+            panel = page.locator("[aria-label='Focus and filters']")
+            wheel_seg = panel.locator("[aria-label='Filter wheel']")
+            wheel_seg.get_by_role("button", name="SA200").wait_for(timeout=20000)
+            page.wait_for_function("() => !document.querySelector(\"[aria-label='Filter wheel'] button\").disabled", timeout=20000)
+            assert wheel_seg.get_by_role("button", name="L", exact=True).get_attribute("aria-pressed") == "true"
+            # Focus near the stars' best, then autofocus (ROI and 16-bit frames for speed and depth).
+            c8 = page.locator("[aria-label='C8 camera']")
+            for label, value in (("ROI", "1024x768"), ("Format", "RAW16")):
+                c8.get_by_label(label).select_option(value)
+                page.wait_for_timeout(300)
+            best = int(sim_optics.true_best(fb.temperature(), 0))
+            foc.move(best - 250)
+            panel.get_by_role("button", name="Autofocus").click()
+            panel.locator("canvas.vcurve").wait_for(timeout=120000)
+            page.wait_for_function("() => document.querySelector(\"[aria-label='Focus and filters']\").textContent.includes('last run')", timeout=120000)
+            assert "best" in panel.text_content()
+            page.wait_for_timeout(800)
+            panel.screenshot(path=str(shots / "focus-vcurve.png"))
+            # The SA200: spectrum mode; video and ROI tracking on the zero order.
+            c8.get_by_label("ROI").select_option("3008x512")
+            page.wait_for_timeout(300)
+            wheel_seg.get_by_role("button", name="SA200").click()
+            spec = page.locator("[aria-label='Spectrum']")
+            spec.wait_for(timeout=20000)
+            assert "Autofocus on spectrum" in panel.text_content()
+            c8.get_by_role("button", name="Track ROI").click()
+            spec.locator("canvas").wait_for(timeout=40000)
+            page.wait_for_function("() => /S\\/N \\d+/.test(document.querySelector(\"[aria-label='Spectrum'] .head\").textContent)", timeout=40000)
+            page.wait_for_timeout(2500)
+            spec.screenshot(path=str(shots / "spectrum-sa200.png"))
+            page.screenshot(path=str(shots / "track-optics.png"), full_page=True)
+            spec.get_by_role("button", name="Save 10 s").click()
+            page.wait_for_function("() => document.querySelector(\"[aria-label='Spectrum']\").textContent.includes('saved')", timeout=30000)
+            assert ".csv" in spec.text_content()
+            browser.close()
+    finally:
+        for s in (cam, foc, wheel):
+            s.close()
+        cam_b.close()
+        sim_optics.close()
+        for c in cl:
+            c.close()
     assert not errors, errors

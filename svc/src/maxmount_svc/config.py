@@ -89,6 +89,80 @@ class ZwoSettings:
     # own offset in CA and IE (boresight.py measures it). Then sim_az/el_error are not used.
     # None: the centre is the raw encoder direction plus sim_az/el_error.
     sim_model: dict | None = None
+    sim_camera: str = "ASI224MC"          # the simulated camera: ASI224MC (colour) | ASI533MM (mono, 3008 x 3008)
+    sim_f_ratio: float = 6.3              # the simulated optics: defocus blur = focal-plane offset / f-ratio
+
+
+@dataclass
+class FocuserSettings:
+    """The C8's focuser (`mount-svc optics`, focuser.py; system file optics.focuser): a ZWO EAF
+    on the C8's own focus knob (it moves the primary mirror) or a simulator."""
+    backend: str = "eaf"              # eaf | sim | none
+    sdk_lib: str = "/usr/local/lib/libEAFFocuser.so"  # ZWO's EAF SDK library
+    camera: str = "zwo"               # the camera autofocus measures with
+    backlash: int = 120               # steps the knob turns before the mirror follows a reversal (measure it)
+    approach: str = "out"             # out (+steps) | in: every move finishes in this direction
+    af_points: int = 9                # autofocus: positions measured
+    af_step: int = 100                # steps between them
+    af_frames: int = 2                # frames per position (median)
+    af_settle_s: float = 0.3
+    # Automatic refocus (off until switched on): only while the mount tracks, not during a
+    # satellite pass and not while the camera records.
+    auto: bool = False
+    refocus_temp_c: float = 1.5
+    refocus_minutes: float = 60.0
+    refocus_el_deg: float = 25.0      # an elevation change since the last run (mirror flop)
+    temp_compensation: bool = True    # between runs, move by the learned steps/degC
+    # Simulator: a C8 focus knob with the mirror's backlash, the focus point moving with
+    # temperature, and the image shifting as the mirror moves.
+    sim_best: int = 30000             # best focus at sim_temp0_c with slot 0
+    sim_temp0_c: float = 10.0
+    sim_temp_slope: float = -60.0     # best-focus steps per degC
+    sim_um_per_step: float = 0.5      # focal-plane movement per step
+    sim_backlash: int = 140
+    sim_speed: float = 2000.0         # steps/s
+    sim_max_step: int = 60000
+    sim_temp_rate_c_h: float = -1.0   # the night cools
+
+
+@dataclass
+class FilterWheelSettings:
+    """The filter wheel (`mount-svc optics`, filterwheel.py; system file optics.filter_wheel).
+    slots: [{name, kind: filter|grating|polarizer|dark|empty, focus_offset (steps), grating:
+    {lines_per_mm, distance_mm, angle_deg, wl_min_nm, wl_max_nm, focus_nm, home_px: [x, y]},
+    polarizer_deg}]."""
+    backend: str = "efw"              # efw | sim | manual (no motor: the operator says which filter is in)
+    sdk_lib: str = "/usr/local/lib/libEFWFilter.so"  # ZWO's EFW SDK library
+    camera: str = "zwo"               # the camera behind the wheel
+    slots: list = field(default_factory=list)
+    sim_s_per_slot: float = 0.4
+
+
+@dataclass
+class OpticsSettings:
+    focuser: FocuserSettings = field(default_factory=FocuserSettings)
+    filter_wheel: FilterWheelSettings = field(default_factory=FilterWheelSettings)
+    id: str = "c8"                    # focuser/<id>, filterwheel/<id>
+
+
+def _optics(d: dict) -> OpticsSettings:
+    d = d or {}
+    fo = _typed(FocuserSettings, d.get("focuser") or {}, "optics.focuser")
+    fw = d.get("filter_wheel") or {}
+    slots = fw.get("slots") or []
+    if not isinstance(slots, list):
+        raise ConfigError("optics.filter_wheel.slots must be a list")
+    for i, sl in enumerate(slots):
+        if not isinstance(sl, dict) or not sl.get("name"):
+            raise ConfigError(f"optics.filter_wheel.slots[{i}]: needs a name")
+        kind = sl.get("kind", "filter")
+        if kind not in ("filter", "grating", "polarizer", "dark", "empty"):
+            raise ConfigError(f"optics.filter_wheel.slots[{i}].kind: '{kind}'")
+        if kind == "grating" and not (sl.get("grating") or {}).get("lines_per_mm"):
+            raise ConfigError(f"optics.filter_wheel.slots[{i}]: a grating needs grating.lines_per_mm and distance_mm")
+    fws = _typed(FilterWheelSettings, {k: v for k, v in fw.items() if k != "slots"}, "optics.filter_wheel")
+    fws.slots = [dict(sl) for sl in slots]
+    return OpticsSettings(fo, fws, str(d.get("id") or "c8"))
 
 
 def _default_sim_model() -> dict:
@@ -342,6 +416,7 @@ class SystemSettings:
     closed_loop: ClosedLoopSettings = field(default_factory=ClosedLoopSettings)
     widefield: WidefieldSettings = field(default_factory=WidefieldSettings)
     pointing_run: PointingRunSettings = field(default_factory=PointingRunSettings)
+    optics: OpticsSettings = field(default_factory=OpticsSettings)
 
     def loop_arcsec_per_px(self) -> float:
         """The camera loop's starting pixel scale: configured, or the imaging profile of the
@@ -512,10 +587,11 @@ def load_system(path: str | Path) -> SystemSettings:
         imaging=_imaging(doc),
         dslr=DslrSettings(**{k: (float(v) if k == "liveview_fps" else str(v))
                              for k, v in ((doc.get("cameras") or {}).get("dslr") or {}).items() if k in DslrSettings.__dataclass_fields__}),
-        zwo=ZwoSettings(**{k: (str(v) if k in ("backend", "sdk_lib", "data_dir")
+        zwo=ZwoSettings(**{k: (str(v) if k in ("backend", "sdk_lib", "data_dir", "sim_camera")
                                else ({str(t): float(c) for t, c in v.items()} if v else None) if k == "sim_model" else float(v))
                            for k, v in ((doc.get("cameras") or {}).get("zwo") or {}).items() if k in ZwoSettings.__dataclass_fields__}),
         closed_loop=_closed_loop(doc.get("closed_loop") or {}),
+        optics=_optics(doc.get("optics") or {}),
         widefield=_typed(WidefieldSettings, (doc.get("cameras") or {}).get("widefield") or {}, "cameras.widefield"),
         pointing_run=_typed(PointingRunSettings, doc.get("pointing_run") or {}, "pointing_run"),
         adsb=AdsbSettings(**{k: (str(v) if k == "source" else float(v))

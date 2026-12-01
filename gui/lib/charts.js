@@ -520,3 +520,67 @@ export function drawBode(canvas, { freq, curves, marks = [], aspect = 0.42, ylab
   ctx.textAlign = 'left'; ctx.textBaseline = 'top';
   curves.forEach((c, k) => { ctx.fillStyle = c.color; ctx.fillText(c.label || '', L + 8 + k * 120, T + ph - 14); });
 }
+
+// An x-y chart with grid lines. series: [{ points: [[x, y], ...], color, width = 1.6,
+// dots = false (markers instead of a line), dash }]; marks: [{ x, label }] vertical lines
+// (spectral lines); xrange / yrange: [lo, hi] (default: the data, y from yzero = true at 0).
+export function drawXY(canvas, { series, marks = [], xrange = null, yrange = null, xlabel = '', ylabel = '', aspect = 0.42,
+  yzero = false, xfmt = (v) => String(+v.toFixed(1)), yfmt = (v) => String(+v.toFixed(2)) }) {
+  const { ctx, w, h } = setup(canvas, aspect);
+  const L = 46, R = 10, T = 10, B = 30;
+  const pw = w - L - R, ph = h - T - B;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const s of series) for (const [x, y] of s.points) {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  if (xrange) [x0, x1] = xrange;
+  if (yrange) [y0, y1] = yrange;
+  if (!Number.isFinite(x0) || !Number.isFinite(y0)) { x0 = 0; x1 = 1; y0 = 0; y1 = 1; }
+  if (yzero && !yrange) y0 = Math.min(0, y0);
+  if (x1 - x0 < 1e-9) { x0 -= 1; x1 += 1; }
+  if (y1 - y0 < 1e-9) { y0 -= 1; y1 += 1; }
+  if (!yrange) { const pad = 0.06 * (y1 - y0); y1 += pad; if (!yzero) y0 -= pad; }
+  const X = (v) => L + (pw * (v - x0)) / (x1 - x0);
+  const Y = (v) => T + ph * (1 - (v - y0) / (y1 - y0));
+  const grid = cssVar('--grid'), muted = cssVar('--muted');
+  ctx.lineWidth = 1; ctx.strokeStyle = grid; ctx.fillStyle = muted; ctx.font = MONO;
+  ctx.textAlign = 'right'; ctx.textBaseline = 'middle';
+  for (const v of niceTicks(y0, y1, 4).ticks) {
+    ctx.beginPath(); ctx.moveTo(L, Y(v) + 0.5); ctx.lineTo(L + pw, Y(v) + 0.5); ctx.stroke();
+    ctx.fillText(yfmt(v), L - 4, Y(v));
+  }
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  for (const v of niceTicks(x0, x1, 6).ticks) {
+    ctx.beginPath(); ctx.moveTo(X(v) + 0.5, T); ctx.lineTo(X(v) + 0.5, T + ph); ctx.stroke();
+    ctx.fillText(xfmt(v), X(v), T + ph + 4);
+  }
+  if (xlabel) { ctx.font = SANS; ctx.textAlign = 'right'; ctx.fillText(xlabel, L + pw, T + ph + 16); }
+  if (ylabel) { ctx.font = SANS; ctx.textAlign = 'left'; ctx.textBaseline = 'top'; ctx.fillText(`y: ${ylabel}`, 4, T + ph + 16); }
+  ctx.save();
+  ctx.beginPath(); ctx.rect(L, T, pw, ph); ctx.clip();
+  ctx.font = SANS; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+  for (const m of marks) {
+    if (m.x < x0 || m.x > x1) continue;
+    ctx.strokeStyle = muted; ctx.setLineDash([3, 3]); ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(X(m.x) + 0.5, T); ctx.lineTo(X(m.x) + 0.5, T + ph); ctx.stroke();
+    ctx.setLineDash([]); ctx.fillStyle = muted; ctx.fillText(m.label, X(m.x) + 3, T + 2);
+  }
+  for (const s of series) {
+    ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = s.width || 1.6;
+    ctx.setLineDash(s.dash || []);
+    if (s.dots) {
+      for (const [x, y] of s.points) if (Number.isFinite(x) && Number.isFinite(y)) { ctx.beginPath(); ctx.arc(X(x), Y(y), 3, 0, 2 * Math.PI); ctx.fill(); }
+    } else {
+      ctx.beginPath();
+      let started = false;
+      for (const [x, y] of s.points) {
+        if (!Number.isFinite(x) || !Number.isFinite(y)) { started = false; continue; }
+        if (!started) { ctx.moveTo(X(x), Y(y)); started = true; } else ctx.lineTo(X(x), Y(y));
+      }
+      ctx.stroke();
+    }
+    ctx.setLineDash([]);
+  }
+  ctx.restore();
+}

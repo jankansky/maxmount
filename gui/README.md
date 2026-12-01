@@ -148,6 +148,16 @@ it, **Sky chart** (`#sky`) to choose stars, deep-sky objects and planets, **Driv
     sensor centre) over the last minute, cross-elevation and elevation in arcseconds through
     the loop's camera geometry, open or closed loop (the gateway forwards
     `camera/*/centroid` at up to 10 Hz).
+  - focus & filters (`optics.js`, below the cameras, from `mount-svc optics`):
+    - the wheel's slots (title: kind and focus offset);
+    - focuser position and temperature, ±20/100/500-step moves;
+    - Autofocus (on the stars, or on the spectrum at a wavelength when the SA200 is in);
+    - Auto refocus;
+    - the last run's V-curve (points, fit, best) with its summary and the learned steps/°C;
+  - spectrum (while a grating is in the beam):
+    - the stacked slitless spectrum, relative or in ADU, with Balmer, Na D and O₂ lines marked;
+    - frames, S/N, measured dispersion direction and the width across it;
+    - Save 10 s (CSV on the Pi). The gateway forwards spectra at up to 2 Hz.
 - **Right column:**
   - ground track (top right): for a satellite, its track with the visibility circle and night
     side; for an aircraft, a map around the site with its trail and next 10 minutes (from the

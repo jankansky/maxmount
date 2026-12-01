@@ -367,8 +367,12 @@ class GphotoBackend:
 # -- the service ----------------------------------------------------------------------------------
 class CameraService:
     def __init__(self, client, backend, camera_id: str = "dslr", data_dir: str | Path = "~/maxmount-data",
-                 liveview_fps: float = 8.0):
+                 liveview_fps: float = 8.0, wheel_id: str | None = None):
         self.client = client
+        self.wheel_id = wheel_id      # filterwheel/<id>: a grating in the beam switches on spectrum mode
+        self._filter = ""
+        self._wheel_key = None
+        self._saving: dict | None = None  # Save spectrum: the stack being collected
         self.backend = backend
         self.id = camera_id
         self.data_dir = Path(data_dir).expanduser() / camera_id
@@ -404,10 +408,15 @@ class CameraService:
         self._status_pub = s.declare_publisher(self.key("status"))
         self._frame_pub = s.declare_publisher(self.key("frame"))
         self._centroid_pub = s.declare_publisher(self.key("centroid"))
+        self._spectrum_pub = s.declare_publisher(self.key("spectrum"))
         if hasattr(self.backend, "on_measure"):
             self.backend.on_measure = self._on_measure
+        if hasattr(self.backend, "on_spectrum"):
+            self.backend.on_spectrum = self._on_spectrum
         self._decls = [s.declare_queryable(self.key("cmd"), self._on_cmd), self._status_pub, self._frame_pub, self._centroid_pub,
-                       s.declare_subscriber(self.client.key("svc/status"), self._on_svc_status)]
+                       self._spectrum_pub, s.declare_subscriber(self.client.key("svc/status"), self._on_svc_status)]
+        if self.wheel_id:
+            self._decls.append(s.declare_subscriber(self.client.key(f"filterwheel/{self.wheel_id}/status"), self._on_wheel))
         for fn in (self._camera_loop, self._status_loop):
             t = threading.Thread(target=fn, daemon=True, name=fn.__name__)
             t.start()
@@ -434,20 +443,130 @@ class CameraService:
         with self._lock:
             self._svc_status = st
 
+    def _on_wheel(self, sample) -> None:
+        """The filter wheel moved: a grating in the beam switches the backend to spectrum mode."""
+        st = mpb.FilterWheelStatus()
+        try:
+            st.ParseFromString(sample.payload.to_bytes())
+        except Exception:  # noqa: BLE001
+            return
+        if st.position < 0 or st.position >= len(st.slots):
+            return
+        slot = st.slots[st.position]
+        key = (slot.name, slot.kind, slot.grating.SerializeToString())
+        if key == self._wheel_key:
+            return
+        self._wheel_key = key
+        with self._lock:
+            self._filter = slot.name
+        if hasattr(self.backend, "set_spectro"):
+            from . import slitless
+            from .filterwheel import grating_dict
+
+            g = (slitless.Grating.from_slot(grating_dict(slot.grating), float(getattr(self.backend, "pixel_um", 3.76)))
+                 if slot.kind == "grating" else None)
+            self.backend.set_spectro(g, slot.name)
+            self._set(message=f"{slot.name} in the beam: spectrum mode" if g else f"{slot.name} in the beam")
+
+    def _on_spectrum(self, d: dict) -> None:
+        """A stacked spectrum from the backend's video thread -> camera/<id>/spectrum; also
+        collected while saving."""
+        with self._lock:
+            svc, saving = self._svc_status, self._saving
+        sp = mpb.CameraSpectrum(t_ns=int(d["t_ns"]), camera_id=self.id, grating=d["grating"], frames=int(d["frames"]),
+                                exposure_s=float(d["exposure_s"]), zero_x=float(d["zero_x"]), zero_y=float(d["zero_y"]),
+                                angle_deg=float(d["angle_deg"]), cross_sigma_px=float(d["cross_sigma_px"]),
+                                focus_nm=float(d["focus_nm"]), snr=float(d["snr"]),
+                                target=svc.target_name if svc is not None else "")
+        sp.wavelength_nm.extend(float(v) for v in d["wl_nm"])
+        sp.flux.extend(float(v) for v in d["flux"])
+        sp.sky.extend(float(v) for v in d["sky"])
+        if saving is not None:
+            import numpy as np
+
+            n = int(d["frames"])
+            if saving["flux"] is None or len(saving["flux"]) != len(d["flux"]):
+                saving.update(flux=np.zeros(len(d["flux"])), sky=np.zeros(len(d["sky"])), wl=np.asarray(d["wl_nm"]), n=0, t0=d["t_ns"])
+            saving["flux"] += np.nan_to_num(np.asarray(d["flux"], float)) * n
+            saving["sky"] += np.asarray(d["sky"], float) * n
+            saving["n"] += n
+            saving["t1"] = d["t_ns"]
+            if time.monotonic() >= saving["end"]:
+                with self._lock:
+                    self._saving = None
+                sp.saved = self._write_spectrum(saving, d, svc)
+                self._set(message=f"spectrum saved: {Path(sp.saved).name} ({saving['n']} frames)")
+        try:
+            self._spectrum_pub.put(sp.SerializeToString())
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _write_spectrum(self, sv: dict, d: dict, svc) -> str:
+        """The stacked spectrum as CSV (wavelength, flux and sky per frame) with a commented
+        header: what, when, where the mount pointed."""
+        n = max(sv["n"], 1)
+        t0, t1 = sv["t0"], sv.get("t1", sv["t0"])
+        day = self.data_dir / time.strftime("%Y%m%d", time.gmtime(t0 / NS))
+        day.mkdir(parents=True, exist_ok=True)
+        tgt = (svc.target_name if svc is not None else "") or "spectrum"
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in tgt)[:40]
+        path = day / f"{time.strftime('%Y%m%dT%H%M%S', time.gmtime(t0 / NS))}_{safe}_{d['grating']}.csv"
+        hdr = [f"# maxmount slitless spectrum ({d['grating']}), camera {self._model}",
+               f"# target: {tgt}" + (f" (az {svc.target_az_deg:.2f}, el {svc.target_el_deg:.2f} deg)" if svc is not None and svc.target_name else ""),
+               f"# utc_start_ns: {t0}  utc_end_ns: {t1}  frames: {n}  exposure_s: {d['exposure_s']}",
+               f"# dispersion angle_deg: {d['angle_deg']:.2f}  cross_sigma_px: {d['cross_sigma_px']:.2f}",
+               "# flux: sky-subtracted ADU per frame summed across the spectrum; sky: ADU per pixel per frame",
+               "wavelength_nm,flux,sky"]
+        rows = [f"{w:.2f},{f / n:.3f},{k / n:.3f}" for w, f, k in zip(sv["wl"], sv["flux"], sv["sky"])]
+        path.write_text("\n".join(hdr + rows) + "\n")
+        return str(path)
+
     def _on_cmd(self, query) -> None:
         cmd = mpb.CameraCommand()
+        rep = mpb.CameraReply()
         try:
             cmd.ParseFromString(query.payload.to_bytes() if query.payload is not None else b"")
-            ok, msg = self.handle(cmd)
+            if cmd.WhichOneof("command") == "focus_measure":
+                rep = self._focus_measure(cmd.focus_measure)
+            else:
+                rep.ok, rep.message = self.handle(cmd)
         except Exception as e:  # noqa: BLE001 - always answer
-            ok, msg = False, f"{type(e).__name__}: {e}"
-        query.reply(self.key("cmd"), mpb.CameraReply(ok=ok, message=msg).SerializeToString())
+            rep.ok, rep.message = False, f"{type(e).__name__}: {e}"
+        query.reply(self.key("cmd"), rep.SerializeToString())
+
+    def _focus_measure(self, fm) -> mpb.CameraReply:
+        b = self.backend
+        if not hasattr(b, "focus_measure"):
+            return mpb.CameraReply(ok=False, message="this camera cannot measure focus")
+        if not self._connected:
+            return mpb.CameraReply(ok=False, message=f"camera not connected ({self._message})")
+        if not self._liveview:
+            b.set_liveview(True)
+            self._set(liveview=True, state="liveview")
+        try:
+            r = b.focus_measure(fm.mode or "stars", fm.wavelength_nm, fm.frames or 2)
+        except CameraError as e:
+            return mpb.CameraReply(ok=False, message=str(e))
+        out = mpb.CameraReply(ok=True, message=f"{fm.mode or 'stars'}: {r['metric']:.2f} px" if r["ok"] else "nothing measured")
+        out.focus.ok, out.focus.metric, out.focus.stars = bool(r["ok"]), float(r["metric"]), int(r["stars"])
+        out.focus.snr, out.focus.frames = float(r["snr"]), int(r["frames"])
+        return out
 
     def handle(self, cmd) -> tuple[bool, str]:
         which = cmd.WhichOneof("command")
         if which == "abort":
             self._abort.set()
             return True, "abort requested"
+        if which == "save_spectrum":
+            if getattr(self.backend, "spectro", None) is None:
+                return False, "no grating in the beam (choose it on the filter wheel)"
+            if not self._liveview:
+                return False, "start video first"
+            secs = cmd.save_spectrum.seconds or 10.0
+            with self._lock:
+                self._saving = {"end": time.monotonic() + secs, "flux": None, "n": 0}
+            self._set(message=f"stacking spectra for {secs:g} s")
+            return True, f"stacking spectra for {secs:g} s"
         if which == "save_to":
             if cmd.save_to not in self.storage:
                 return False, f"save_to must be {' or '.join(self.storage)}, not '{cmd.save_to}'"
@@ -736,7 +855,7 @@ class CameraService:
                 exposure_s=self._exposure_s, exposure_end_ns=self._exposure_end, save_to=self._save_to,
                 data_dir=str(self.data_dir), simulated=bool(getattr(self.backend, "simulated", False)),
                 stretch=self._stretch, bulb_supported=bool(getattr(self.backend, "bulb_supported", False)),
-                records_video=bool(getattr(self.backend, "records_video", False)),
+                records_video=bool(getattr(self.backend, "records_video", False)), filter=self._filter,
             )
             for d in self._settings:
                 st.settings.add(name=d["name"], label=d.get("label") or LABELS.get(d["name"], d["name"]), value=str(d["value"]),
@@ -767,6 +886,10 @@ class CameraService:
                     st.track_err_x, st.track_err_y = float(x["track_err_x"]), float(x["track_err_y"])
                     st.track_snr, st.track_speed = float(x["track_snr"]), float(x["track_speed"])
                     st.roi_moves, st.roi_centered = int(x["roi_moves"]), bool(x.get("roi_centered", True))
+                if x.get("spectrum_mode"):
+                    st.spectrum_mode, st.grating = True, str(x["grating"])
+                    st.spectrum_home_x, st.spectrum_home_y = float(x["spectrum_home_x"]), float(x["spectrum_home_y"])
+                    st.spectrum_angle_deg = float(x["spectrum_angle_deg"])
             except Exception:  # noqa: BLE001 - status must not fail
                 pass
         return st

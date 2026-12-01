@@ -10,6 +10,7 @@ import { SkyChartScreen } from './skychart.js';
 import { PointingScreen } from './pointing.js';
 import { NeoScreen, NeoAlertBanner } from './neo.js';
 import { useSkyHover, SkyTip, sunText } from './lib/skyhover.js';
+import { OpticsPanel, SpectrumPanel } from './optics.js';
 
 
 const STATE = {
@@ -1300,6 +1301,8 @@ function App() {
   const history = useRef({ az: [], el: [], lat: [] });
   const [screen, setScreenState] = useState(screenFromHash);
   const [neoAlerts, setNeoAlerts] = useState([]);
+  const [optics, setOptics] = useState({});      // focuser/<id> and filterwheel/<id> statuses
+  const [spectra, setSpectra] = useState({});    // the latest slitless spectrum per camera
   const [neoFocus, setNeoFocus] = useState(null);
   const events = useRef([]);
   const faults = useRef({});
@@ -1330,6 +1333,9 @@ function App() {
         if (m.type === 'hello') { setHello(m); setImaging(m.imaging || null); } else if (m.type === 'imaging') setImaging(m);
         else if (m.type === 'camera') setCameras((c) => ({ ...c, [m.camera_id]: m }));
         else if (m.type === 'neo_alerts') setNeoAlerts(m.alerts || []);
+        else if (m.type === 'focuser') setOptics((o) => ({ ...o, focuser: m }));
+        else if (m.type === 'filterwheel') setOptics((o) => ({ ...o, wheel: m }));
+        else if (m.type === 'spectrum') setSpectra((o) => ({ ...o, [m.camera_id]: m.saved || !o[m.camera_id]?.saved ? m : { ...m, saved: o[m.camera_id].saved } }));
         else if (m.type === 'centroid') {
           const h = history.current, k = `cen:${m.camera_id}`, t = Number(m.t_ns) / 1e9;
           const ok = m.state === 'locked' && m.dx != null && m.dy != null;
@@ -1443,6 +1449,10 @@ function App() {
             <${CentroidPanel} status=${status} history=${history.current} now=${now} />
           </div>
           <${C8Panel} profile=${activeProfile(imaging)} cameras=${cameras} camFrames=${camFrames} send=${send} now=${now} />
+        </div>
+        <div class="row optics-row">
+          <${OpticsPanel} focuser=${optics.focuser} wheel=${optics.wheel} cam=${cameras.zwo} send=${send} />
+          ${cameras.zwo?.spectrum_mode && html`<${SpectrumPanel} spectrum=${spectra.zwo} cam=${cameras.zwo} send=${send} />`}
         </div>
         <${Corrections} status=${status} send=${send} />
       </main>

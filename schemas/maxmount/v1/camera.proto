@@ -5,6 +5,7 @@
 //   camera/<id>/frame    CameraFrame: live view frames, and the preview of each capture
 //   camera/<id>/cmd      queryable: CameraCommand -> CameraReply
 //   camera/<id>/centroid CameraCentroid: the tracked target in each frame (ROI tracking on)
+//   camera/<id>/spectrum CameraSpectrum: slitless spectra while a grating is in the beam
 syntax = "proto3";
 
 package maxmount.v1;
@@ -81,6 +82,14 @@ message CameraStatus {
   double fov_h_deg = 50;
   double arcsec_per_px = 51;     // configured (a solve measures it: solution.arcsec_per_px)
   bool solving = 52;
+  // Slitless spectroscopy: a grating is in the beam (the filter wheel's slot). Centroids are
+  // then the zero order's offset from its home (spectrum_home_*), not from the sensor centre.
+  bool spectrum_mode = 53;
+  string grating = 54;          // the slot's name
+  double spectrum_home_x = 55;  // unbinned px from the sensor centre
+  double spectrum_home_y = 56;
+  double spectrum_angle_deg = 57;  // measured (or configured) dispersion direction
+  string filter = 58;           // what the wheel has in the beam
 }
 
 // Where a frame points on the sky, from a plate solve, and where the mount believed it pointed.
@@ -163,12 +172,57 @@ message CameraCommand {
     Record record = 7;
     RoiTrack roi_track = 8;
     Solve solve = 9;
+    FocusMeasure focus_measure = 10;
+    SaveSpectrum save_spectrum = 11;
   }
+}
+
+// A focus metric from the next frames (autofocus, focuser.py).
+message FocusMeasure {
+  string mode = 1;              // stars | spectrum
+  double wavelength_nm = 2;     // spectrum: where across the dispersion is measured
+  int32 frames = 3;             // 0: 2
+}
+
+message FocusResult {
+  bool ok = 1;
+  double metric = 2;            // px: median half-flux radius, or sigma across the dispersion
+  int32 stars = 3;
+  double snr = 4;
+  int32 frames = 5;
+}
+
+// Stack the spectra for seconds and save them (CSV) on the Pi.
+message SaveSpectrum {
+  double seconds = 1;           // 0: 10 s
 }
 
 message CameraReply {
   bool ok = 1;
   string message = 2;
+  FocusResult focus = 3;
+}
+
+// One slitless spectrum: the zero order's and its first order, extracted along the dispersion
+// and stacked over the frames since the last one (published at about 2 Hz).
+message CameraSpectrum {
+  int64 t_ns = 1;               // mid-time of the stacked frames
+  string camera_id = 2;
+  string grating = 3;
+  int32 frames = 4;
+  double exposure_s = 5;        // per frame
+  repeated float wavelength_nm = 6;
+  repeated float flux = 7;      // sky-subtracted, summed across the spectrum (ADU per frame)
+  repeated float sky = 8;       // per pixel along the spectrum (ADU per frame)
+  double zero_x = 9;            // zero order, unbinned sensor px
+  double zero_y = 10;
+  double zero_flux = 11;
+  double angle_deg = 12;
+  double cross_sigma_px = 13;   // width across the dispersion at the focus wavelength
+  double focus_nm = 14;
+  double snr = 15;              // median S/N per wavelength bin
+  string saved = 16;            // the file, when this one was saved
+  string target = 17;
 }
 
 message CameraFrame {

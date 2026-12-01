@@ -327,3 +327,10 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .neo-sky-wrap, .sky-hover-wrap { position: relative; }
 .sky-tip { position: absolute; pointer-events: none; z-index: 5; padding: 4px 8px; border-radius: 6px; font-size: 11px;
   background: var(--panel); border: 1px solid var(--line); color: var(--text); white-space: nowrap; }
+
+/* Focus & filters, and the slitless spectrum (optics.js) */
+.optics-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: start; }
+.optics-row > .panel { flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.optics .toolbar.wheel .seg { flex-wrap: wrap; }
+.optics .toolbar.focuser .btn { min-width: 0; padding-left: 8px; padding-right: 8px; }
+.optics canvas.vcurve, .spectrum canvas { width: 100%; display: block; }

@@ -16,9 +16,21 @@ Backends:
   ZwoSdkBackend  a real camera through ZWO's ASI SDK (libASICamera2, a binary library from
                  ZWO's developer page, loaded with the MIT-licensed `zwoasi` package:
                  pip install 'maxmount-svc[zwo]'; cameras.zwo.sdk_lib in the system file).
-  ZwoSimBackend  an ASI224MC simulator (1304 x 976, RGGB, 12-bit): a star field and a bright
-                 extended target that wanders like an imperfectly tracked satellite, with
-                 shot and read noise, a gain model and a USB frame-rate model.
+  ZwoSimBackend  an ASI224MC (1304 x 976, RGGB) or ASI533MM (3008 x 3008, mono) simulator,
+                 12-bit: a star field and a target (a bright extended satellite that wanders
+                 like an imperfectly tracked one, or a star), with shot and read noise, a gain
+                 model and a USB frame-rate model; defocus from the simulated focuser
+                 (focuser.SimOptics) and, with a grating in the beam, slitless spectra.
+
+Spectrum mode (set_spectro, from the filter wheel: a grating in the beam): ROI tracking
+follows the zero order but places the ROI over the spectrum (the zero order near one end),
+centroids are reported relative to the zero order's home (slitless.Grating.home: where the
+camera loop should hold it so the spectrum lies on the sensor), and every frame's spectrum
+is extracted, stacked and handed to on_spectrum about twice a second. The dispersion
+direction is measured on the frames (slitless.refine_angle) and used once it is steady.
+
+focus_measure: the autofocus metric from the next frames: the stars' half-flux radius, or
+the spectrum's width across the dispersion at a wavelength (focusmetric.py, slitless.py).
 
 One video thread per backend grabs frames into reused buffers (on the Pi, allocating and
 freeing large buffers disturbs the real-time core: see deploy/README.md). While recording,
@@ -28,6 +40,7 @@ empty, frames are dropped (and counted) rather than stalling the camera.
 """
 from __future__ import annotations
 
+import dataclasses
 import math
 import queue
 import shutil
@@ -37,12 +50,16 @@ from pathlib import Path
 
 import numpy as np
 
+from . import focusmetric, slitless
 from .camera import CameraError, Shot
-from .roitrack import RoiTracker
+from .roitrack import RoiTracker, measure
 from .ser import SerWriter
 
 NS = 1_000_000_000
-ROI_PRESETS = ["full", "1024x768", "800x600", "640x480", "512x512", "320x240", "256x256", "128x128", "64x64"]
+ROI_PRESETS = ["full", "3008x512", "3008x256", "2048x512", "2048x256", "1024x768", "800x600", "640x480", "512x512", "320x240", "256x256", "128x128",
+               "64x64"]
+SPECTRUM_EVERY_S = 0.5  # stacked spectra handed to on_spectrum this often
+ZERO_ORDER_BLOCK = 4    # detection blocks (px) in spectrum mode
 IMAGE_TYPES = ["RAW8", "RAW16", "RGB24"]
 
 
@@ -286,6 +303,15 @@ class _ZwoBase:
         self._copied_info: dict = {}
         self.preview_info: dict = {}             # the ROI and target of the latest preview
         self.on_measure = None                   # called with each tracking measurement (dict)
+        # Spectrum mode (a grating in the beam).
+        self.spectro: slitless.Grating | None = None
+        self.spectro_name = ""
+        self.on_spectrum = None                  # called with each stacked spectrum (dict)
+        self._spec_lock = threading.Lock()
+        self._spec_acc: dict | None = None
+        self._angles: list[float] = []           # recent measurements of the dispersion direction
+        self._angle: float | None = None         # the measured direction, once steady
+        self._spec_t = 0.0
 
     # ROI in binned pixels, centred, with the SDK's alignment (width % 8, height % 2, even origin).
     def roi(self) -> tuple[int, int, int, int]:
@@ -371,7 +397,148 @@ class _ZwoBase:
             out.update(self._rec.status())
         out.update(self.tracker.status((x, y), (w, h), int(self.v["bin"])))
         out["roi_centered"] = self._center is None
+        g = self.spectro
+        if g is not None:
+            hx, hy = g.home()
+            out.update(spectrum_mode=True, grating=self.spectro_name, spectrum_home_x=hx, spectrum_home_y=hy,
+                       spectrum_angle_deg=self._geom().angle_deg)
         return out
+
+    # -- spectrum mode ----------------------------------------------------------------------
+    def set_spectro(self, g: slitless.Grating | None, name: str = "") -> None:
+        """A grating went into (g) or out of (None) the beam."""
+        with self._spec_lock:
+            changed = (g is None) != (self.spectro is None) or name != self.spectro_name
+            self.spectro, self.spectro_name = g, name if g is not None else ""
+            self._spec_acc, self._angles, self._angle = None, [], None
+        # The zero order is compact, the spectra (the target's and the field stars') are long:
+        # small detection blocks keep the tracker on the zero order.
+        self.tracker.block = ZERO_ORDER_BLOCK if g is not None else None
+        if changed and self.tracker.state != "off":
+            self.tracker.reacquire()
+
+    def _geom(self) -> slitless.Grating:
+        g = self.spectro
+        return g if self._angle is None or g is None else dataclasses.replace(g, angle_deg=self._angle)
+
+    def _zero_order(self, frame: np.ndarray, info: dict) -> tuple[float, float] | None:
+        """The zero order in frame px: the tracked target, or the brightest object."""
+        if info.get("state") == "locked" and math.isfinite(info.get("x", math.nan)):
+            return info["x"], info["y"]
+        d = measure(frame, snr_min=8.0, block=ZERO_ORDER_BLOCK)
+        return (d.x, d.y) if d is not None else None
+
+    def _spectrum_frame(self, frame: np.ndarray, info: dict, t_mid_ns: int) -> None:
+        """Video thread, spectrum mode: extract this frame's spectrum and stack it."""
+        g = self.spectro
+        if g is None or (self.on_spectrum is None and not self._angles_wanted()):
+            return
+        z = self._zero_order(frame, info)
+        if z is None:
+            return
+        b = int(self.v["bin"])
+        geom = self._geom()
+        try:
+            sp = slitless.extract(frame, z[0], z[1], geom, b)
+        except Exception:  # noqa: BLE001 - never stop the video
+            return
+        now = time.monotonic()
+        with self._spec_lock:
+            if self.spectro is not g:
+                return
+            acc = self._spec_acc
+            if acc is None or len(acc["flux"]) != len(sp["flux"]):
+                acc = self._spec_acc = {"flux": np.zeros_like(sp["flux"]), "sky": np.zeros_like(sp["sky"]),
+                                        "valid": np.ones(len(sp["flux"]), bool), "n": 0, "t": 0, "zero": [0.0, 0.0, 0.0],
+                                        "wl": sp["wl_nm"], "frame_sum": None, "z": z}
+            acc["flux"] += sp["flux"]
+            acc["sky"] += sp["sky"]
+            acc["valid"] &= sp["valid"]
+            acc["n"] += 1
+            acc["t"] += t_mid_ns
+            ox, oy = info["roi"][0], info["roi"][1]
+            acc["zero"][0] += (ox + z[0]) * b
+            acc["zero"][1] += (oy + z[1]) * b
+            # A stacked image around the spectrum for measuring its direction and width.
+            if acc["frame_sum"] is None or acc["frame_sum"].shape != frame.shape[:2] or acc.get("roi") != tuple(info["roi"][:2]):
+                acc["frame_sum"] = np.zeros(frame.shape[:2], np.float32)
+                acc["frame_n"], acc["roi"], acc["z"] = 0, tuple(info["roi"][:2]), z
+            if abs(z[0] - acc["z"][0]) < 3 and abs(z[1] - acc["z"][1]) < 3:
+                acc["frame_sum"] += frame if frame.ndim == 2 else frame.mean(axis=2)
+                acc["frame_n"] += 1
+            if now - self._spec_t < SPECTRUM_EVERY_S:
+                return
+            self._spec_t = now
+            self._spec_acc = None
+        n = acc["n"]
+        fs = acc["frame_sum"]
+        angle_now, sigma = None, float("nan")
+        if fs is not None and acc["frame_n"] >= 1:
+            img = fs / acc["frame_n"]
+            angle_now = slitless.find_angle(img, acc["z"][0], acc["z"][1], geom, b,
+                                            around=self._angle if self._angle is not None else None)
+            sigma, _ = slitless.cross_sigma(img, acc["z"][0], acc["z"][1], geom, binning=b)
+        if angle_now is not None:
+            self._angles.append(angle_now)
+            del self._angles[:-9]
+            last = self._angles[-3:]
+            if len(last) == 3 and max(abs((a - last[0] + 180) % 360 - 180) for a in last) < 0.6:
+                self._angle = float(np.median(last))
+        flux, sky = acc["flux"] / n, acc["sky"] / n
+        noise = np.sqrt(np.clip(flux, 0, None) + 13 * np.clip(sky, 1, None)) / math.sqrt(n)
+        snr = float(np.nanmedian(np.where(acc["valid"], flux / np.maximum(noise, 1e-6), np.nan))) if acc["valid"].any() else 0.0
+        if self.on_spectrum:
+            try:
+                self.on_spectrum({"t_ns": acc["t"] // n, "frames": n, "exposure_s": self.v["exposure_ms"] / 1000,
+                                  "wl_nm": acc["wl"], "flux": np.where(acc["valid"], flux, np.nan), "sky": sky,
+                                  "zero_x": acc["zero"][0] / n, "zero_y": acc["zero"][1] / n, "angle_deg": self._geom().angle_deg,
+                                  "cross_sigma_px": sigma, "focus_nm": g.focus_nm, "snr": snr, "grating": self.spectro_name})
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _angles_wanted(self) -> bool:
+        return self._angle is None
+
+    def spectrum_angle(self) -> float | None:
+        """The measured dispersion direction, once steady (None before)."""
+        return self._angle
+
+    # -- focus -------------------------------------------------------------------------------
+    def focus_measure(self, mode: str = "stars", wavelength_nm: float = 0.0, frames: int = 2) -> dict:
+        """The autofocus metric (px) from the next frames (video is started if off): the
+        median of the frames' metric."""
+        if not self._video:
+            self.set_liveview(True)
+        if mode == "spectrum" and self.spectro is None:
+            raise CameraError("no grating in the beam")
+        exp_s = self.v["exposure_ms"] / 1000
+        with self._lock:
+            seq = self._seq
+        # Skip the frame being exposed now (it may straddle a focuser move).
+        _f, _t, seq = self._latest_copy(after_seq=seq, timeout_s=exp_s * 3 + 5)
+        vals, stars, snrs = [], 0, []
+        b = int(self.v["bin"])
+        full = self.full_scale()
+        for _ in range(max(1, frames)):
+            f, _t, seq = self._latest_copy(after_seq=seq, timeout_s=exp_s * 3 + 5)
+            info = dict(self._copied_info)
+            if mode == "spectrum":
+                z = self._zero_order(f, info)
+                if z is None:
+                    continue
+                sig, snr = slitless.cross_sigma(f, z[0], z[1], self._geom(), wavelength_nm or None, b)
+                if math.isfinite(sig) and snr > 5:
+                    vals.append(sig)
+                    snrs.append(snr)
+            else:
+                r = focusmetric.star_hfr(f, saturation=0.98 * full)
+                if r["ok"]:
+                    vals.append(r["hfr"])
+                    stars = max(stars, r["stars"])
+                    snrs.append(r["snr"])
+        if not vals:
+            return {"ok": False, "metric": float("nan"), "stars": 0, "snr": 0.0, "frames": frames}
+        return {"ok": True, "metric": float(np.median(vals)), "stars": stars, "snr": float(np.median(snrs)), "frames": len(vals)}
 
     # -- ROI tracking -----------------------------------------------------------------------
     def set_roi_track(self, on: bool, pick: tuple[float, float] | None = None, recenter: bool = False) -> None:
@@ -500,6 +667,8 @@ class _ZwoBase:
             k = self._grabbed
             exp_ns = int(self.v["exposure_ms"] * 1_000_000)
             info = self._track(frame, k, t_ns - exp_ns // 2)
+            if self.spectro is not None:
+                self._spectrum_frame(frame, info, t_ns - exp_ns // 2)
             rec = self._rec
             if rec is not None and not rec.stopping:
                 # SER times are the start of each exposure (approximate: arrival minus exposure).
@@ -530,13 +699,23 @@ class _ZwoBase:
                 "sensor_x": float("nan"), "sensor_y": float("nan"), "snr": float("nan")}
         if tr.state == "off":
             return info
-        new = tr.update(frame, (ox, oy), b, t_mid_ns, self.roi_center(), 1 / self._fps if self._fps > 1 else 0.05)
+        # Spectrum mode: the ROI covers the spectrum, the zero order near one end of it.
+        g = self.spectro
+        anchor = g.mid_offset() if g is not None else (0.0, 0.0)
+        rc = self.roi_center()
+        new = tr.update(frame, (ox, oy), b, t_mid_ns, (rc[0] - anchor[0], rc[1] - anchor[1]),
+                        1 / self._fps if self._fps > 1 else 0.05)
+        if new is not None:
+            new = (new[0] + anchor[0], new[1] + anchor[1])
         info["state"] = tr.state
         if tr.last is not None and tr.misses == 0:
             d = tr.last
             info.update(x=d.x, y=d.y, sensor_x=ox + d.x, sensor_y=oy + d.y, snr=d.snr)
             if self.on_measure:
                 cx, cy = self.sensor[0] / b / 2 - 0.5, self.sensor[1] / b / 2 - 0.5
+                if g is not None:  # relative to where the zero order should be
+                    hx, hy = g.home()
+                    cx, cy = cx + hx / b, cy + hy / b
                 try:
                     self.on_measure({"t_ns": t_mid_ns, "state": tr.state, "x": ox + d.x, "y": oy + d.y,
                                      "dx": ox + d.x - cx, "dy": oy + d.y - cy, "roi": [ox, oy, w, h], "bin": b,
@@ -618,28 +797,34 @@ class _ZwoBase:
 
 # -- simulator --------------------------------------------------------------------------------
 class ZwoSimBackend(_ZwoBase):
-    """An ASI224MC on the C8: stars, sky glow and a bright extended target that drifts across
-    the sensor (up to ~350 px from the centre, ~100 px/s: a satellite with along-track timing
-    and pointing errors) with some jitter, and photon and read noise. Gain is in the SDK's
-    0.1 dB units (e/ADU = 3.6 * 10^(-gain / 200)); 12-bit ADC. ROI moves reach the frames
-    roi_latency_frames later, like a real camera's pipeline."""
+    """An ASI224MC (or ASI533MM) on the C8: stars, sky glow and a target, with photon and read
+    noise. The target is a bright extended satellite that drifts across the sensor (up to ~350
+    px from the centre, ~100 px/s) unless a sky model says where it really is (sky: SimSky),
+    and then a star for slow targets (sky_kind). Gain is in the SDK's 0.1 dB units (e/ADU =
+    3.6 * 10^(-gain / 200)); 12-bit ADC. ROI moves reach the frames roi_latency_frames later,
+    like a real camera's pipeline. optics (focuser.SimOptics.state) gives the defocus and the
+    image shift; with a grating set (set_spectro) every object shows its zero order (20 % of
+    its light) and first-order spectrum, each wavelength blurred by its own defocus."""
 
     simulated = True
     MAX_FPS = 60  # the simulator's own limit (frames are computed in numpy)
+    SEEING_PX = 1.6  # star sigma in unbinned px when in focus
+    ZERO_ORDER = 0.2
+    FIRST_ORDER = 0.6
 
-    def __init__(self, seed: int = 7):
+    def __init__(self, seed: int = 7, model: str = "ASI224MC"):
         super().__init__()
-        self.model = "ZWO ASI224MC (simulated)"
+        mono = "533" in model.upper()
+        self.model = "ZWO ASI533MM Pro (simulated)" if mono else "ZWO ASI224MC (simulated)"
+        if mono:
+            self.sensor, self.pixel_um, self.color, self.bins = (3008, 3008), 3.76, False, [1, 2, 4]
+            self.types = ["RAW8", "RAW16"]
         self._temperature = 24.5
         rng = np.random.default_rng(seed)
         w, h = self.sensor
-        sky = np.full((h, w), 2.0, np.float32)  # e-/px/ms of sky
-        y, x = np.mgrid[0:h, 0:w]
-        for _ in range(60):
-            cx, cy, f = rng.uniform(0, w), rng.uniform(0, h), 10 ** rng.uniform(1.0, 2.8)
-            x0, x1, y0, y1 = int(max(cx - 8, 0)), int(min(cx + 8, w)), int(max(cy - 8, 0)), int(min(cy + 8, h))
-            sky[y0:y1, x0:x1] += f * np.exp(-((x[y0:y1, x0:x1] - cx) ** 2 + (y[y0:y1, x0:x1] - cy) ** 2) / (2 * 1.6**2))
-        self._sky = sky
+        n = int(60 * w * h / (1304 * 976))
+        # Field stars: position (unbinned px) and peak brightness (e-/px/ms when in focus).
+        self._stars = np.stack([rng.uniform(0, w, n), rng.uniform(0, h, n), 10 ** rng.uniform(1.0, 2.2, n)], axis=1)
         self._rng = rng
         self._t0 = time.monotonic()
         self._next = 0.0
@@ -647,10 +832,17 @@ class ZwoSimBackend(_ZwoBase):
         # While the mount tracks: the target's offset from the boresight (unbinned px) where it
         # really is (simsky.SimSky.offset_px), or None to drift as above.
         self.sky = None
+        self.sky_kind = None         # () -> the tracked target's kind (simsky.SimSky.kind)
+        self.optics = None           # () -> {"defocus_um", "shift_px"} (focuser.SimOptics.state)
+        self.f_ratio = 6.3
+        self.star_flux = 5000.0      # e-/ms in a star target (all orders)
+        self.angle_error_deg = 1.0   # the real dispersion direction minus the configured one
         self._field = (0, 0)  # the star field's shift (px) while the sky model is active
-        bayer = np.ones((h, w), np.float32)
-        bayer[0::2, 0::2], bayer[1::2, 1::2] = 0.8, 0.65
-        self._bayer = bayer
+        self._bayer = None
+        if self.color:
+            bayer = np.ones((h, w), np.float32)
+            bayer[0::2, 0::2], bayer[1::2, 1::2] = 0.8, 0.65
+            self._bayer = bayer
 
     def open(self) -> str:
         return self.model
@@ -676,6 +868,46 @@ class ZwoSimBackend(_ZwoBase):
         return (w / 2 + self.drift[0] * math.sin(0.2 * t) + 30 * math.sin(0.7 * t),
                 h / 2 + self.drift[1] * math.sin(0.15 * t + 1.0) + 20 * math.cos(0.9 * t) - self.drift[1] * math.sin(1.0))
 
+    def _kind(self) -> str:
+        try:
+            k = self.sky_kind() if (self.sky_kind and self.sky is not None) else None
+        except Exception:  # noqa: BLE001
+            k = None
+        return "satellite" if k in (None, "", "tle", "aircraft") else "star"
+
+    @staticmethod
+    def _blob(e: np.ndarray, cx: float, cy: float, flux: float, sig: float) -> None:
+        """Add a Gaussian of total flux at (cx, cy) (frame px, sigma px) to e."""
+        r = int(math.ceil(4 * sig)) + 1
+        h, w = e.shape
+        x0, x1, y0, y1 = max(int(cx) - r, 0), min(int(cx) + r + 1, w), max(int(cy) - r, 0), min(int(cy) + r + 1, h)
+        if x0 >= x1 or y0 >= y1:
+            return
+        xx = (np.arange(x0, x1, dtype=np.float32) - cx)[None, :]
+        yy = (np.arange(y0, y1, dtype=np.float32) - cy)[:, None]
+        e[y0:y1, x0:x1] += (flux / (2 * math.pi * sig * sig)) * np.exp(-(xx * xx + yy * yy) / (2 * sig * sig))
+
+    def _sigma(self, defocus_um: float, b: int) -> float:
+        """Image sigma (frame px) for a defocus: seeing plus the blur disc (diameter defocus/N;
+        a uniform disc's sigma is a quarter of its diameter)."""
+        disc = abs(defocus_um) / self.f_ratio / self.pixel_um
+        return math.hypot(self.SEEING_PX, disc / 4) / b
+
+    def _spectrum(self, e, cx, cy, flux, kind, defocus_um, g, b, sx, sy) -> None:
+        """The first order of a source whose zero order is at (cx, cy) (frame px)."""
+        wl = np.arange(max(g.wl_min_nm - 20, 340), min(g.wl_max_nm + 30, 1050), 0.5)
+        wts = slitless.source_spectrum(wl, "star" if kind == "star" else "sun")
+        wts = wts / wts.sum() * flux * self.FIRST_ORDER
+        a = math.radians(g.angle_deg + self.angle_error_deg)
+        c, n = math.cos(a), math.sin(a)
+        s = g.s_of(wl, b)
+        dz = g.focus_shift_um(wl)
+        h, w = e.shape
+        for si, fl, d in zip(s, wts, dz):
+            x, y = cx + si * c, cy + si * n
+            if -20 <= x < w + 20 and -20 <= y < h + 20:
+                self._blob(e, x, y, float(fl), self._sigma(defocus_um - float(d), b))
+
     def _frame(self, origin: tuple[int, int] | None = None) -> np.ndarray:
         x, y, w, h = self.roi()
         if origin is not None:
@@ -686,24 +918,59 @@ class ZwoSimBackend(_ZwoBase):
         # The target first: with the sky model it also says where the star field is.
         tx, ty = self.target_xy()
         fx, fy = self._field
-        if fx or fy:  # stars move with the pointing (wrapping around the sensor)
-            H, W = self._sky.shape
-            e = self._sky[np.ix_((np.arange(sy, sy + sh) - fy) % H, (np.arange(sx, sx + sw) - fx) % W)]
+        opt = None
+        if self.optics is not None:
+            try:
+                opt = self.optics()
+            except Exception:  # noqa: BLE001
+                opt = None
+        defocus = opt["defocus_um"] if opt else 0.0
+        shx, shy = opt["shift_px"] if opt else (0.0, 0.0)
+        g = self.spectro
+        e = np.full((h, w), 2.0 * b * b, np.float32)  # sky, e-/ms per (binned) px
+        sig = self._sigma(defocus, b)
+        W, H = self.sensor
+        # Field stars: positions move with the pointing (wrapping round the sensor).
+        px = (self._stars[:, 0] + fx + shx) % W
+        py = (self._stars[:, 1] + fy + shy) % H
+        flux = self._stars[:, 2] * 2 * math.pi * self.SEEING_PX ** 2
+        reach = 40 * b + (float(g.s_of(g.wl_max_nm)) if g is not None else 0)
+        near = (px > sx - reach) & (px < sx + sw + reach) & (py > sy - reach) & (py < sy + sh + reach)
+        idx = np.nonzero(near)[0]
+        bright = set(idx[np.argsort(flux[idx])[::-1][:6]].tolist()) if g is not None else set()
+        for i in idx:
+            cx, cy = (px[i] - sx) / b, (py[i] - sy) / b
+            if g is None:
+                self._blob(e, cx, cy, float(flux[i]), sig)
+            else:
+                self._blob(e, cx, cy, float(flux[i]) * self.ZERO_ORDER, sig)
+                if i in bright:
+                    self._spectrum(e, cx, cy, float(flux[i]), "star", defocus, g, b, sx, sy)
+        cx, cy = (tx + shx - sx) / b, (ty + shy - sy) / b
+        if self._kind() == "star":
+            if g is None:
+                self._blob(e, cx, cy, self.star_flux, sig)
+            else:
+                self._blob(e, cx, cy, self.star_flux * self.ZERO_ORDER, sig)
+                self._spectrum(e, cx, cy, self.star_flux, "star", defocus, g, b, sx, sy)
         else:
-            e = self._sky[sy:sy + sh, sx:sx + sw].copy()
-        # The target: a body and solar panels. Computed in a small window around it only (the
-        # Pi computes these frames on the CPU).
-        cx, cy = tx - sx, ty - sy
-        x0, x1 = max(int(cx) - 90, 0), min(int(cx) + 90, sw)
-        y0, y1 = max(int(cy) - 24, 0), min(int(cy) + 24, sh)
-        if x0 < x1 and y0 < y1:
-            xx = (np.arange(x0, x1, dtype=np.float32) - cx)[None, :]
-            yy = (np.arange(y0, y1, dtype=np.float32) - cy)[:, None]
-            e[y0:y1, x0:x1] += 1500 * np.exp(-(xx**2 / 50 + yy**2 / 18))
-            e[y0:y1, x0:x1] += 800 * np.exp(-(xx**2 / 900 + yy**2 / 4)) * (np.abs(xx) > 6)
-        e *= exp_ms * (self._bayer[sy:sy + sh, sx:sx + sw] if self.color else 1.0)
-        if b > 1:
-            e = e.reshape(h, b, w, b).sum(axis=(1, 3))
+            # The satellite: a body and solar panels (computed in a small window around it).
+            k = sig * b / self.SEEING_PX
+            ccx, ccy = tx + shx - sx, ty + shy - sy
+            ee = np.zeros((sh, sw), np.float32) if b > 1 else e
+            x0, x1 = max(int(ccx) - int(90 * k), 0), min(int(ccx) + int(90 * k), sw)
+            y0, y1 = max(int(ccy) - int(24 * k), 0), min(int(ccy) + int(24 * k), sh)
+            frac = self.ZERO_ORDER if g is not None else 1.0
+            if x0 < x1 and y0 < y1:
+                xx = (np.arange(x0, x1, dtype=np.float32) - ccx)[None, :]
+                yy = (np.arange(y0, y1, dtype=np.float32) - ccy)[:, None]
+                ee[y0:y1, x0:x1] += frac * 1500 / k ** 2 * np.exp(-(xx**2 / (50 * k * k) + yy**2 / (18 * k * k)))
+                ee[y0:y1, x0:x1] += frac * 800 / k ** 2 * np.exp(-(xx**2 / (900 * k * k) + yy**2 / (4 * k * k))) * (np.abs(xx) > 6 * k)
+            if b > 1:
+                e += ee.reshape(h, b, w, b).sum(axis=(1, 3))
+            if g is not None:
+                self._spectrum(e, cx, cy, 1500 * 2 * math.pi * 6 + 800 * 2 * math.pi * 30, "sun", defocus, g, b, sx, sy)
+        e *= exp_ms * (self._bayer_bin(sx, sy, sw, sh, b) if self.color else 1.0)
         noise = self._rng.standard_normal(e.shape, dtype=np.float32)
         noise *= np.sqrt(e + 4.0)  # photons + 2 e- read noise
         e += noise
@@ -716,6 +983,10 @@ class ZwoSimBackend(_ZwoBase):
         if t_ == "RGB24":
             return superpixel_rgb(a8).repeat(2, 0).repeat(2, 1)[:h, :w] if self.color else np.repeat(a8[..., None], 3, -1)
         return a8
+
+    def _bayer_bin(self, sx, sy, sw, sh, b):
+        m = self._bayer[sy:sy + sh, sx:sx + sw]
+        return m if b == 1 else m.reshape(sh // b, b, sw // b, b).mean(axis=(1, 3))
 
     def _interval(self) -> float:
         x, y, w, h = self.roi()

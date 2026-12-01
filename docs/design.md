@@ -193,8 +193,17 @@ only the site terms.
 - **Live view:** compressed preview (JPEG or H.264) to the GUI over WiFi, never raw frames.
 - **Locked primary:** no commercial mirror-lock kit for the standard C8 was found; options are a DIY clamp or an EdgeHD 8. Until then, flip-side pointing terms and the camera loop absorb mirror shift.
 - **Corrector:** Starizona SCT Corrector IV, 0.63×, 27 mm image circle. Retailers list a C8 at 1450 mm f/7.1 or f/6.8, and one user measured about 1260 mm; the actual focal length depends on the spacing and will come from plate solving. Back focus is 90.3 mm from the camera-side thread base, held to ±2 mm for large sensors. That budget must hold the rotator, filter wheel or off-axis guider, and the camera's own back focus. At 1260–1450 mm, 3.76 µm pixels sample 0.62–0.53″.
-- **Focuser:** with the corrector at f/6.3–7.1 the critical focus zone is about 110–135 µm (270 µm at f/10), so any external focuser with 5–10 µm steps suffices; load capacity, low tilt and a temperature sensor matter more. Candidates: Starlight Feather Touch with MicroTouch motor, MoonLite CSL, PrimaLuce Esatto, or a crayford driven by a CiA 402 stepper drive on EtherCAT.
-- **Autofocus:** half-flux-radius curve fit; triggered by temperature change, filter change, side flip, elapsed time and before scheduled passes; learned µm/°C compensation between runs.
+- **Focuser:** with the corrector at f/6.3–7.1 the critical focus zone is about 110–135 µm (270 µm at f/10), so any external focuser with 5–10 µm steps suffices; load capacity, low tilt and a temperature sensor matter more. Candidates: Starlight Feather Touch with MicroTouch motor, MoonLite CSL, PrimaLuce Esatto, or a crayford driven by a CiA 402 stepper drive on EtherCAT. **Now:** a ZWO EAF on the C8's own focus knob (it moves the primary mirror; `focuser.py`).
+  - **Mirror backlash:** every move finishes in one direction, overshooting first when coming from the other side.
+  - **Image shift:** focusing jumps the image by tens of arcseconds; the camera loop re-centres, and nothing refocuses during a satellite pass or a recording.
+  - **Flop and temperature:** handled by refocus triggers.
+  - **Later:** a focuser outside the C8 plus a mirror lock.
+- **Autofocus** (`mount-svc optics`, built): a V-curve, fitted as metric² = a (x − best)² + c.
+  - **What it measures:** the stars' half-flux radius; with a grating in the beam, the spectrum's width across the dispersion at a chosen wavelength.
+  - **Filter changes:** per-slot focus offsets are applied when the wheel moves, with no new run.
+  - **Automatic refocus** (switch): on a temperature change, elapsed time, an elevation change or a side change.
+  - **Temperature compensation:** between runs, using the steps/°C learned from past runs.
+  - **Simulation:** the C8 simulator lands within 50 steps (25 µm) of the true focus through 140 steps of backlash.
 - **Rotator:** needed early; see [Field rotator](#field-rotator).
 
 ### Filters and satellite polarimetry
@@ -277,12 +286,46 @@ from simultaneous ratios, which are immune to glints, tumbling and transparency 
 how professional polarimeters work, and it suits fast, variable satellites. A snapshot
 polarization camera (a sensor with on-chip polarizers at four angles) is the other route.
 
-**Software needed** (not built yet):
-- **Filter wheel:** EFW control in the camera service, with per-slot focus offsets.
+**Software:**
+- **Filter wheel:** built (`filterwheel.py`: ZWO EFW, simulated, or manual for a filter
+  screwed in by hand). Per-slot focus offsets are applied by the focuser. A grating slot puts
+  the camera in spectrum mode.
+- **Not built yet:**
 - **Polarimetry sequence:** cycle the polarizer slots while tracking; log per-frame flux, slot
   and time.
 - **Reduction:** Stokes parameters, rotation into the scattering plane, consistency flags.
 - **Calibration:** the twilight-sky and standard-star routines.
+
+### Slitless spectroscopy (SA200)
+
+With the SA200 selected on the wheel, the C8 camera service works in spectrum mode
+(`slitless.py`, `zwo.py`).
+- **Tracking:** ROI tracking follows the zero order, using small detection blocks that favour
+  it over the long spectra. The ROI is centred between the zero order and the spectrum's red
+  end, so a 3008 × 512 strip holds both.
+- **Camera loop:** centroids are reported relative to the zero order's home, by default the
+  span from the zero order to 950 nm centred on the sensor. The camera loop therefore holds the
+  spectrum on the sensor without any other change.
+- **Extraction, every frame:**
+  - the spectrum is sampled along the dispersion one pixel at a time, from 380 to 950 nm;
+  - summed across ±6 px;
+  - the sky comes from two bands beside it, with a running median along the dispersion so field
+    stars do not dent it;
+  - the result is stacked and published about twice a second (`camera/zwo/spectrum`). **Save**
+    stacks for N seconds into a CSV.
+- **Dispersion direction:** measured on the stacked frames (rays from the zero order, whole
+  circle first), because a threaded cell can end at any rotation.
+- **Wavelength scale:** from the geometry (lines/mm, grating-to-sensor distance, pixel size).
+- **Focus:**
+  - λ's first order focuses distance × (1 − cos θ) in front of the zero order's focus: 340 µm at
+    650 nm for 40 mm.
+  - So the slot's focus offset puts focus on the spectrum, and autofocus in spectrum mode
+    minimises the spectrum's width at the chosen wavelength.
+  - Focusing the zero order instead blurs the spectrum.
+- **In simulation (ASI533MM):**
+  - the direction is found to 0.2°;
+  - Hα and Hβ land within 1.5 nm;
+  - autofocus on the spectrum lands where 650 nm is sharp.
 
 ### Sampling and imaging profiles
 

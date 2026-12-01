@@ -333,7 +333,7 @@ def cmd_zwo(args, sys_: SystemSettings) -> int:
 
     cfg = sys_.zwo
     try:
-        backend = ZwoSimBackend() if (args.sim or cfg.backend == "sim") else ZwoSdkBackend(cfg.sdk_lib)
+        backend = ZwoSimBackend(model=cfg.sim_camera) if (args.sim or cfg.backend == "sim") else ZwoSdkBackend(cfg.sdk_lib)
         backend.record_buffer_bytes = int(cfg.record_buffer_mb * 1e6)
         backend.record_min_free_bytes = int(cfg.record_min_free_mb * 1e6)
         backend.roi_latency_frames = backend.tracker.latency_frames = int(cfg.roi_latency_frames)
@@ -341,14 +341,56 @@ def cmd_zwo(args, sys_: SystemSettings) -> int:
         print(f"mount-svc: {e}", file=sys.stderr)
         return 1
     setup = None
-    if backend.simulated and sys_.site is not None:
-        def setup(client):  # the simulated target appears where it really is while the mount tracks
+    if backend.simulated:
+        backend.f_ratio = cfg.sim_f_ratio
+
+        def setup(client):
+            # The simulated target appears where it really is while the mount tracks, blurred
+            # by the simulated focuser's defocus.
+            from .focuser import SimOptics
             from .simsky import SimSky
 
-            sky = SimSky(sys_, client)
-            backend.sky = sky.offset_px
-            return sky.close
-    return _serve_camera(sys_, backend, "zwo", cfg.data_dir, cfg.liveview_fps, "pi", setup)
+            closers = []
+            if sys_.site is not None:
+                sky = SimSky(sys_, client)
+                backend.sky, backend.sky_kind = sky.offset_px, sky.kind
+                closers.append(sky.close)
+            optics = SimOptics(sys_, client)
+            backend.optics = optics.state
+            closers.append(optics.close)
+            return lambda: [c() for c in closers]
+    wheel = sys_.optics.id if sys_.optics.filter_wheel.camera == "zwo" else None
+    return _serve_camera(sys_, backend, "zwo", cfg.data_dir, cfg.liveview_fps, "pi", setup, wheel_id=wheel)
+
+
+def cmd_optics(args, sys_: SystemSettings) -> int:
+    """The C8's focuser and filter wheel (focuser.py, filterwheel.py)."""
+    from . import filterwheel, focuser
+    from .mount import MountClient
+
+    o = sys_.optics
+    stop = []
+    signal.signal(signal.SIGINT, lambda *_: stop.append(1))
+    signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
+    services = []
+    with MountClient(sys_.zenoh) as client:
+        try:
+            if o.filter_wheel.backend != "none":
+                wheel = filterwheel.FilterWheelService(client, filterwheel.make_backend(o.filter_wheel, args.sim), o.filter_wheel, o.id)
+                services.append(wheel)
+            if o.focuser.backend != "none":
+                services.append(focuser.FocuserService(client, focuser.make_backend(o.focuser, args.sim), sys_))
+        except (filterwheel.WheelError, focuser.FocuserError) as e:
+            print(f"mount-svc: {e}", file=sys.stderr)
+            return 1
+        for svc in services:
+            svc.start()
+        print(f"optics service: focuser/{o.id}, filterwheel/{o.id}{' (simulated)' if args.sim else ''}; Ctrl-C to stop")
+        while not stop:
+            time.sleep(0.2)
+        for svc in services:
+            svc.close()
+    return 0
 
 
 def cmd_widefield(args, sys_: SystemSettings) -> int:
@@ -382,7 +424,7 @@ def cmd_widefield(args, sys_: SystemSettings) -> int:
 
 
 def _serve_camera(sys_: SystemSettings, backend, camera_id: str, data_dir: str, fps: float, save_to: str,
-                  setup=None) -> int:
+                  setup=None, wheel_id: str | None = None) -> int:
     from .camera import CameraService
     from .mount import MountClient
 
@@ -390,7 +432,7 @@ def _serve_camera(sys_: SystemSettings, backend, camera_id: str, data_dir: str, 
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     with MountClient(sys_.zenoh) as client:
-        svc = CameraService(client, backend, camera_id, data_dir, fps)
+        svc = CameraService(client, backend, camera_id, data_dir, fps, wheel_id=wheel_id)
         if save_to in svc.storage:
             svc._save_to = save_to
         cleanup = setup(client) if setup else None
@@ -462,8 +504,12 @@ def main(argv=None) -> int:
     p.set_defaults(func=cmd_dslr)
 
     p = sub.add_parser("zwo", help="serve the ZWO camera (ASI SDK) for the GUI: video, ROI, FITS frames, SER recording")
-    p.add_argument("--sim", action="store_true", help="a simulated ASI224MC (star field and a moving target)")
+    p.add_argument("--sim", action="store_true", help="a simulated camera (cameras.zwo.sim_camera: ASI224MC or ASI533MM)")
     p.set_defaults(func=cmd_zwo)
+
+    p = sub.add_parser("optics", help="serve the C8's focuser (ZWO EAF) and filter wheel (ZWO EFW): autofocus, filter offsets")
+    p.add_argument("--sim", action="store_true", help="a simulated focuser (with backlash) and filter wheel")
+    p.set_defaults(func=cmd_optics)
 
     p = sub.add_parser("widefield", help="serve the widefield GigE camera (Aravis) for the GUI: live view, FITS frames, plate solving")
     p.add_argument("--sim", action="store_true", help="a simulated camera: catalogue stars where the simulated mount really points")

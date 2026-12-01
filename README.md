@@ -50,6 +50,10 @@ A browser GUI runs the whole system over the local network.
 - **Boresights:** one measurement on a star gives the offsets between the pointing model, the
   widefield camera and the C8 camera. New targets then land on the C8's centre (or the
   widefield's) anywhere in the sky.
+- **Focus, filters and slitless spectra:** a ZWO EAF on the C8's focus knob (with mirror backlash
+  handled) and a ZWO EFW. Autofocus is a V-curve on star size, or on the spectrum when the SA200
+  grating is in. Per-filter focus offsets and automatic refocus. With the SA200, the camera
+  tracks the zero order and reads out spectra live.
 - **Camera closed loop:** ZWO region-of-interest centroids become tracking corrections. For
   satellites they are time and cross-track offsets; for other targets, axis offsets. The camera
   geometry is calibrated automatically.
@@ -239,8 +243,8 @@ MAXMOUNT_README_SHOTS=docs/images TMPDIR=/tmp/maxmount-shots \
 ### Running everything on the Pi
 
 `tools/mm` starts, stops and checks all components at once. Currently all are simulated:
-`mount-rt --serve`, `mount-svc serve`, `gui`, `adsb-sim`, and `dslr`, `zwo` and `widefield`
-with `--sim`.
+`mount-rt --serve`, `mount-svc serve`, `gui`, `adsb-sim`, and `optics` (focuser and filter
+wheel), `dslr`, `zwo` and `widefield` with `--sim`.
 
 ```sh
 tools/mm start            # everything, in order; prints the GUI address
