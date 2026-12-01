@@ -197,6 +197,93 @@ only the site terms.
 - **Autofocus:** half-flux-radius curve fit; triggered by temperature change, filter change, side flip, elapsed time and before scheduled passes; learned µm/°C compensation between runs.
 - **Rotator:** needed early; see [Field rotator](#field-rotator).
 
+### Filters and satellite polarimetry
+
+**Optical train for the ASI533MM Pro.** No off-axis guider until there is a derotator: without
+one, field rotation limits sub-exposures to seconds, and the main camera's frames serve as the
+guider. The train, scope to camera:
+- Corrector IV and its 35.3 mm M42 spacer, which together leave the standard 55 mm;
+- ZWO EFW 8 × 1.25″ (20 mm);
+- about 28.5 mm of M42 spacers, which a rotator and an OAG can replace later;
+- the camera (6.5 mm).
+
+The 1.25″ filters sit about 17–33 mm in front of the sensor. The IMX533's light cone at f/6.3
+needs 19–21 mm there, inside a 1.25″ cell's ~26 mm clear aperture. Each filter gets its own
+focus offset: a 2 mm glass moves focus by about 0.7 mm, several times the critical focus zone.
+
+| Slot | Filter | Use |
+| --- | --- | --- |
+| 1 | Luminance (UV/IR cut) | Default for NEO searches and astrometry; close to Gaia G |
+| 2 | Sloan r′ | Photometry for MPC reports, satellite brightness; cuts moonlight |
+| 3 | Sloan g′ | g′−r′ colours of satellites and asteroids |
+| 4 | IR-pass 685 nm | Lucky imaging; satellites and the Moon in twilight or daylight |
+| 5 | Opaque blank | Dark frames without a cap, for unattended calibration |
+| 6–8 | Linear polarizers at about 0°, 60° and 120°, each stacked with a UV/IR-cut filter | Satellite polarimetry |
+
+**Trade-off:** the polarizers take the slots planned for "no filter" (deepest detection, about
+0.1–0.2 mag over luminance) and Sloan i′. Swap i′ in for asteroid colour campaigns.
+
+**Why satellite polarimetry.** Reflected sunlight is polarized differently by different
+surfaces:
+- solar-array glass and cells polarize strongly near the Brewster geometry;
+- multilayer insulation and painted surfaces polarize much less.
+
+The degree and angle of polarization against phase angle therefore says what a satellite or
+fragment is made of and how it is oriented, independently of its brightness. Few stations
+measure it routinely. It complements colour and spectra for SatHub and space-domain-awareness
+work.
+
+**Measurement.**
+- **Tracking:** the satellite is tracked and held by ROI tracking.
+- **Sequence:** the wheel cycles 0° → 60° → 120° → 0°… The flux in each frame comes from
+  aperture photometry; each frame is tagged with its polarizer slot and mid-exposure time.
+- **Stokes parameters from the three angles:**
+  - I = (2/3) Σ Iₖ;
+  - Q = (4/3) Σ Iₖ cos 2θₖ;
+  - U = (4/3) Σ Iₖ sin 2θₖ.
+
+  The θₖ are each polarizer's *measured* angle on the sky at that frame: the slot's measured
+  angle, the sensor's orientation (plate solve or camera geometry), and the field rotation,
+  which maxmount knows for every frame.
+- **Output:** P = √(Q² + U²)/I and its angle, given relative to the **scattering plane**
+  (Sun–object–observer, computed from the satellite's ephemeris), with the phase angle. That is
+  the convention for asteroid and satellite polarimetry.
+- **Precision:** ~1% in P needs an SNR of ~300 per angle. Satellites of mag 7 or brighter reach
+  it in about 0.1 s frames.
+- **Limitation:** a wheel cycle takes about 3–5 s (0.5–1 s per slot change), and sequential
+  polarimetry assumes the brightness does not change within a cycle. That holds for
+  attitude-stabilised satellites (Starlink, GEO) but not for tumbling objects or glints. The
+  repeated 0° measurement flags cycles where the brightness changed.
+
+**Calibration.**
+- **Polarizer angles and efficiency:** the twilight sky about 90° from the Sun is strongly
+  polarized, with an angle set by the Sun's direction. It is a free, bright calibrator for each
+  slot's angle and extinction.
+- **Instrumental polarization:** unpolarized standard stars (Schmidt, Elston & Lupie 1992, AJ
+  104, 1563). It should be small: the straight-through SCT and the on-axis corrector are close
+  to symmetric. Polarized standards from the same list check the scale and angle.
+
+**Hardware notes.**
+- **Polarizer type:** dichroic film polarizers lose extinction beyond ~750 nm, where the IMX533
+  is still sensitive. Stacking each one with a UV/IR-cut filter limits the band to ~400–700 nm,
+  where they work. A wire-grid polarizer works across 400–1000 nm without the stack.
+- **Slot angles:** threaded cells end at arbitrary rotations; the calibration measures the real
+  angles, which need only be roughly 60° apart.
+- **Stack thickness:** at most 7 mm per cell.
+
+**Upgrade: dual-beam.** A Savart plate or Wollaston prism in a slot splits the beam into two
+orthogonally polarized images in the same frame. Two such slots, at 0° and 45°, give Q and U
+from simultaneous ratios, which are immune to glints, tumbling and transparency changes. That is
+how professional polarimeters work, and it suits fast, variable satellites. A snapshot
+polarization camera (a sensor with on-chip polarizers at four angles) is the other route.
+
+**Software needed** (not built yet):
+- **Filter wheel:** EFW control in the camera service, with per-slot focus offsets.
+- **Polarimetry sequence:** cycle the polarizer slots while tracking; log per-frame flux, slot
+  and time.
+- **Reduction:** Stokes parameters, rotation into the scattering plane, consistency flags.
+- **Calibration:** the twilight-sky and standard-star routines.
+
 ### Sampling and imaging profiles
 
 Lucky imaging and deconvolution recover detail down to the diffraction limit only if the
