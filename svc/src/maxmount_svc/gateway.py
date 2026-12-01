@@ -478,11 +478,23 @@ class Gateway:
             "visibility_deg": self._visibility_deg(float(alt[i_c])),
             "site": [self.settings.site.longitude_deg, self.settings.site.latitude_deg],
         }
-        # Sky path from rise to set (apparent az/el) and whether the satellite is sunlit.
+        # Sky path from rise to set (apparent az/el), whether the satellite is sunlit, and the
+        # sky at the site: [az, el, sunlit, tone, t_ns, sun_el]. Tone: 'dark' sunlit under a dark
+        # sky (Sun below -18 deg), 'twilight' sunlit in twilight, 'day' in shadow or in daylight.
         ts = np.unique(np.concatenate([np.arange(rise, set_, 5 * NS, dtype=np.int64), [set_]]))
         az, el = sat.observed(ts)
         lit = sat.sunlit(ts)
-        sky = [[round(math.degrees(a), 2), round(math.degrees(e), 2), int(bool(s))] for a, e, s in zip(az, el, lit)]
+        from .skyframe import BodyTarget
+        from .targets import Sampled
+
+        sun = Sampled(BodyTarget(self.settings.site, "sun"), rise - 120 * NS, set_ + 120 * NS, step_s=60)
+        sun_el = np.degrees(sun.observed(ts)[1])
+
+        def tone(s, se):
+            return "day" if not s or se >= -6 else "dark" if se < -18 else "twilight"
+
+        sky = [[round(math.degrees(a), 2), round(math.degrees(e), 2), int(bool(s)), tone(s, se), int(t), round(float(se), 1)]
+               for a, e, s, t, se in zip(az, el, lit, ts, sun_el)]
         n_lit = int(np.count_nonzero(lit))
         sunlit = "sunlit" if n_lit == len(ts) else "in shadow" if n_lit == 0 else "partly sunlit"
         return True, f"preview {sat.name}: {sunlit}", {"ground": ground, "sky": sky, "sunlit": sunlit}

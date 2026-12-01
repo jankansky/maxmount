@@ -3,9 +3,10 @@
 // approaches and JPL Sentry (gateway neo.py), prioritised; the selected object's ephemeris as
 // seen from the site (fetched in the background), and Go to & track. NeoAlertBanner shows on
 // every screen when an event reaches the alert level (system file neo.alert_level).
-import { html, useState, useEffect, useRef } from './vendor/preact-htm-standalone.module.js';
+import { html, useState, useEffect, useRef, useMemo } from './vendor/preact-htm-standalone.module.js';
 import { Select } from './lib/ui.js';
-import { drawSky, skyProjection } from './lib/charts.js';
+import { drawSky } from './lib/charts.js';
+import { useSkyHover, SkyTip, skyState, sunText } from './lib/skyhover.js';
 import { utc, loadPref, savePref } from './lib/util.js';
 
 const LD_KM = 384400;
@@ -90,15 +91,6 @@ export function NeoAlertBanner({ alerts, open }) {
 }
 
 // ---- screen ------------------------------------------------------------------------------------
-// The Sun's elevation -> sky state (the path's style on the sky dome).
-export function skyTone(sunEl) {
-  if (sunEl == null) return null;
-  return sunEl < -18 ? 'dark' : sunEl < -6 ? 'twilight' : 'day';
-}
-function skyToneLabel(sunEl) {
-  const t = skyTone(sunEl);
-  return `${t === 'dark' ? 'dark sky' : t === 'twilight' ? 'twilight' : 'daylight'} (Sun ${Number(sunEl).toFixed(0)}°)`;
-}
 // An interval above the mask: its dark part, or that it is in twilight / daylight only.
 function darkness(u) {
   if (u.dark?.length) {
@@ -114,11 +106,14 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
   const [list, setList] = useState(null);
   const [detail, setDetail] = useState(null);
   const [reply, setReply] = useState(null);
-  const [hover, setHover] = useState(null);  // the path point under the mouse on the sky dome
+
   const [now, setNow] = useState(Date.now());
   const skyRef = useRef(null);
   const setMinPrio = (v) => { setMinPrioState(v); savePref('neo_min', v); };
   const sel = focus;
+  const hoverPts = useMemo(() => (detail?.sky?.path || []).map((p) => ({ az: p.az_deg, el: p.el_deg,
+    lines: [`${utcDT(p.t_ns)} UTC`, `az ${p.az_deg.toFixed(1)}° el ${p.el_deg.toFixed(1)}°`, sunText(p.sun_el_deg)] })), [detail?.sky]);
+  const [hover, onSkyMove, onSkyLeave, setHover] = useSkyHover(skyRef, hoverPts);
   useEffect(() => setHover(null), [sel]);
 
   useEffect(() => {
@@ -156,29 +151,14 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
       maskEl: hello?.tracking?.horizon_min_el_deg ?? 10,
       mount: tel?.sky ? [tel.sky.az_deg, tel.sky.el_deg] : null,
       sun: tel?.sun ? [tel.sun.az_deg, tel.sun.el_deg] : null,
-      preview: s ? s.path.map((p) => [p.az_deg, p.el_deg, true, skyTone(p.sun_el_deg)]) : null,
+      preview: s ? s.path.map((p) => [p.az_deg, p.el_deg, true, skyState(p.sun_el_deg)]) : null,
       points: s ? [{ az: s.az_deg, el: s.el_deg, label: detail.event.des, sel: true }] : null,
-      mark: hover ? [hover.az_deg, hover.el_deg] : null,
+      mark: hover ? [hover.az, hover.el] : null,
       labels: ['', ''],
     });
   });
 
-  // Hovering over the path: the nearest point above the horizon within 14 px, with its time.
-  const onSkyMove = (e) => {
-    const path = detail?.sky?.path;
-    if (!path || !skyRef.current) return;
-    const rect = skyRef.current.getBoundingClientRect();
-    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
-    const P = skyProjection(skyRef.current);
-    let best = null, bd = 14 * 14;
-    for (const p of path) {
-      if (p.el_deg < -1) continue;
-      const [x, y] = P(p.az_deg, p.el_deg);
-      const d = (x - mx) ** 2 + (y - my) ** 2;
-      if (d < bd) { bd = d; best = { ...p, x, y }; }
-    }
-    setHover(best);
-  };
+  // Hovering over the path: the time, position and sky at the nearest point.
 
   const events = list?.events || [];
   const ev = detail?.event || events.find((e) => e.key === sel);
@@ -251,9 +231,8 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
             </tbody></table>`}
           <div class="neo-sky-wrap">
             <canvas ref=${skyRef} class="neo-sky" role="img" aria-label="Sky dome: the object's path over the next 24 h, now, mount"
-              onMouseMove=${onSkyMove} onMouseLeave=${() => setHover(null)}></canvas>
-            ${hover && html`<div class="sky-tip mono" role="tooltip" style=${`left:${Math.round(hover.x + 12)}px; top:${Math.round(hover.y - 10)}px`}>
-              ${utcDT(hover.t_ns)} UTC<br />az ${hover.az_deg.toFixed(1)}° el ${hover.el_deg.toFixed(1)}°<br />${skyToneLabel(hover.sun_el_deg)}</div>`}
+              onMouseMove=${onSkyMove} onMouseLeave=${onSkyLeave}></canvas>
+            <${SkyTip} hover=${hover} />
           </div>
           <span class="small">North up, east left · the path over the ephemeris (up to 24 h), above the horizon: <b>thick</b> dark sky (Sun below −18°) · thin: twilight · dotted: daylight · dot: now · ring: mount · hover for the time</span>
           <div class="toolbar">

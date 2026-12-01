@@ -219,7 +219,11 @@ def test_pass_preview(stack):
                 sky = d["sky"]
                 mask = settings.tracking.horizon_min_el_deg
                 assert abs(sky[0][1] - mask) < 0.5 and abs(sky[-1][1] - mask) < 0.5
-                assert abs(max(e for _a, e, _s in sky) - np.degrees(p.max_el)) < 0.2
+                assert abs(max(q[1] for q in sky) - np.degrees(p.max_el)) < 0.2
+                # [az, el, sunlit, tone, t_ns, sun_el]: the tone follows sunlit and the Sun.
+                for _a, _e, lit, tone, t_ns, sun_el in sky:
+                    want = "day" if not lit or sun_el >= -6 else "dark" if sun_el < -18 else "twilight"
+                    assert tone == want and p.rise_ns <= t_ns <= p.set_ns
                 assert d["sunlit"] in ("sunlit", "in shadow", "partly sunlit") and d["sunlit"] in rep["message"]
 
                 await ws.send_str(json.dumps({"type": "request", "id": 2, "op": "pass_preview", "args": {"name": "x"}}))

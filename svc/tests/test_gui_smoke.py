@@ -242,6 +242,25 @@ def test_pass_preview(gui_url, monkeypatch):
         assert "109 × 73 m" in detail and "standard -2.5" in detail or "not sunlit" in detail
         assert rows.nth(1).get_attribute("aria-selected") == "true"
         page.get_by_text("AOS to LOS").wait_for(timeout=5000)
+        # Hovering over the previewed pass gives the time, sunlit or not, and the sky at the site.
+        sky = page.locator("[aria-label='Sky'] canvas")
+        box = sky.bounding_box()
+        tip = page.locator("[aria-label='Sky']").get_by_role("tooltip")
+        found = False
+        for gy in range(2, 62, 2):
+            for gx in range(2, 62, 2):
+                page.mouse.move(box["x"] + box["width"] * gx / 64, box["y"] + box["height"] * gy / 64)
+                if tip.count():
+                    found = True
+                    break
+            if found:
+                break
+        assert found, "no pass point found under the mouse"
+        t = tip.text_content()
+        assert "UTC" in t and ("sunlit" in t or "shadow" in t) and "Sun" in t and "NaN" not in t, t
+        tb, cb = tip.bounding_box(), box
+        assert cb["x"] - 5 < tb["x"] < cb["x"] + cb["width"] + 20, (tb, cb)  # placed at the canvas, not off to the side
+        page.mouse.move(0, 0)
         # A refused Track (the test machine's clock is unknown or too poor, and the 2008 pass is
         # long over) must leave the preview in place.
         rows.nth(1).get_by_role("button", name="Track").click()

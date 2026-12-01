@@ -9,6 +9,7 @@ import { DrivesScreen } from './drives.js';
 import { SkyChartScreen } from './skychart.js';
 import { PointingScreen } from './pointing.js';
 import { NeoScreen, NeoAlertBanner } from './neo.js';
+import { useSkyHover, SkyTip, sunText } from './lib/skyhover.js';
 
 
 const STATE = {
@@ -1106,6 +1107,12 @@ function PassViews({ status, tel, hello, track, land, preview, air }) {
   // the pass being tracked, but not over some other (future) pass.
   const live = !preview || isTrackedPass(status, preview.row);
   const mapRef = useRef(null), skyRef = useRef(null);
+  // Hover over a previewed pass: time, position, sunlit or in shadow, and the sky at the site.
+  const hoverPts = useMemo(() => (!air && preview?.sky ? preview.sky.filter((p) => p.length >= 6).map((p) => ({ az: p[0], el: p[1],
+    lines: [`${new Date(Number(p[4]) / 1e6).toISOString().slice(11, 19)} UTC`, `az ${p[0].toFixed(1)}° el ${p[1].toFixed(1)}°`,
+      `${p[2] ? 'sunlit' : "in Earth's shadow"} · ${sunText(p[5])}`] })) : []), [preview, air]);
+  const [hover, onSkyMove, onSkyLeave, setHover] = useSkyHover(skyRef, hoverPts);
+  useEffect(() => setHover(null), [preview]);
   useEffect(() => {
     if (air) {
       const sel = air.selected && air.selected.icao === air.sel ? air.selected : null;
@@ -1134,7 +1141,7 @@ function PassViews({ status, tel, hello, track, land, preview, air }) {
       sun: live && tel?.sun ? [tel.sun.az_deg, tel.sun.el_deg] : null,
       preview: preview?.sky || null,
       preview2: preview?.sky2 || null,
-      mark: preview?.tca_azel || null,
+      mark: hover ? [hover.az, hover.el] : preview?.tca_azel || null,
     });
   });
   const conj = preview?.kind === 'conj';
@@ -1149,8 +1156,12 @@ function PassViews({ status, tel, hello, track, land, preview, air }) {
     </section>
     <section class="panel" aria-label="Sky">
       <div class="head"><h2>Sky</h2></div>
-      <canvas ref=${skyRef} role="img" aria-label="Sky dome: pass path, mount, target, horizon mask"></canvas>
-      <span class="small">${air ? 'North up, east left · dots: aircraft now · selected: the next 10 min if it flies straight · dashed: tracking plan · ring: mount' : html`North up, east left · selected pass: solid where sunlit, dotted in shadow${conj ? ' · thin: the other object · ✕: closest approach' : ''}${live ? ' · dashed: tracking plan · dot: Sun now' : ''} · ring: mount`}</span>
+      <div class="sky-hover-wrap">
+        <canvas ref=${skyRef} role="img" aria-label="Sky dome: pass path, mount, target, horizon mask"
+          onMouseMove=${onSkyMove} onMouseLeave=${onSkyLeave}></canvas>
+        <${SkyTip} hover=${hover} />
+      </div>
+      <span class="small">${air ? 'North up, east left · dots: aircraft now · selected: the next 10 min if it flies straight · dashed: tracking plan · ring: mount' : html`North up, east left · selected pass: <b>thick</b> sunlit under a dark sky (Sun below −18°) · thin: sunlit in twilight · dotted: in Earth's shadow or in daylight${conj ? ' · thin: the other object · ✕: closest approach' : ''}${live ? ' · dashed: tracking plan · dot: Sun now' : ''} · ring: mount${preview ? ' · hover for the time' : ''}`}</span>
     </section></div>`;
 }
 
