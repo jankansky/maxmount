@@ -364,7 +364,21 @@ then reduced.
     `BSS_ITRP`;
   - a CSV and `reduction.json`;
   - optionally one spectrum per time bin.
-- **Telluric bands** are left in (`BSS_TELL = 'None'`). **Nothing is uploaded.**
+- **Telluric bands** are left in (`BSS_TELL = 'None'`), as AVSpec asks, with no heliocentric
+  correction. **Nothing is uploaded.**
+- **AVSpec** (its technical guide v1.4): with an AAVSO obscode configured, the reduction also
+  writes `_…_avspec.fits`:
+  - **OBSERVER** is the obscode, which must match your login (ARAS wants your name there,
+    hence the two files);
+  - **JD** is the mid-exposure date;
+  - **AAV_INST** and **AAV_SITE** are your equipment and site nicknames in the AAVSO profile;
+  - ISOT dates (DATE-OBS, DATE-END) and EXPTIME, CUNIT1 = Angstrom.
+
+  Things the reduction cannot check:
+  - **OBJNAME** must be a name VSX knows;
+  - AVSpec requires **dark-subtracted** spectra, so the reduction warns when no matching dark
+    was found;
+  - the **first upload must be a standard star**, validated by hand.
 
 **In simulation:**
 - 30 frames of an A star: Hα, Hβ, Hγ and the O₂ A band fitted with 0.15 nm rms;

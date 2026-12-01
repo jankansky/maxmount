@@ -18,7 +18,7 @@ SITE = {"lat_deg": 40.0, "lon_deg": -105.0, "height_m": 1600.0}  # a made-up tes
 
 
 class _Settings:
-    spectra = SpectraSettings(observer="Test Observer", obscode="TOB", site_name="Test site")
+    spectra = SpectraSettings(observer="Test Observer", obscode="TOB", site_name="Test site", avspec_equipment="C8 SA200")
 
 
 def _wait(rec, timeout=60):
@@ -94,8 +94,19 @@ def test_reduction_to_an_aras_fits(sessions):
     assert "/_teststar_" in fit and fit.endswith("_testobserver.fit")
     data, hdr = fitsio.read(fit)
     for k in ("CRVAL1", "CDELT1", "OBJNAME", "DATE-OBS", "MID-HJD", "EXPTIME", "BSS_INST", "BSS_SITE", "BSS_RA", "BSS_DEC",
-              "BSS_LAT", "BSS_ITRP", "OBSERVER", "OBSCODE"):
+              "BSS_LAT", "BSS_ITRP", "OBSERVER", "OBSCODE", "JD", "SWCREATE"):
         assert k in hdr, k
+    assert hdr["OBSERVER"] == "Test Observer" and hdr["EXPTIME2"] == "30x0.04s"
+    # AVSpec (technical guide v1.4): the mandatory keywords, OBSERVER = the obscode, ISOT dates.
+    av = next(f for f in out["files"] if f.endswith("_avspec.fits"))
+    _, ah = fitsio.read(av)
+    for k in ("SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "CRVAL1", "CDELT1", "OBJNAME", "DATE-OBS", "DATE-END", "EXPTIME", "CUNIT1",
+              "CTYPE1", "CRPIX1", "OBSERVER", "JD", "AAV_INST", "AAV_SITE", "AAV_ITRP"):
+        assert k in ah, k
+    assert ah["OBSERVER"] == "TOB" and ah["CUNIT1"] == "Angstrom" and ah["AAV_INST"] == "C8 SA200"
+    import re
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}", ah["DATE-OBS"]) and ah["JD"] == pytest.approx(hdr["JD-MID"])
+    assert out["warnings"] == []
     assert hdr["CUNIT1"] == "Angstrom" and hdr["BUNIT"] == "Relative flux" and hdr["OBJNAME"] == "Test star"
     assert hdr["EXPTIME"] == pytest.approx(30 * 0.04)
     wl = hdr["CRVAL1"] + hdr["CDELT1"] * np.arange(len(data))
@@ -116,7 +127,8 @@ def test_reduction_to_an_aras_fits(sessions):
 def test_time_bins_and_no_standard(sessions):
     out = specreduce.reduce_session(sessions["object"], specreduce.Options(time_bin_s=0.5), _Settings())
     assert out["unit"] == "ADU/s" and "not removed" in out["response"]
-    assert len(out["time_bins"]) >= 2 and all(len(b["files"]) == 2 for b in out["time_bins"])
+    assert any("standard" in w for w in out["warnings"])
+    assert len(out["time_bins"]) >= 2 and all(len(b["files"]) == 3 for b in out["time_bins"])  # ARAS, AVSpec, CSV
 
 
 def test_standard_suggestions():

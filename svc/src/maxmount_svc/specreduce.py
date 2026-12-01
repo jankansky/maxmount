@@ -28,7 +28,10 @@ AVSpec (`mount-svc spec-reduce`, the gateway's spec_reduce, the GUI's Spectra li
      (CRVAL1, CDELT1), relative flux 1 at normalize_nm, named _object_yyyymmdd_fff_observer.fit
      as ARAS asks, with the BeSS keywords ARAS and AVSpec read (OBJNAME, DATE-OBS, MID-HJD,
      EXPTIME, BSS_INST, BSS_SITE, BSS_RA/DEC, BSS_ITRP...); a CSV; reduction.json (frames
-     used and why others were not, the dark, the lines and the response used).
+     used and why others were not, the dark, the lines and the response used). With an AAVSO
+     obscode also _..._avspec.fits for AVSpec (technical guide v1.4): OBSERVER = the obscode
+     (ARAS wants the name there), JD = mid-exposure, AAV_INST / AAV_SITE = the equipment and
+     site nicknames of the AAVSO profile. OBJNAME must be a name VSX knows.
      time_bin_s > 0 also writes one spectrum per time bin (satellites, variable objects).
 
 Telluric bands are left in (BSS_TELL = 'None') and marked in the GUI. Nothing is uploaded.
@@ -478,6 +481,11 @@ def reduce_session(session: str | Path, opts: Options | None = None, settings=No
         flux = flux / norm
     out["response"] = resp_note
     out["unit"] = unit
+    out["warnings"] = []
+    if not dark_path:
+        out["warnings"].append("no matching dark: AVSpec requires dark-subtracted spectra (take darks at this exposure, gain and format)")
+    if not opts.standard:
+        out["warnings"].append("no standard star: flux in ADU/s (the instrument response is not removed)")
     out["files"] = _write_outputs(session, meta, out, wl, flux, settings, t_mid, el, az, suffix="")
     out["spectrum"] = {"wl": [round(float(v), 2) for v in wl], "flux": [None if not np.isfinite(v) else round(float(v), 5) for v in flux]}
     if opts.time_bin_s > 0 and len(rows) > 1:
@@ -530,12 +538,13 @@ def _write_outputs(session: Path, meta: dict, out: dict, wl: np.ndarray, flux: n
     if radec is not None:
         cards += [("MID-HJD", round(_hjd(jd_mid, *radec), 6), "heliocentric"), ("BSS_RA", round(math.degrees(radec[0]), 5), "deg"),
                   ("BSS_DEC", round(math.degrees(radec[1]), 5), "deg")]
-    cards += [("EXPTIME", round(out["exposure_total_s"], 3), "total of the frames used, s"),
-              ("EXPTIME2", float(meta.get("exposure_s", 0)), "each frame, s"), ("NCOMBINE", int(out["frames_used"])),
-              ("OBSERVER", cfg.observer or "unknown")]
+    cards += [("JD", round(jd_mid, 6), "mid-exposure, UTC"),
+              ("EXPTIME", round(out["exposure_total_s"], 3), "total of the frames used, s"),
+              ("EXPTIME2", f"{int(out['frames_used'])}x{float(meta.get('exposure_s', 0)):g}s", "frames x exposure"),
+              ("NCOMBINE", int(out["frames_used"])), ("OBSERVER", cfg.observer or "unknown")]
     if cfg.obscode:
         cards.append(("OBSCODE", cfg.obscode, "AAVSO observer code"))
-    cards += [("BSS_INST", inst[:68]), ("BSS_SITE", cfg.site_name or "")]
+    cards += [("BSS_INST", inst[:68]), ("BSS_SITE", cfg.site_name or ""), ("SWCREATE", "maxmount specreduce")]
     site = meta.get("site") or {}
     if cfg.include_site and site:
         cards += [("BSS_LAT", round(site["lat_deg"], 4)), ("BSS_LONG", round(site["lon_deg"], 4)), ("BSS_ELEV", round(site.get("height_m", 0.0)))]
@@ -563,7 +572,28 @@ def _write_outputs(session: Path, meta: dict, out: dict, wl: np.ndarray, flux: n
     fits = fitsio.write(red / f"{name}.fit", data, cards)
     csv = red / f"{name}.csv"
     csv.write_text("wavelength_A,flux\n" + "\n".join(f"{w:.1f},{v:.6g}" for w, v in zip(grid, data)) + "\n")
-    return [str(fits), str(csv)]
+    files = [str(fits), str(csv)]
+    if cfg.obscode:
+        # AVSpec: OBSERVER is the AAVSO obscode (it must match the login) and the instrument
+        # and site are the nicknames of the equipment and site in the AAVSO profile.
+        av = []
+        for c in cards:
+            if c[0] == "OBSERVER":
+                av.append(("OBSERVER", cfg.obscode, "AAVSO obscode"))
+                if cfg.observer:
+                    av.append(("OBSNAME", cfg.observer))
+            elif c[0] == "OBSCODE":
+                continue
+            elif c[0] == "BSS_INST":
+                av.append(("AAV_INST", (cfg.avspec_equipment or inst)[:68], "AAVSO equipment nickname"))
+            elif c[0] == "BSS_SITE":
+                av.append(("AAV_SITE", cfg.site_name or "", "AAVSO site nickname"))
+            elif c[0] == "BSS_ITRP":
+                av.append(("AAV_ITRP", c[1], "resolving power"))
+            else:
+                av.append(c)
+        files.insert(1, str(fitsio.write(red / f"{name}_avspec.fits", data, av)))
+    return files
 
 
 def _iso(t_ns: int) -> str:

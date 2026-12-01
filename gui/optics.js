@@ -139,7 +139,8 @@ const SEQUENCE = [
   ['Object', 'Track the object, check the zero order is locked at its home, Integrate as object for the whole time on it.'],
   ['After', 'If the object\'s airmass changed by more than 0.2 or the night is long: the standard again (or a second one at another airmass).'],
   ['After', 'Darks again if the sensor temperature drifted more than 1–2 °C.'],
-  ['Reduce', 'Reduce the object with the standard: check the lines, the rms and the response, then upload the .fit to ARAS or AVSpec yourself.'],
+  ['Reduce', 'Reduce the object with the standard: check the lines, the rms and the response, then upload yourself: the .fit to ARAS, the _avspec.fits to AVSpec.'],
+  ['AVSpec', 'Name objects as VSX knows them (e.g. "T CrB"); register the equipment and site nicknames in your AAVSO profile and put them in the system file (spectra:); the first upload must be a standard star.'],
 ];
 
 function ReducedPlot({ spectrum, unit }) {
@@ -217,6 +218,7 @@ export function SpectraPanel({ send, cam, connected }) {
       <span class="small mono">${result.target} · ${result.frames_used}/${result.frames_recorded} frames (${Object.entries(result.rejected || {}).filter(([, n]) => n).map(([k, n]) => `${n} ${k}`).join(', ') || 'none dropped'})
         · R ${fmt(result.resolution, 0)} · ${wc?.lines?.length || 0} lines, rms ${fmt(wc?.rms_nm, 2)} nm (${(wc?.lines || []).map((L) => L.line).join(', ')})
         · dark: ${result.dark ? result.dark.split('/').pop() : 'none'} · response: ${result.response}
-        <br />${(result.files || []).map((f) => f.split('/').pop()).join(' · ')}</span>`}
+        <br />${(result.files || []).map((f) => f.split('/').pop()).join(' · ')}</span>
+      ${(result.warnings || []).length > 0 && html`<ul class="small problems warn">${result.warnings.map((w) => html`<li>${w}</li>`)}</ul>`}`}
   </section>`;
 }

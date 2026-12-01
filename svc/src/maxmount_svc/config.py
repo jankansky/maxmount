@@ -143,8 +143,9 @@ class SpectraSettings:
     """Reduced spectra for ARAS and AAVSO AVSpec (specreduce.py; system file spectra:). The
     FITS files carry these; nothing is uploaded: check a spectrum, then submit it yourself."""
     observer: str = ""              # name, as the database knows you
-    obscode: str = ""               # AAVSO observer code (AVSpec)
-    site_name: str = ""             # BSS_SITE, e.g. a town or observatory name
+    obscode: str = ""               # AAVSO observer code: with it an AVSpec file is written too (OBSERVER = obscode)
+    avspec_equipment: str = ""      # AVSpec: the equipment package's nickname in your AAVSO profile (AAV_INST)
+    site_name: str = ""             # BSS_SITE (and AVSpec's site: use the site nickname in your AAVSO profile)
     instrument: str = ""            # BSS_INST; empty: built from the grating, telescope and camera
     telescope: str = "C8 + Corrector IV"  # TELESCOP, and the start of BSS_INST
     include_site: bool = True       # BSS_LAT / BSS_LONG / BSS_ELEV in the FITS header (ARAS and BeSS ask for them)
