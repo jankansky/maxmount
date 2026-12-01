@@ -185,6 +185,7 @@ spectra:
   avspec_equipment: ""      # AVSpec: your equipment package's nickname in the AAVSO profile
   site_name: ""             # BSS_SITE; for AVSpec, the site's nickname in the AAVSO profile
   include_site: true
+  vsx_lookup: true          # name integrations as VSX does (VizieR's copy; sends only the object's name or position)
 
 # Cameras. dslr: a stills camera over USB through libgphoto2 (`mount-svc dslr`; the Nikon D500).
 cameras:

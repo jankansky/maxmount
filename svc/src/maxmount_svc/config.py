@@ -149,6 +149,7 @@ class SpectraSettings:
     instrument: str = ""            # BSS_INST; empty: built from the grating, telescope and camera
     telescope: str = "C8 + Corrector IV"  # TELESCOP, and the start of BSS_INST
     include_site: bool = True       # BSS_LAT / BSS_LONG / BSS_ELEV in the FITS header (ARAS and BeSS ask for them)
+    vsx_lookup: bool = True         # name integrations and OBJNAME as VSX does (VizieR's copy; only the name or position is sent)
     normalize_nm: float = 550.0     # relative flux 1 here
     clip_sigma: float = 5.0         # cosmic rays: per-pixel clipping across the frames
     min_zero_flux: float = 0.5      # frames whose zero order is fainter than this x the median are dropped (cloud)

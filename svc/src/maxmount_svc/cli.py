@@ -452,7 +452,7 @@ def _serve_camera(sys_: SystemSettings, backend, camera_id: str, data_dir: str, 
     signal.signal(signal.SIGINT, lambda *_: stop.append(1))
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     with MountClient(sys_.zenoh) as client:
-        svc = CameraService(client, backend, camera_id, data_dir, fps, wheel_id=wheel_id)
+        svc = CameraService(client, backend, camera_id, data_dir, fps, wheel_id=wheel_id, vsx_lookup=sys_.spectra.vsx_lookup)
         if save_to in svc.storage:
             svc._save_to = save_to
         cleanup = setup(client) if setup else None

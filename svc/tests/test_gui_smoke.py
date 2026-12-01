@@ -1112,6 +1112,7 @@ def test_spectra_calibration_and_reduction(gui_url, served, tmp_path, monkeypatc
     _client, settings = served
     settings.zwo.data_dir = str(tmp_path)  # the gateway finds the sessions where the camera writes them
     settings.spectra.observer = "Test Observer"
+    settings.spectra.vsx_lookup = False  # no internet in tests
     o = settings.optics
     o.filter_wheel.sim_s_per_slot = 0.05
     shots = Path(SHOTS) if SHOTS else tmp_path

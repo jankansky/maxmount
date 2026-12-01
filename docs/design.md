@@ -374,8 +374,14 @@ then reduced.
   - **AAV_INST** and **AAV_SITE** are your equipment and site nicknames in the AAVSO profile;
   - ISOT dates (DATE-OBS, DATE-END) and EXPTIME, CUNIT1 = Angstrom.
 
+  - **Names follow VSX** (`vsx.py`): an integration is named by VSX's name. The lookup goes
+    by the given name; failing that, by the target's position within 30″, so "Vega" becomes
+    "alf Lyr". The lookup uses VizieR's copy of VSX (B/vsx), because the VSX API sits behind a
+    browser challenge; only the name or the sky position is sent. If VSX can't be reached at
+    the telescope, the reduction looks again, and warns when the name is not in VSX (a very
+    new object may not be in VizieR's copy yet).
+
   Things the reduction cannot check:
-  - **OBJNAME** must be a name VSX knows;
   - AVSpec requires **dark-subtracted** spectra, so the reduction warns when no matching dark
     was found;
   - the **first upload must be a standard star**, validated by hand.

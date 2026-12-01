@@ -80,7 +80,16 @@ def test_recorded_sessions(sessions):
     assert cube.ndim == 3 and cube.shape[1] < 200 and cube.shape[2] > 2000  # cut-outs, not whole frames
 
 
-def test_reduction_to_an_aras_fits(sessions):
+def _fake_vsx(monkeypatch, tmp_path):
+    from maxmount_svc import vsx
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(vsx, "_query", lambda p, t: [{"name": "V1234 Tst", "oid": 1, "ra_deg": 0.0, "dec_deg": 0.0, "type": "CST",
+                                                      "sep_arcsec": None}] if p.get("Name") == "Test star" else [])
+
+
+def test_reduction_to_an_aras_fits(sessions, monkeypatch, tmp_path):
+    _fake_vsx(monkeypatch, tmp_path)  # the session was recorded without a VSX check: the reduction looks it up
     opts = specreduce.Options(standard=str(sessions["standard"]))
     out = specreduce.reduce_session(sessions["object"], opts, _Settings())
     assert out["frames_used"] == 30 and out["dark"] and out["stack"]["dark_frames"] == 30
@@ -91,7 +100,7 @@ def test_reduction_to_an_aras_fits(sessions):
     assert 80 < out["resolution"] < 600, out["resolution"]
     assert out["unit"] == "Relative flux" and "Vega" in out["response"]
     fit = next(f for f in out["files"] if f.endswith(".fit"))
-    assert "/_teststar_" in fit and fit.endswith("_testobserver.fit")
+    assert "/_v1234tst_" in fit and fit.endswith("_testobserver.fit") and out["vsx"]["status"] == "found"
     data, hdr = fitsio.read(fit)
     for k in ("CRVAL1", "CDELT1", "OBJNAME", "DATE-OBS", "MID-HJD", "EXPTIME", "BSS_INST", "BSS_SITE", "BSS_RA", "BSS_DEC",
               "BSS_LAT", "BSS_ITRP", "OBSERVER", "OBSCODE", "JD", "SWCREATE"):
@@ -107,7 +116,7 @@ def test_reduction_to_an_aras_fits(sessions):
     import re
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}", ah["DATE-OBS"]) and ah["JD"] == pytest.approx(hdr["JD-MID"])
     assert out["warnings"] == []
-    assert hdr["CUNIT1"] == "Angstrom" and hdr["BUNIT"] == "Relative flux" and hdr["OBJNAME"] == "Test star"
+    assert hdr["CUNIT1"] == "Angstrom" and hdr["BUNIT"] == "Relative flux" and hdr["OBJNAME"] == "V1234 Tst"
     assert hdr["EXPTIME"] == pytest.approx(30 * 0.04)
     wl = hdr["CRVAL1"] + hdr["CDELT1"] * np.arange(len(data))
     # Normalised at 550 nm; H-alpha is where it belongs.
@@ -124,10 +133,14 @@ def test_reduction_to_an_aras_fits(sessions):
     assert log["frames_used"] == 30 and log["standard"]["target"] == "Vega"
 
 
-def test_time_bins_and_no_standard(sessions):
+def test_time_bins_and_no_standard(sessions, monkeypatch, tmp_path):
+    from maxmount_svc import vsx
+
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path))
+    monkeypatch.setattr(vsx, "_query", lambda p, t: [])  # not in VSX
     out = specreduce.reduce_session(sessions["object"], specreduce.Options(time_bin_s=0.5), _Settings())
     assert out["unit"] == "ADU/s" and "not removed" in out["response"]
-    assert any("standard" in w for w in out["warnings"])
+    assert any("standard" in w for w in out["warnings"]) and any("not a VSX name" in w for w in out["warnings"])
     assert len(out["time_bins"]) >= 2 and all(len(b["files"]) == 3 for b in out["time_bins"])  # ARAS, AVSpec, CSV
 
 

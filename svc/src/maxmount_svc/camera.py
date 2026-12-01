@@ -367,8 +367,9 @@ class GphotoBackend:
 # -- the service ----------------------------------------------------------------------------------
 class CameraService:
     def __init__(self, client, backend, camera_id: str = "dslr", data_dir: str | Path = "~/maxmount-data",
-                 liveview_fps: float = 8.0, wheel_id: str | None = None):
+                 liveview_fps: float = 8.0, wheel_id: str | None = None, vsx_lookup: bool = False):
         self.client = client
+        self.vsx_lookup = vsx_lookup  # name spectrum integrations as VSX does (vsx.py; needs the internet)
         self.wheel_id = wheel_id      # filterwheel/<id>: a grating in the beam switches on spectrum mode
         self._filter = ""
         self._wheel_key = None
@@ -539,7 +540,14 @@ class CameraService:
         target = a.name or (svc.target_name if svc is not None else "") or ""
         if kind in ("object", "standard") and not target:
             return False, "name the object (or track it with the mount)"
-        meta = {"target": target, "filter": filt, "camera_id": self.id}
+        given, vinfo = target, {"status": "not checked"}
+        if kind in ("object", "standard") and self.vsx_lookup:
+            from . import vsx
+
+            vinfo = vsx.resolve_target(target, svc)
+            if vinfo.get("status") == "found":
+                target = vinfo["name"]
+        meta = {"target": target, "target_given": given, "vsx": vinfo, "filter": filt, "camera_id": self.id}
         if svc is not None:
             if svc.target_name:  # where the mount points (airmass, RA/Dec in the reduced FITS)
                 meta["mount"] = {"target": svc.target_name, "kind": svc.target_kind, "az_deg": svc.target_az_deg,
@@ -561,6 +569,11 @@ class CameraService:
             self._integ_rec = rec
         limits = [f"{a.max_s:g} s" if a.max_s else "", f"{a.max_frames} frames" if a.max_frames else ""]
         msg = f"{kind} integration: recording to {rec.dir.name} ({' or '.join(x for x in limits if x) or 'until stopped'})"
+        if kind in ("object", "standard"):
+            st = vinfo.get("status")
+            msg += (f"; VSX name {target}" + (f" (for {given})" if given != target else "") if st == "found" else
+                    f"; '{given}' not found in VSX: AVSpec needs a VSX name" if st == "not found" else
+                    "; VSX not reachable: the name is checked again when reducing" if st == "offline" else "")
         self._set(message=msg)
         return True, msg
 

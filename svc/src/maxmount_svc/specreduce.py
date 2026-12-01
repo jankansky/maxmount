@@ -482,6 +482,21 @@ def reduce_session(session: str | Path, opts: Options | None = None, settings=No
     out["response"] = resp_note
     out["unit"] = unit
     out["warnings"] = []
+    # OBJNAME: VSX's name. Resolved when the integration started; again here if VSX could
+    # not be reached then (or for sessions recorded before).
+    vinfo = meta.get("vsx") or {"status": "not checked"}
+    if vinfo.get("status") != "found" and cfg.vsx_lookup:
+        from . import vsx
+
+        rd = _radec(meta, t_mid, el, az)
+        vinfo = vsx.resolve(meta.get("target_given") or meta.get("target", ""),
+                            math.degrees(rd[0]) if rd else None, math.degrees(rd[1]) if rd else None)
+    out["vsx"] = vinfo
+    if vinfo.get("status") == "found":
+        out["target"] = vinfo["name"]
+    else:
+        out["warnings"].append(f"'{out['target']}' is not a VSX name ({vinfo.get('status')}): AVSpec will reject OBJNAME "
+                               "(name the integration as VSX does)")
     if not dark_path:
         out["warnings"].append("no matching dark: AVSpec requires dark-subtracted spectra (take darks at this exposure, gain and format)")
     if not opts.standard:
@@ -530,7 +545,7 @@ def _write_outputs(session: Path, meta: dict, out: dict, wl: np.ndarray, flux: n
     gm = meta["grating"]
     cam = str(meta.get("camera", "")).replace("ZWO ", "").replace(" (simulated)", "")
     inst = cfg.instrument or f"{cfg.telescope}, {gm.get('name', 'grating')} {gm['lines_per_mm']:g} l/mm at {gm['distance_mm']:g} mm, {cam}"
-    obj = meta.get("target") or "object"
+    obj = out.get("target") or meta.get("target") or "object"
     cards = [("CRVAL1", float(grid[0]), "wavelength of the first pixel"), ("CDELT1", float(step), "Angstrom per pixel"),
              ("CRPIX1", 1.0), ("CTYPE1", "Wavelength"), ("CUNIT1", "Angstrom"), ("BUNIT", out["unit"]),
              ("OBJNAME", obj), ("OBJECT", obj), ("DATE-OBS", _iso(out["t_start_ns"]), "start, UTC"),

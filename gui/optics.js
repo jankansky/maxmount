@@ -140,7 +140,7 @@ const SEQUENCE = [
   ['After', 'If the object\'s airmass changed by more than 0.2 or the night is long: the standard again (or a second one at another airmass).'],
   ['After', 'Darks again if the sensor temperature drifted more than 1–2 °C.'],
   ['Reduce', 'Reduce the object with the standard: check the lines, the rms and the response, then upload yourself: the .fit to ARAS, the _avspec.fits to AVSpec.'],
-  ['AVSpec', 'Name objects as VSX knows them (e.g. "T CrB"); register the equipment and site nicknames in your AAVSO profile and put them in the system file (spectra:); the first upload must be a standard star.'],
+  ['AVSpec', 'Integrations take VSX\'s name automatically (Vega becomes alf Lyr); if VSX does not know the object, rename it by hand. Register the equipment and site nicknames in your AAVSO profile and put them in the system file (spectra:); the first upload must be a standard star.'],
 ];
 
 function ReducedPlot({ spectrum, unit }) {
