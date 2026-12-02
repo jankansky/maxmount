@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 extern "C" {
@@ -59,6 +60,7 @@ std::string hex32(std::uint32_t v) {
 }  // namespace
 
 struct SoemFieldbus::Impl {
+    std::mutex sdo_mu;  // service SDOs come from more than one non-RT thread
     explicit Impl(SoemConfig c) : cfg(std::move(c)) {
         for (const auto& d : cfg.drives) codecs.emplace_back(d.descriptor);
         inputs.resize(cfg.drives.size());
@@ -337,12 +339,25 @@ std::optional<std::uint32_t> SoemFieldbus::read_sdo(std::size_t drive, std::uint
     }
     std::uint8_t buf[4] = {};
     int size = static_cast<int>(bytes);
+    std::lock_guard lock(impl_->sdo_mu);
     const int wkc = ecx_SDOread(&impl_->ctx, impl_->slave_of(drive), index, subindex, FALSE, &size, buf,
                                 EC_TIMEOUTRXM);
     if (wkc <= 0 || size <= 0 || size > 4) return std::nullopt;
     std::uint32_t v = 0;
     for (int i = 0; i < size; ++i) v |= static_cast<std::uint32_t>(buf[i]) << (8 * i);
     return v;
+}
+bool SoemFieldbus::write_sdo(std::size_t drive, std::uint16_t index, std::uint8_t subindex, std::uint32_t value,
+                             std::size_t bytes) {
+    if (!impl_->opened || drive >= impl_->cfg.drives.size() || (bytes != 1 && bytes != 2 && bytes != 4)) {
+        return false;
+    }
+    std::uint8_t buf[4] = {};
+    write_le(buf, value, bytes);
+    std::lock_guard lock(impl_->sdo_mu);
+    const int wkc = ecx_SDOwrite(&impl_->ctx, impl_->slave_of(drive), index, subindex, FALSE, static_cast<int>(bytes),
+                                 buf, EC_TIMEOUTRXM);
+    return wkc > 0;
 }
 const std::string& SoemFieldbus::last_error() const { return impl_->error; }
 

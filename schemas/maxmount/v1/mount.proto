@@ -36,6 +36,7 @@ message MountCommand {
     Excite excite = 6;
     StopExcitation stop_excitation = 7;
     SimServo sim_servo = 8;
+    Sdo sdo = 9;
   }
 }
 
@@ -87,6 +88,20 @@ message SimServo {
   repeated BiquadCoeffs filters = 6;
   bool speed_on_load = 7;  // speed feedback from the load encoder (default: the motor encoder)
 }
+// Service access to one drive object by SDO (mailbox), e.g. the Technosoft drive-memory
+// objects 0x2064 / 0x2065 / 0x2066 that read and write the drive's filters and gains. Handled
+// on mount-rt's non-real-time side; the reply carries the value read. mount-rt allows only the
+// objects the axis's drive descriptor lists under service_sdo, with their conditions (e.g.
+// writes only while the axis is not enabled, the memory-address register only for data memory).
+message Sdo {
+  string axis = 1;      // required
+  uint32 index = 2;
+  uint32 subindex = 3;
+  uint32 size = 4;      // bytes: 1, 2 or 4
+  bool write = 5;
+  uint32 value = 6;     // write: the value (little-endian, low `size` bytes)
+}
+
 message BiquadCoeffs {
   double b0 = 1;
   double b1 = 2;
@@ -100,6 +115,8 @@ message BiquadCoeffs {
 message CommandReply {
   bool accepted = 1;
   string message = 2;
+  bool has_value = 3;   // Sdo read: the value read
+  uint32 value = 4;
 }
 
 enum DriveState {

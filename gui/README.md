@@ -360,6 +360,13 @@ For commissioning and maintenance.
       it, so the drive's acceleration feedforward does not ask for more torque than it has. Gives
       the inertia and the low modes.
     - *High band (flat)*: 100–450 Hz at about 1.5″, for structural modes.
+    - *High band, notches off*: 100–480 Hz at 0.75″, with the drive's notches bypassed and its
+      gains scaled ×0.5 for the measurement, then restored. This shows the modes the notches
+      hide (to re-centre them after a payload change). **Notches off** works with any preset.
+      It needs the drive descriptor's memory map to be verified (`hardware/commissioning.md`).
+  - **Read drive filters:** the BiQuads (type, frequency, Q) and the gains KPP/KIP/KPS/KIS as the
+    drive's memory holds them, read only. After an interrupted notches-off measurement it offers
+    **Restore filters**.
   - **Plant plot:** torque → position for each encoder, as |G|·ω²·J, which is 0 dB for a rigid
     body. Peaks are resonances; dips are antiresonances. Poorly measured points are drawn faint:
     those that scatter between periods, those where the drive's torque drops out (its own notch
@@ -368,7 +375,7 @@ For commissioning and maintenance.
     It includes the drive's feedforward, so it is not the feedback loop gain.
   - **Results:** the inertia, a table of modes, and suggested notches as BiQuad coefficients in
     the iPOS layout (A1, A2, B0, B1, B2 as the drive stores them). Nothing is written to the
-    drive.
+    drive except, with *notches off*, for the length of the measurement.
   - **Warnings:** a torque that sits at its peak means the drive was limiting; lower the
     amplitude or the corner.
   - **Storage:** each result is saved in `~/.local/state/maxmount/ident/` and can be reloaded

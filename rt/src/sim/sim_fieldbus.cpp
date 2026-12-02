@@ -2,7 +2,9 @@
 #include "maxmount/sim/sim_fieldbus.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <thread>
 
 namespace maxmount::sim {
 
@@ -149,7 +151,7 @@ void SimCia402Drive::publish(std::int8_t mode) noexcept {
 }
 
 SimFieldbus::SimFieldbus(std::size_t drive_count, double cycle_s, SimDriveParams params)
-    : cycle_s_(cycle_s), outputs_(drive_count) {
+    : cycle_s_(cycle_s), outputs_(drive_count), mem_(drive_count) {
     drives_.reserve(drive_count);
     for (std::size_t i = 0; i < drive_count; ++i) drives_.emplace_back(params);
 }
@@ -168,6 +170,58 @@ bool SimFieldbus::send() {
     }
     ++stats_.cycles;
     return true;
+}
+
+void SimFieldbus::set_plant(std::size_t i, const SimPlantParams& p) {
+    drives_.at(i).set_plant(p, cycle_s_);
+    SimServoUpdate u;
+    u.kp_pos = p.kp_pos;
+    u.kv = p.kv;
+    u.ki_speed = p.ki_speed;
+    u.accel_ff = p.accel_ff * p.inertia;
+    u.speed_on_load = p.speed_on_load;
+    u.n_filters = static_cast<int>(std::min<std::size_t>(p.filters.size(), SimServoUpdate::kMaxFilters));
+    for (int k = 0; k < u.n_filters; ++k) u.filters[k] = p.filters[k];
+    std::lock_guard lock(mem_mu_);
+    mem_[i] = std::make_unique<SimDriveMemory>(u);
+}
+
+bool SimFieldbus::request_servo(std::size_t i, const SimServoUpdate& u) {
+    if (i >= drives_.size() || !drives_[i].request_servo(u)) return false;
+    std::lock_guard lock(mem_mu_);
+    if (mem_[i]) mem_[i]->rebase(u);
+    return true;
+}
+
+std::optional<std::uint32_t> SimFieldbus::read_sdo(std::size_t drive, std::uint16_t index, std::uint8_t subindex,
+                                                   std::size_t bytes) {
+    if (drive >= drives_.size()) return std::nullopt;
+    if (index == 0x603F && subindex == 0) return drives_[drive].error_code();
+    std::lock_guard lock(mem_mu_);
+    if (!mem_[drive]) return std::nullopt;
+    return mem_[drive]->read_sdo(index, subindex, bytes);
+}
+
+bool SimFieldbus::write_sdo(std::size_t drive, std::uint16_t index, std::uint8_t subindex, std::uint32_t value,
+                            std::size_t bytes) {
+    if (drive >= drives_.size()) return false;
+    SimServoUpdate u;
+    {
+        std::lock_guard lock(mem_mu_);
+        if (!mem_[drive]) return false;
+        bool changed = false;
+        if (!mem_[drive]->write_sdo(index, subindex, value, bytes, changed)) return false;
+        if (!changed) return true;
+        u = mem_[drive]->servo();
+    }
+    // The plant takes one update per cycle: wait for the previous one (an SDO takes longer
+    // than a cycle on a real drive too).
+    for (int tries = 0; tries < 200; ++tries) {
+        if (drives_[drive].request_servo(u)) return true;
+        if (!running_) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return false;
 }
 
 }  // namespace maxmount::sim

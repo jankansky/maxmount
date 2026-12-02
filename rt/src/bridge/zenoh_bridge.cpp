@@ -78,12 +78,28 @@ struct ZenohBridge::Impl {
         ++stats.trajectories;
     }
 
-    std::pair<bool, std::string> handle_command(const zenoh::Query& query) {
+    SdoReply handle_query(const zenoh::Query& query) {
         const auto payload = query.get_payload();
-        if (!payload) return {false, "MountCommand: empty query payload"};
+        if (!payload) return {false, "MountCommand: empty query payload", std::nullopt};
         const std::vector<std::uint8_t> bytes = payload->get().as_vector();
         Decoded d = decode_command(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
                                    opt.axis_names);
+        if (d.ok() && d.is_sdo) {
+            if (!opt.accept_commands) return {false, opt.reject_reason, std::nullopt};
+            if (!opt.sdo) return {false, "Sdo: not available", std::nullopt};
+            TelemetrySample last_copy;
+            {
+                std::lock_guard lock(mu);
+                last_copy = last;
+            }
+            // Outside the lock: a mailbox transfer takes milliseconds.
+            return opt.sdo(d.sdo_axis, d.sdo, last_copy);
+        }
+        auto r = handle_command(std::move(d));
+        return {r.first, r.second, std::nullopt};
+    }
+
+    std::pair<bool, std::string> handle_command(Decoded d) {
         if (!d.ok()) return {false, d.error};
         if (!opt.accept_commands) return {false, opt.reject_reason};
         if (d.is_sim_servo) {
@@ -110,22 +126,22 @@ struct ZenohBridge::Impl {
     }
 
     void on_query(const zenoh::Query& query) {
-        std::pair<bool, std::string> r{false, "internal error"};
+        SdoReply r{false, "internal error", std::nullopt};
         try {
-            r = handle_command(query);
+            r = handle_query(query);
         } catch (const std::exception& e) {
-            r = {false, std::string("internal error: ") + e.what()};
+            r = {false, std::string("internal error: ") + e.what(), std::nullopt};
         }
         {
             std::lock_guard lock(mu);
-            if (r.first) {
+            if (r.ok) {
                 ++stats.commands;
             } else {
                 reject_locked();
             }
         }
         try {
-            query.reply(zenoh::KeyExpr(key("mount/cmd")), zenoh::Bytes(encode_reply(r.first, r.second)));
+            query.reply(zenoh::KeyExpr(key("mount/cmd")), zenoh::Bytes(encode_reply(r.ok, r.message, r.value)));
         } catch (const std::exception&) {
             // The querier may be gone; nothing else to do.
         }

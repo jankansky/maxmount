@@ -213,3 +213,30 @@ TEST(DriveDescriptor, SplitsMappingAcrossPdosAtBitLimit) {
     too_big.max_pdo_bits = 16;  // a 32-bit entry can never fit
     EXPECT_NE(validate(too_big), "");
 }
+
+TEST(ServiceSdo, ParsedAndChecked) {
+    const DriveDescriptor d = config::parse_drive_descriptor(R"(
+descriptor_version: 1
+profile: cia402
+pdo_mapping: {configure: false}
+service_sdo:
+  - {index: 0x2064, size: 4, access: rw, mask: 0x0C, equals: 0x04}
+  - {index: 0x2065, size: 4, access: w, disabled_only: true}
+  - {index: 0x2066, size: 4, access: r}
+)");
+    ASSERT_EQ(d.service_sdo.size(), 3u);
+    // The address register: data memory only.
+    EXPECT_EQ(check_service_sdo(d, 0x2064, 0, 4, true, 0xBF000085, true), "");
+    EXPECT_NE(check_service_sdo(d, 0x2064, 0, 4, true, 0xBF000089, false), "");  // EEPROM
+    EXPECT_NE(check_service_sdo(d, 0x2064, 0, 4, true, 0xBF000081, false), "");  // program memory
+    EXPECT_EQ(check_service_sdo(d, 0x2064, 0, 4, false, 0, true), "");
+    // Data writes only with the axis disabled.
+    EXPECT_NE(check_service_sdo(d, 0x2065, 0, 4, true, 1, true), "");
+    EXPECT_EQ(check_service_sdo(d, 0x2065, 0, 4, true, 1, false), "");
+    EXPECT_NE(check_service_sdo(d, 0x2065, 0, 4, false, 0, false), "");  // write-only
+    EXPECT_EQ(check_service_sdo(d, 0x2066, 0, 4, false, 0, true), "");
+    EXPECT_NE(check_service_sdo(d, 0x2066, 0, 4, true, 0, false), "");  // read-only
+    EXPECT_NE(check_service_sdo(d, 0x2066, 0, 2, false, 0, false), "");  // wrong size
+    EXPECT_NE(check_service_sdo(d, 0x2067, 0, 4, true, 0, false), "");   // not listed
+    EXPECT_NE(check_service_sdo(d, 0x6040, 0, 2, true, 0, false), "");
+}

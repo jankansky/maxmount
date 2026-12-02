@@ -465,7 +465,10 @@ def run(results: list[dict], fs: float, current: dict | None, pm: float = 45, gm
         f_max: float | None = None, delay_samples: float = 1.0, quant: dict | None = None,
         noise_max: float | None = None) -> dict:
     """Fit, check against the current controller (if known), design, compare. quant: encoder
-    resolution in rad per count {motor, load}; noise_max: allowed rms torque noise."""
+    resolution in rad per count {motor, load}; noise_max: allowed rms torque noise. A
+    measurement taken with the drive's notches bypassed (its 'drive_changes', drivemem.py) is
+    checked against the controller that ran then: the current one without those notches and
+    with the gains scaled."""
     pl = fit_plant(results)
     out: dict = {"axis": results[0]["axis"], "fs_hz": fs, "plant": asdict(pl), "quant": quant or {},
                  "targets": {"phase_margin_deg": pm, "gain_margin_db": gm, "ms_db": ms_db, "crossover_max_hz": fs / 8,
@@ -473,11 +476,29 @@ def run(results: list[dict], fs: float, current: dict | None, pm: float = 45, gm
     if current:
         cur = Controller.from_dict({**current, "delay_samples": delay_samples})
         out["current"] = {"controller": _ctl_dict(cur, fs), **evaluate(pl, cur, fs, quant=quant)}
-        out["model_check"] = model_check(pl, cur, results, fs)
+        ran = measured_with(current, next((r for r in results if "closed_loop" in r), {}))
+        out["model_check"] = model_check(pl, Controller.from_dict({**ran, "delay_samples": delay_samples}), results, fs)
+        if ran is not current:
+            out["model_check"]["controller"] = "the current one with its notches bypassed and the gains scaled"
+
     keep = hidden_notches(results, pl, current)
     out["kept_notches"] = keep
     out["proposed"] = design(pl, fs, pm, gm, ms_db, f_max, delay_samples, quant, noise_max, keep)
     return out
+
+
+def measured_with(current: dict, result: dict) -> dict:
+    """The controller a measurement ran with: `current`, unless the measurement bypassed notches
+    and scaled the gains (drivemem.NotchesOff): then without the notches near the bypassed
+    frequencies (2 %) and with kp_pos and kv scaled (the PI corners stay: KIS and KIP scale too)."""
+    ch = (result or {}).get("drive_changes")
+    if not ch:
+        return current
+    off = [float(b["freq_hz"]) for b in ch.get("bypassed", []) if b.get("freq_hz")]
+    keep = [f for f in current.get("filters") or []
+            if not (f.get("type") == "notch" and any(abs(float(f["freq_hz"]) / x - 1) < 0.02 for x in off))]
+    k = float(ch.get("gain_scale", 1.0))
+    return {**current, "filters": keep, "kp_pos": float(current.get("kp_pos", 0)) * k, "kv": float(current.get("kv", 0)) * k}
 
 
 def apply_to_sim(client, axis: str, controller: dict, inertia: float, fs: float) -> tuple[bool, str]:

@@ -79,6 +79,12 @@ public:
                                                   std::uint8_t /*subindex*/, std::size_t /*bytes*/) {
         return std::nullopt;
     }
+    // Non-RT: writes a CoE object (1, 2 or 4 bytes). Same threading as read_sdo. False on
+    // failure or if the backend has no mailbox.
+    virtual bool write_sdo(std::size_t /*drive*/, std::uint16_t /*index*/, std::uint8_t /*subindex*/,
+                           std::uint32_t /*value*/, std::size_t /*bytes*/) {
+        return false;
+    }
 };
 
 }  // namespace maxmount

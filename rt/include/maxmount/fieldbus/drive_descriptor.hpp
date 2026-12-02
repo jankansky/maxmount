@@ -66,6 +66,20 @@ struct ErrorRegister {
     std::string decode;
 };
 
+// An object a client may read or write through mount-rt's Sdo command (service access, e.g.
+// the drive's filters and gains). A write must satisfy (value & mask) == equals when mask is
+// set, and with disabled_only the axis must not be enabled (power stage off).
+struct ServiceSdo {
+    std::uint16_t index = 0;
+    std::uint8_t subindex = 0;
+    std::uint8_t size = 4;  // bytes
+    bool read = false;
+    bool write = false;
+    std::uint32_t mask = 0;
+    std::uint32_t equals = 0;
+    bool disabled_only = false;
+};
+
 struct DriveDescriptor {
     std::string vendor;
     std::string model;
@@ -86,7 +100,12 @@ struct DriveDescriptor {
     std::vector<PdoEntry> tx_pdo;  // drive -> master, in process-image order
     std::vector<SdoWrite> startup_sdo;
     std::optional<ErrorRegister> error_register;
+    std::vector<ServiceSdo> service_sdo;
 };
+
+// Why a service SDO access is not allowed (empty = allowed).
+std::string check_service_sdo(const DriveDescriptor& d, std::uint16_t index, std::uint8_t subindex,
+                              std::uint8_t size, bool write, std::uint32_t value, bool axis_enabled);
 
 // Returns an empty string if the descriptor is usable, otherwise a description of the problem.
 std::string validate(const DriveDescriptor& d);

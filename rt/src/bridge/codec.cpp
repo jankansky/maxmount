@@ -201,6 +201,26 @@ Decoded decode_command(std::string_view bytes, const std::vector<std::string>& a
             }
             return d;
         }
+        case pb::MountCommand::kSdo: {
+            const pb::Sdo& q = m.sdo();
+            const int idx = axis_index(q.axis(), axis_names, false);
+            if (idx < 0) {
+                d.error = "Sdo: unknown axis '" + q.axis() + "'";
+                return d;
+            }
+            if (q.index() > 0xFFFF || q.subindex() > 0xFF || (q.size() != 1 && q.size() != 2 && q.size() != 4)) {
+                d.error = "Sdo: index must be 16-bit, subindex 8-bit and size 1, 2 or 4 bytes";
+                return d;
+            }
+            d.is_sdo = true;
+            d.sdo_axis = idx;
+            d.sdo.index = static_cast<std::uint16_t>(q.index());
+            d.sdo.subindex = static_cast<std::uint8_t>(q.subindex());
+            d.sdo.size = static_cast<std::uint8_t>(q.size());
+            d.sdo.write = q.write();
+            d.sdo.value = q.value();
+            return d;
+        }
         case pb::MountCommand::kStopExcitation:
             c.type = CommandType::StopExcitation;
             axis = m.stop_excitation().axis();
@@ -219,10 +239,14 @@ Decoded decode_command(std::string_view bytes, const std::vector<std::string>& a
     return d;
 }
 
-std::string encode_reply(bool accepted, const std::string& message) {
+std::string encode_reply(bool accepted, const std::string& message, std::optional<std::uint32_t> value) {
     pb::CommandReply r;
     r.set_accepted(accepted);
     r.set_message(message);
+    if (value) {
+        r.set_has_value(true);
+        r.set_value(*value);
+    }
     return r.SerializeAsString();
 }
 

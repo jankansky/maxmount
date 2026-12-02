@@ -167,6 +167,18 @@ def test_drives_screen(gui_url):
         assert 0.45 < j < 0.65, text
         assert fr.locator("canvas").count() == 2
         assert fr.get_by_label("Earlier measurements").count() == 1
+        # The drive's filters as its (simulated) memory holds them, then a measurement with
+        # them bypassed: the result says so, and the filters are back afterwards.
+        fr.get_by_role("button", name="Read drive filters").click()
+        page.wait_for_function("() => document.querySelector('.drivefilters table')?.textContent.includes('notch')", timeout=15000)
+        assert "211" in fr.locator(".drivefilters").text_content()
+        fr.get_by_label("Notches off").check()
+        fr.get_by_role("button", name="Measure").click()
+        page.wait_for_function("() => document.querySelector(\"[aria-label='Frequency response'] .identresult\")?.textContent.includes('bypassed')", timeout=90000)
+        fr.get_by_label("Notches off").uncheck()
+        fr.get_by_role("button", name="Read drive filters").click()
+        page.wait_for_function("() => (document.querySelector('.drivefilters table')?.textContent.match(/notch/g) || []).length === 3", timeout=15000)
+        assert "Restore filters" not in fr.text_content()
         # Controller design from that measurement, then tried in the simulated drive.
         des = fr.locator("[aria-label='Controller design']")
         des.get_by_role("button", name="Design").click()

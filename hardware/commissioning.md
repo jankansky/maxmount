@@ -16,13 +16,28 @@ the values to enter, and this sheet collects them.
   table, p. 39;
 - Teknic Hudson motor user manual, rev. 1.24 (`vendor/teknic/`, not in git): Molex pinout p. 10,
   Hall signalling p. 17, part-number key p. 22, NEMA 23 table p. 23;
-- iPOS4808 BX-CAT Technical Reference (P091.027): connectors J2, J3 and J4.
+- iPOS4808 BX-CAT/-STO Technical Reference (P091.027 BX-CAT, `vendor/technosoft/`): connectors
+  J2, J3, J4 and J8;
+- iPOS CoE Programming (P091.064): drive-memory objects 0x2064 to 0x2067, EoE.
 
 **Before you start:**
 - **Drive revision:** the drives report themselves as "iPOS4808 BX-CAT v10" (hardware v10,
   p/n P027.214.E221). In EasyMotion use *New → iPOS Drives → iPOS4808 → iPOS4808 BX-CAT → v10*.
-- **Configuration link:** EasyMotion talks to the drive over its serial/USB link while EtherCAT
-  is idle (mount-rt stopped: `tools/mm stop rt`).
+- **Configuration link:** EasyMotion talks to the drive over RS-232 while EtherCAT is idle
+  (mount-rt stopped: `tools/mm stop rt`). Each drive has its own port, **J8**: a 2×2 Molex
+  Micro-Fit (housing 43025-0400, crimp pins 43030-0007). BX-CAT manual, Figure 3.26 and §3.6.18:
+
+  | J8 pin | Signal | PC DB-9 |
+  |---|---|---|
+  | 1 | 232Tx (drive transmits) | 2 (RxD) |
+  | 3 | 232Rx (drive receives) | 3 (TxD) |
+  | 2, 4 | GND | 5 |
+
+  The levels are true RS-232 (TIA/EIA-232-C, 9600 to 115200 baud), so use a USB-to-RS-232
+  adapter, not a TTL one. Use a 3-wire shielded cable with the shield at both ends and GND as
+  its own wire. Power the drive off before plugging or unplugging J8, and earth the drive
+  separately from the PC. EasyMotion can also connect over EtherCAT (EoE, P091.064 §16.5), but
+  only through a master that routes it, such as TwinCAT; mount-rt's SOEM master doesn't.
 - **After a successful setup:** save the project into `hardware/easymotion/bx-cat-f515/<axis>/`
   so it is versioned like the old ones.
 
@@ -155,10 +170,24 @@ must make motor and load agree).
 
 ## After commissioning, in maxmount
 
-**1. Check the setup over EtherCAT.** With mount-rt running, read a few setup variables through
-objects 0x2064/0x2066 and compare them with EasyMotion. For example SLPER (0x0251) should be 20,
-and the BiQuad block starts at 0xBF00. This confirms the memory map that writing tuned gains
-from maxmount will rely on.
+**1. Drive memory map.** maxmount reads the drive's BiQuad filters and loop gains from its
+data memory (objects 0x2064/0x2066, P091.064 §16.2) and, for a notches-off measurement, writes
+them. The CoE manual does not list the variables' addresses: they depend on the firmware. The
+descriptor `config/drives/technosoft_ipos4808_bx_cat*.yaml` (`memory:`) carries the archived
+F514I addresses with `verified: false`, which allows reading only. To verify them:
+- In EasyMotion, with the BX-CAT setup open, export it (or open the project's
+  `parameters.cfg`) and compare the addresses of `IQREF_BQ_INI`, `BQ1A1_F`, `KPP`, `KIP`, `KPS`
+  and `KIS` with the descriptor's `biquad_count`, `biquad_base` and `gains`. Alternatively, type
+  `?KPS` and so on in its Command Interpreter.
+- With mount-rt running, use **Drives → Frequency response → Read drive filters** for each axis.
+  It should list the notches and low-pass of the setup (az: 211, 369 and 422 Hz notches; el: a
+  400 Hz low-pass) and gains equal to the setup's. Garbage, unstable filters or a wrong count
+  mean the addresses differ.
+- If both agree, correct any addresses and set `verified: true`.
+
+mount-rt allows only data memory, never EEPROM or program memory, and writes only while the
+axis is disabled (the descriptor's `service_sdo` list). Changes stay in RAM: a drive reset or
+power cycle reloads the setup from EEPROM.
 
 **2. Fill in `config/systems/maxmount-reference/system.yaml`:**
 - `counts_per_rev` for each axis, in drive position units per load revolution:
@@ -176,3 +205,20 @@ from maxmount will rely on.
 
 **3. Measure each axis** (Drives → Frequency response). The inertia should come out near the
 values above (az 0.544 kg·m² with the old payload). Then use **Design**.
+
+**After a payload change** the resonances move: added inertia on the elevation side lowers them,
+f ∝ √(k/J). A drive notch removes the torque at its own frequency, so a mode under a notch shows
+only as a torque dropout. Design then keeps that notch where it is and cannot re-centre it. A
+mode that has moved out of the notch's deep band appears beside it and gets a new notch. To see
+under the notches, use the preset **High band, notches off**, or tick **Notches off**:
+- maxmount disables the axis, sets each notch to pass-through (b0 = 1, the rest 0; low-passes
+  stay) and scales KPP, KIP, KPS and KIS by the chosen factor (0.5), so the loop stays stable
+  without the notches;
+- it enables the axis, measures, disables it, writes back every word, reads them back to check,
+  and enables the axis again;
+- what was there is saved first (`~/.local/state/maxmount/drive/<axis>-restore.json`). If the
+  measurement is interrupted, **Read drive filters** shows **Restore filters**, or reset the drive.
+
+Use a small amplitude (the preset's 0.75″): nothing holds the torque at the modes down any more.
+Design then models such a measurement with the controller that actually ran, and places the
+notches on the modes it finds.

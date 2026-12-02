@@ -17,3 +17,22 @@ sim:
   velocity_tau_s: 0.002
   servo_substeps: 10
   following_error_limit_counts: 200000
+
+# Service SDO access and drive memory as on the Technosoft drives (see
+# technosoft_ipos4808_bx_cat.yaml): mount-rt's simulated drive emulates 0x2064 / 0x2065 /
+# 0x2066 with these addresses (rt/include/maxmount/sim/sim_memory.hpp), so the simulated
+# gains and BiQuads can be read and changed like the real ones. Gains: 0x4000 = the
+# configured simulated servo.
+service_sdo:
+  - {index: 0x2064, size: 4, access: rw, mask: 0x0000000C, equals: 0x00000004}
+  - {index: 0x2065, size: 4, access: w, disabled_only: true}
+  - {index: 0x2066, size: 4, access: r}
+memory:
+  verified: true           # the simulator implements exactly these
+  firmware: simulated
+  biquad_count: 0x080D
+  biquad_base: 0xBF00
+  biquad_stride: 0x0C
+  biquad_max: 10
+  biquad_fs_hz: 1000
+  gains: {KPP: 0x025E, KIP: 0x0260, KPS: 0x0267, KIS: 0x0269}

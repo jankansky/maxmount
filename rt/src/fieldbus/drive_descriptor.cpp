@@ -225,4 +225,24 @@ void PdoCodec::decode(const std::uint8_t* src, Cia402Inputs& in) const noexcept 
     }
 }
 
+std::string check_service_sdo(const DriveDescriptor& d, std::uint16_t index, std::uint8_t subindex,
+                              std::uint8_t size, bool write, std::uint32_t value, bool axis_enabled) {
+    char obj[24];
+    std::snprintf(obj, sizeof(obj), "0x%04X:%02X", index, subindex);
+    for (const ServiceSdo& e : d.service_sdo) {
+        if (e.index != index || e.subindex != subindex) continue;
+        if (size != e.size) return std::string(obj) + ": size must be " + std::to_string(e.size) + " bytes";
+        if (!write) return e.read ? "" : std::string(obj) + " may not be read";
+        if (!e.write) return std::string(obj) + " may not be written";
+        if (e.mask && (value & e.mask) != e.equals) {
+            char why[96];
+            std::snprintf(why, sizeof(why), "%s: value & 0x%X must be 0x%X", obj, e.mask, e.equals);
+            return why;
+        }
+        if (e.disabled_only && axis_enabled) return std::string(obj) + " may be written only with the axis disabled";
+        return {};
+    }
+    return std::string(obj) + " is not in the drive descriptor's service_sdo list";
+}
+
 }  // namespace maxmount

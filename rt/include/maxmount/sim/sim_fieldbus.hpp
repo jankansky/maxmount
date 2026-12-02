@@ -4,10 +4,12 @@
 
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include "maxmount/cia402/cia402.hpp"
 #include "maxmount/fieldbus/fieldbus.hpp"
+#include "maxmount/sim/sim_memory.hpp"
 #include "maxmount/sim/sim_plant.hpp"
 
 namespace maxmount::sim {
@@ -74,19 +76,18 @@ public:
     Cia402Outputs& outputs(std::size_t drive) override { return outputs_[drive]; }
     FieldbusStats stats() const override { return stats_; }
     std::string_view name() const override { return "sim"; }
-    // Only the error code (0x603F) is modelled.
+    // The error code (0x603F) and, for a drive with a plant, the Technosoft drive-memory
+    // objects 0x2064 / 0x2065 / 0x2066 (sim_memory.hpp): writes to the servo's gains and
+    // BiQuads take effect on the simulated drive. Non-RT threads.
     std::optional<std::uint32_t> read_sdo(std::size_t drive, std::uint16_t index, std::uint8_t subindex,
-                                          std::size_t /*bytes*/) override {
-        if (drive >= drives_.size() || index != 0x603F || subindex != 0) return std::nullopt;
-        return drives_[drive].error_code();
-    }
+                                          std::size_t bytes) override;
+    bool write_sdo(std::size_t drive, std::uint16_t index, std::uint8_t subindex, std::uint32_t value,
+                   std::size_t bytes) override;
 
     SimCia402Drive& drive(std::size_t i) { return drives_[i]; }
-    void set_plant(std::size_t i, const SimPlantParams& plant) { drives_.at(i).set_plant(plant, cycle_s_); }
+    void set_plant(std::size_t i, const SimPlantParams& plant);
     // Any thread: new servo settings for drive i's plant (false: no plant, or one is pending).
-    bool request_servo(std::size_t i, const SimServoUpdate& u) noexcept {
-        return i < drives_.size() && drives_[i].request_servo(u);
-    }
+    bool request_servo(std::size_t i, const SimServoUpdate& u);
 
 private:
     double cycle_s_;
@@ -94,6 +95,8 @@ private:
     std::vector<SimCia402Drive> drives_;
     std::vector<Cia402Outputs> outputs_;
     FieldbusStats stats_{};
+    std::mutex mem_mu_;
+    std::vector<std::unique_ptr<SimDriveMemory>> mem_;  // per drive; null without a plant
 };
 
 }  // namespace maxmount::sim

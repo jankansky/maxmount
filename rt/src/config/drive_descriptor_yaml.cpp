@@ -148,6 +148,24 @@ DriveDescriptor parse_drive_descriptor(const std::string& yaml_text) {
             er.decode = r["decode"] ? r["decode"].as<std::string>() : "";
             d.error_register = er;
         }
+        if (const auto list = root["service_sdo"]; list && !list.IsNull()) {
+            if (!list.IsSequence()) fail("service_sdo must be a list");
+            for (const auto& e : list) {
+                ServiceSdo x;
+                x.index = to_uint<std::uint16_t>(e["index"], "service_sdo index");
+                x.subindex = e["sub"] ? to_uint<std::uint8_t>(e["sub"], "service_sdo sub") : 0;
+                x.size = e["size"] ? to_uint<std::uint8_t>(e["size"], "service_sdo size") : 4;
+                if (x.size != 1 && x.size != 2 && x.size != 4) fail("service_sdo size must be 1, 2 or 4 bytes");
+                const std::string acc = e["access"] ? e["access"].as<std::string>() : "r";
+                if (acc != "r" && acc != "w" && acc != "rw") fail("service_sdo access must be r, w or rw");
+                x.read = acc.find('r') != std::string::npos;
+                x.write = acc.find('w') != std::string::npos;
+                if (e["mask"]) x.mask = to_uint<std::uint32_t>(e["mask"], "service_sdo mask");
+                if (e["equals"]) x.equals = to_uint<std::uint32_t>(e["equals"], "service_sdo equals");
+                if (e["disabled_only"]) x.disabled_only = e["disabled_only"].as<bool>();
+                d.service_sdo.push_back(x);
+            }
+        }
     } catch (const YAML::Exception& e) {
         fail(std::string("bad value: ") + e.what());
     }

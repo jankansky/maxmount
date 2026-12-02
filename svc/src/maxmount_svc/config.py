@@ -487,11 +487,14 @@ def _axes_info(doc: dict, drives_dir: Path) -> list[dict]:
             "motor_counts_per_rev": a.get("motor_counts_per_rev"),
             "torque_nm_per_unit": a.get("torque_nm_per_unit"),
             "sim": a.get("sim"),
-            "vendor": "", "model": "", "error_register": None,
+            "vendor": "", "model": "", "error_register": None, "memory": None, "service_sdo": False,
         }
         try:
             d = yaml.safe_load((drives_dir / f"{info['drive']}.yaml").read_text()) or {}
             info["vendor"], info["model"] = str(d.get("vendor", "")), str(d.get("model", ""))
+            # Drive-memory map for service access (drivemem.py), with its verified flag.
+            info["memory"] = d.get("memory") if isinstance(d.get("memory"), dict) else None
+            info["service_sdo"] = bool(d.get("service_sdo"))
             er = (d.get("diagnostics") or {}).get("error_register")
             if er:
                 info["error_register"] = {"name": er.get("name", ""), "decode": er.get("decode", ""),

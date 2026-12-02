@@ -107,6 +107,33 @@ class MountClient:
         r.ParseFromString(out)
         return r.accepted, r.message
 
+    def sdo_read(self, axis: str, index: int, subindex: int = 0, size: int = 4, timeout: float = 3.0) -> int:
+        """Service SDO read through mount-rt (only objects the axis's drive descriptor lists
+        under service_sdo). Raises MountError if refused or failed."""
+        m = mpb.MountCommand()
+        m.sdo.axis, m.sdo.index, m.sdo.subindex, m.sdo.size = axis, int(index), int(subindex), int(size)
+        r = self._reply(m, timeout)
+        if not r.accepted or not r.has_value:
+            raise MountError(r.message or "SDO read failed")
+        return int(r.value)
+
+    def sdo_write(self, axis: str, index: int, value: int, subindex: int = 0, size: int = 4, timeout: float = 3.0) -> None:
+        """Service SDO write through mount-rt (see sdo_read). Raises MountError if refused."""
+        m = mpb.MountCommand()
+        m.sdo.axis, m.sdo.index, m.sdo.subindex, m.sdo.size = axis, int(index), int(subindex), int(size)
+        m.sdo.write, m.sdo.value = True, int(value) & 0xFFFFFFFF
+        r = self._reply(m, timeout)
+        if not r.accepted:
+            raise MountError(r.message or "SDO write failed")
+
+    def _reply(self, cmd: mpb.MountCommand, timeout: float) -> "mpb.CommandReply":
+        out = self.query("mount/cmd", cmd.SerializeToString(), timeout)
+        if out is None:
+            raise MountError("no reply on mount/cmd: is mount-rt running?")
+        r = mpb.CommandReply()
+        r.ParseFromString(out)
+        return r
+
     def _simple(self, field: str, axis: str = "") -> tuple[bool, str]:
         m = mpb.MountCommand()
         sub = getattr(m, field)

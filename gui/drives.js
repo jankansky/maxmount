@@ -290,7 +290,39 @@ function EventLog({ events }) {
 const PRESETS = {
   full: { label: 'Full band (shaped)', amplitude_arcsec: 30, f_lo_hz: 1, f_hi_hz: 450, period_s: 1, periods: 8, corner_hz: 30 },
   high: { label: 'High band (flat)', amplitude_arcsec: 1.5, f_lo_hz: 100, f_hi_hz: 450, period_s: 1, periods: 10, corner_hz: 0 },
+  // The drive's notches bypassed and its gains halved for the measurement (gateway drivemem.py):
+  // the modes under the notches become measurable, so the notches can be re-centred after a
+  // payload change. Smaller amplitude: nothing holds the torque at the modes down any more.
+  high_off: { label: 'High band, notches off', amplitude_arcsec: 0.75, f_lo_hz: 100, f_hi_hz: 480, period_s: 1, periods: 12, corner_hz: 0,
+    notches_off: true, gain_scale: 0.5 },
 };
+
+// The drive's BiQuads and loop gains as its memory holds them (read only), and a restore when a
+// notches-off measurement was interrupted.
+function DriveFilters({ ax, ask, memory }) {
+  const [d, setD] = useState(null);
+  const [msg, setMsg] = useState('');
+  const read = async () => { const r = await ask('drive_filters', { axis: ax }); setMsg(r.ok ? '' : r.message); setD(r.ok ? r.data : null); };
+  const restore = async () => {
+    if (!window.confirm(`Write ${ax}'s saved filters and gains back to its drive? The axis is disabled for it and enabled again if it was.`)) return;
+    const r = await ask('drive_restore', { axis: ax }); setMsg(r.message); read();
+  };
+  useEffect(() => { setD(null); setMsg(''); }, [ax]);
+  if (!memory) return '';
+  return html`<div class="drivefilters">
+    <div class="toolbar"><button class="btn" onClick=${read}>Read drive filters</button>
+      <span class="small">${ax}: ${memory.verified ? `memory map ${memory.firmware || ''}` : 'memory map not verified for this firmware: read only'}</span>
+      ${d?.pending_restore && html`<button class="btn warn" onClick=${restore}>Restore filters</button>`}
+      ${msg && html`<span class="small warn">${msg}</span>`}</div>
+    ${d && html`<table class="mono small"><thead><tr><th>#</th><th>type</th><th>Hz</th><th>Q</th><th>stable</th></tr></thead><tbody>
+      ${d.filters.map((f) => html`<tr><td>${f.k}</td><td>${f.type}</td><td>${f.freq_hz ?? '—'}</td><td>${f.q ?? '—'}</td><td>${f.stable ? 'yes' : 'NO'}</td></tr>`)}
+      ${!d.filters.length ? html`<tr><td colspan="5">no active filters</td></tr>` : ''}
+    </tbody></table>
+    <div class="small mono">gains ${Object.entries(d.gains).map(([k, v]) => `${k} ${v}`).join(' · ')}</div>
+    ${d.problems?.length ? html`<ul class="small warnlist">${d.problems.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
+    ${d.pending_restore ? html`<p class="small warn">A notches-off measurement was interrupted: the drive still runs with the changed filters and gains (until restored or reset).</p>` : ''}`}
+  </div>`;
+}
 const LINK_TROUBLE = /timed out|connection lost|not connected/;
 const GOOD_REL = 0.12;
 
@@ -338,6 +370,7 @@ function IdentResult({ res }) {
       <span class="k">Inertia</span><span class="v">${res.inertia ?? '—'} ${res.inertia_units}</span>
       <span class="k">Closed loop</span><span class="v">−3 dB at ${tr.bandwidth_hz ?? '> band'} Hz · peak ${tr.peak_db} dB at ${tr.peak_hz} Hz</span>
       <span class="k">Torque</span><span class="v">peak ${res.torque_peak} ${res.torque_units}${res.saturated_fraction > 0.005 ? ` · at its peak ${(100 * res.saturated_fraction).toFixed(1)}% of the time` : ''}</span>
+      ${res.drive_changes ? html`<span class="k">Drive</span><span class="v">notches ${res.drive_changes.bypassed.map((b) => b.freq_hz).join(', ')} Hz bypassed, gains ×${res.drive_changes.gain_scale} (restored after)</span>` : ''}
       ${res.torque_dropouts_hz?.length ? html`<span class="k">Torque dropouts</span><span class="v" title="frequencies where the drive's torque vanishes: its existing notch filters">${ranges(res.torque_dropouts_hz)} Hz (existing notches?)</span>` : ''}
     </div>
     ${res.warnings?.length ? html`<ul class="small warnlist">${res.warnings.map((w) => html`<li>${w}</li>`)}</ul>` : ''}
@@ -457,6 +490,7 @@ function IdentPanel({ hello, tel, ask }) {
   const [shownName, setShownName] = useState('');
   const ax = axis || axes[0]?.name || '';
   const enabled = tel?.axes.find((a) => a.axis === ax)?.state === 'OPERATION_ENABLED';
+  const mem = axes.find((a) => a.name === ax)?.memory;
   const refresh = async () => { const r = await ask('ident_list', {}); if (r.ok) setList(r.data); };
   useEffect(() => { if (hello) refresh(); }, [!!hello]); // after the gateway link is up
   useEffect(() => {
@@ -473,7 +507,8 @@ function IdentPanel({ hello, tel, ask }) {
   }, [job]);
   const start = async () => {
     const secs = p.period_s * (Number(p.periods) + 2);
-    if (!window.confirm(`Measure ${ax}: the mount holds, then ${ax} is moved by a multisine of up to about ±${p.amplitude_arcsec}″ for ${secs} s (${p.f_lo_hz}–${p.f_hi_hz} Hz). Continue?`)) return;
+    const off = p.notches_off ? ` Its drive's notch filters are bypassed and its gains scaled ×${p.gain_scale} for the measurement (the axis is disabled and enabled again around each change), then restored.` : '';
+    if (!window.confirm(`Measure ${ax}: the mount holds, then ${ax} is moved by a multisine of up to about ±${p.amplitude_arcsec}″ for ${secs} s (${p.f_lo_hz}–${p.f_hi_hz} Hz).${off} Continue?`)) return;
     const r = await ask('ident_start', { axis: ax, ...p });
     setJob(r.ok ? { id: r.data.job, state: 'running', percent: 0, progress: r.message } : { state: 'error', progress: r.message });
   };
@@ -488,9 +523,13 @@ function IdentPanel({ hello, tel, ask }) {
         options=${Object.entries(PRESETS).map(([k, v]) => [k, v.label])} onChange=${(k) => setP(PRESETS[k])} /></label>
       ${field('amplitude_arcsec', 'Amplitude ″', 0.5)} ${field('f_lo_hz', 'From Hz', 1)} ${field('f_hi_hz', 'To Hz', 10)}
       ${field('corner_hz', 'Corner Hz', 5)} ${field('period_s', 'Period s', 0.5)} ${field('periods', 'Periods', 1)}
+      <label title=${mem?.verified ? 'bypass the drive\'s notches and scale its gains for the measurement' : 'needs a verified drive-memory map'}><input type="checkbox" aria-label="Notches off"
+        disabled=${!mem?.verified} checked=${!!p.notches_off} onChange=${(e) => setP({ ...p, notches_off: e.target.checked, gain_scale: p.gain_scale ?? 0.5 })} /> Notches off</label>
+      ${p.notches_off ? field('gain_scale', 'Gains ×', 0.05) : ''}
       <button class="btn primary" disabled=${!enabled || job?.state === 'running'} title=${enabled ? '' : 'enable the axis first'} onClick=${start}>Measure</button>
       ${job?.state === 'running' && html`<button class="btn" onClick=${() => ask('ident_abort', { job: job.id })}>Abort</button>`}
     </div>
+    <${DriveFilters} ax=${ax} ask=${ask} memory=${mem} />
     ${job && html`<div class="mprogress" aria-live="polite">
       ${job.state === 'running' && html`<progress max="100" value=${job.percent || 0} aria-label="Identification progress"></progress>`}
       <span class=${'small mono' + (job.state === 'error' ? ' warn' : '')}>${job.state === 'running' ? `${job.percent || 0}% · ` : `${job.state}: `}${job.progress}${job.link ? ` · gateway not answering (${job.link}): retrying` : ''}</span>

@@ -402,6 +402,24 @@ private:
                 return simbus->request_servo(static_cast<std::size_t>(axis), u) ? "" : "previous update still pending";
             };
         }
+        // Zenoh thread: service SDO access, limited to what the axis's descriptor lists.
+        o.sdo = [this](int axis, const bridge::SdoRequest& r, const TelemetrySample& last) -> bridge::SdoReply {
+            if (axis < 0 || static_cast<std::size_t>(axis) >= sys_.axes.size()) return {false, "Sdo: no such axis", {}};
+            const auto st = last.axes[axis].state;
+            const bool enabled = st == cia402::State::OperationEnabled || st == cia402::State::QuickStopActive ||
+                                 st == cia402::State::FaultReactionActive;
+            const std::string why = check_service_sdo(sys_.axes[axis].descriptor, r.index, r.subindex, r.size, r.write,
+                                                      r.value, enabled);
+            if (!why.empty()) return {false, "Sdo: " + why, {}};
+            const auto i = static_cast<std::size_t>(axis);
+            if (r.write) {
+                if (!bus_->write_sdo(i, r.index, r.subindex, r.value, r.size)) return {false, "Sdo: the write failed", {}};
+                return {true, "written", {}};
+            }
+            const auto v = bus_->read_sdo(i, r.index, r.subindex, r.size);
+            if (!v) return {false, "Sdo: the read failed", {}};
+            return {true, "read", *v};
+        };
         try {
             bridge_ = std::make_unique<bridge::ZenohBridge>(o);
             bridge_->start();

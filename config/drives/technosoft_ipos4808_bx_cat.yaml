@@ -70,3 +70,34 @@ startup_sdo:           # written at PRE-OP -> SAFE-OP, before the PDO mapping
   # Interpolation time period 0x60C2 = 1 x 10^-3 s; must match the mount-rt cycle.
   - {index: 0x60C2, sub: 1, type: u8, value: 1}
   - {index: 0x60C2, sub: 2, type: i8, value: -3}
+
+# Service access through mount-rt's Sdo command (svc drivemem.py: read the BiQuad filters and
+# loop gains, switch notches off for a system identification). The drive-memory objects are
+# from the iPOS CoE Programming manual (P091.064, 16.2): 0x2064 holds the address and access
+# type, 0x2065 writes and 0x2066 reads at that address. The address register only accepts
+# data memory (bits 3..2 = 01: never EEPROM or program memory), and data is written only with
+# the axis disabled. Changes stay in RAM: a drive reset reloads the setup from EEPROM.
+service_sdo:
+  - {index: 0x2064, size: 4, access: rw, mask: 0x0000000C, equals: 0x00000004}
+  - {index: 0x2065, size: 4, access: w, disabled_only: true}
+  - {index: 0x2066, size: 4, access: r}
+
+# TML variables in the drive's data memory (16-bit word addresses). P091.064 does not list
+# them: they depend on the firmware. These are from the archived CAN drives' setups (F514I,
+# hardware/easymotion/can-f514i/*/parameters.cfg). verified: false until checked on this
+# drive's firmware: export the BX-CAT setup from EasyMotion Studio and compare the
+# parameters.cfg addresses, or type ?KPS etc. in its Command Interpreter
+# (hardware/commissioning.md). drivemem.py reads these but writes nothing while false.
+memory:
+  verified: false
+  firmware: F514I (CAN), to be checked on the BX-CAT
+  biquad_count: 0x080D     # IQREF_BQ_INI: active BiQuads on the current reference
+  biquad_base: 0xBF00      # BiQuad k at base + stride k: A1 A2 B0 B1 B2, float32 (a0 = 1)
+  biquad_stride: 0x0C
+  biquad_max: 10
+  biquad_fs_hz: 1000       # they run in the slow loop
+  gains:                   # 16-bit mantissas (each with a shift, SFTxxx, left as it is)
+    KPP: 0x025E            # position P
+    KIP: 0x0260            # position I
+    KPS: 0x0267            # speed P
+    KIS: 0x0269            # speed I

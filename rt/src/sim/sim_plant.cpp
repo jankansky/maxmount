@@ -112,6 +112,7 @@ void SimPlant::reset(double load_counts) {
 }
 
 void SimPlant::brake() noexcept {
+    take_pending();  // settings change with the power stage off too (drive memory writes)
     w_ = 0.0;
     for (auto& m : modes_) m.q = m.qd = 0.0;
     for (auto& f : fstate_) f = {0.0, 0.0, 0.0, 0.0};

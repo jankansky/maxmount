@@ -115,13 +115,29 @@ exciting.
     encoder).
 - **Filters in the design:** notches where the loop reaches a mode, an optional low-pass, and
   existing notches kept where a torque dropout shows no mode (one may hide under them).
+- **Measuring under the notches** (`drivemem.py`): a notch removes the torque at its own
+  frequency, so a mode that moved under one (after a payload change) cannot be measured, and a
+  kept notch cannot be re-centred. The **notches off** measurement reads the drive's BiQuads and
+  gains from its data memory through `MountCommand.sdo` (Technosoft 0x2064/0x2065/0x2066). It
+  checks that they decode as stable filters and positive gains, then:
+  - sets the notches to pass-through and scales KPP/KIP/KPS/KIS (0.5) with the axis disabled;
+  - measures;
+  - writes every word back and reads it back.
+
+  mount-rt allows only the objects the drive descriptor lists under `service_sdo`. The address
+  register is limited to data memory, and writes are allowed only while the axis is disabled.
+  The memory map (`memory:` in the descriptor) must be marked verified for the firmware. The
+  simulated drive emulates these objects. The model check uses the controller that actually ran
+  during the measurement.
 - **In the simulator:** a design can be loaded into the simulated drive (`MountCommand.sim_servo`)
   and measured again. In the tests the measurement matches the prediction to about 0.15 dB (el)
   and 1.5 dB (az).
 
-Next steps: verify the BX-CAT drive memory map (0x2064/0x2066 against the archived F514 addresses
-in `hardware/easymotion/`) and the conversion from load-side gains to iPOS units; then write the
-gains and filters to drive RAM to test, and to EEPROM.
+Next steps:
+- verify the BX-CAT drive memory map (`hardware/commissioning.md`, "Drive memory map");
+- convert load-side gains to iPOS units;
+- write a design's gains and filters to drive RAM to test, then to EEPROM (the RAM path exists
+  now, for the notches-off measurement).
 
 ## Targets and tracking
 

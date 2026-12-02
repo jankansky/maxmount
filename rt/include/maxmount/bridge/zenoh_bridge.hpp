@@ -34,6 +34,9 @@ struct BridgeOptions {
     // Simulator only: applies a SimServo command (axis index, update). Returns an empty string
     // on success, else the reason. Unset on hardware: SimServo is then refused.
     std::function<std::string(int, const sim::SimServoUpdate&)> sim_servo;
+    // Service SDO access (Sdo command), called on a Zenoh thread with the axis index and the
+    // latest telemetry sample; it checks what the axis's descriptor allows. Unset: refused.
+    std::function<SdoReply(int, const SdoRequest&, const TelemetrySample&)> sdo;
     std::size_t max_pending = 20000;      // queued commands before new input is refused
     nanos telemetry_period = 20'000'000;  // mount/telemetry rate (50 Hz)
     std::size_t raw_batch = 50;           // samples per mount/telemetry/raw message

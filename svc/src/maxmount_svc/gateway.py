@@ -54,7 +54,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import acquire, adsb, astro, ident, kinematics, neo, neomeasure, planner, satcat, socrates, tuning
+from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, planner, satcat, socrates, tuning
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -923,6 +923,10 @@ class Gateway:
             return self._ident_design(args)
         if op == "sim_servo":
             return self._sim_servo(args)
+        if op == "drive_filters":
+            return self._drive_filters(args)
+        if op == "drive_restore":
+            return self._drive_restore(args)
         if op == "neo_synth":
             if self.settings.backend != "sim":
                 return False, "synthetic frames are for the simulator only", None
@@ -952,8 +956,18 @@ class Gateway:
                 periods=int(min(max(int(args.get("periods", 8)), 1), 200)),
                 corner_hz=max(float(args.get("corner_hz", 30.0)), 0.0),
             )
+            notches_off = bool(args.get("notches_off"))
+            gain_scale = min(max(float(args.get("gain_scale", 0.5)), 0.05), 1.0)
         except (TypeError, ValueError) as e:
             return False, str(e), None
+        if notches_off:
+            if not info.get("memory") or not info.get("service_sdo"):
+                return False, f"{axis}: its drive descriptor has no drive-memory map: the notches cannot be switched off", None
+            if not info["memory"].get("verified"):
+                return False, (f"{axis}: the drive-memory map is not verified for this firmware (memory.verified: false); "
+                               "see hardware/commissioning.md, 'Drive memory map'"), None
+            if drivemem.pending(axis):
+                return False, f"{axis}: an earlier change of its filters was not restored: restore it first", None
         with self._ident_lock:
             if any(j.state == "running" for j in self._ident_jobs.values()):
                 return False, "an identification is already running", None
@@ -972,9 +986,24 @@ class Gateway:
         def hold():
             self._target(mpb.TargetCommand(stop=mpb.Stop(keep_enabled=True)))
 
+        def measure():
+            if not notches_off:
+                return ident.run(self.client, spec, scale, dt, say=say, hold=hold, abort=abort)
+            hold()
+            time.sleep(1.0)
+            with drivemem.NotchesOff(self.client, axis, info["memory"], gain_scale, say=lambda m: say(m)) as changes:
+                res = ident.run(self.client, spec, scale, dt, say=say, hold=hold, abort=abort)
+                hold()
+                time.sleep(0.5)
+            res["drive_changes"] = changes
+            res["warnings"] = list(res.get("warnings") or []) + [
+                f"measured with {len(changes['bypassed'])} notch(es) bypassed and the gains x{gain_scale:g}; "
+                "both restored"]
+            return res
+
         def work():
             try:
-                res = ident.run(self.client, spec, scale, dt, say=say, hold=hold, abort=abort)
+                res = measure()
                 res["time_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
                 res["system"] = self.settings.name
                 self.ident_dir.mkdir(parents=True, exist_ok=True)
@@ -1046,6 +1075,37 @@ class Gateway:
         (self.ident_dir / name).write_text(json.dumps(out, default=float))
         out["file"] = name
         return True, f"{axis}: {out['proposed']['message']}", json.loads(json.dumps(out, default=float))
+
+    def _drive_filters(self, args: dict):
+        """The drive's BiQuads and loop gains as its memory holds them (read only), and whether
+        a change is waiting to be restored."""
+        axis = str(args.get("axis", ""))
+        info = next((a for a in self.settings.axes_info if a.get("name") == axis), None)
+        if info is None:
+            return False, f"no axis '{axis}'", None
+        mem = info.get("memory")
+        if not mem or not info.get("service_sdo"):
+            return False, f"{axis}: its drive descriptor has no drive-memory map", None
+        try:
+            m = drivemem.DriveMemory(self.client, axis, mem)
+            snap = m.snapshot()
+        except Exception as e:  # noqa: BLE001 - reported to the GUI
+            return False, f"{axis}: {e}", None
+        d = drivemem.describe(snap, m.map)
+        d.update(axis=axis, verified=m.map.verified, firmware=m.map.firmware, problems=drivemem.problems(snap, m.map),
+                 pending_restore=drivemem.pending(axis) is not None)
+        kinds = ", ".join(f"{f['type']} {f.get('freq_hz', '')}".strip() for f in d["filters"]) or "none"
+        return True, f"{axis}: {d['count']} filter(s): {kinds}", d
+
+    def _drive_restore(self, args: dict):
+        axis = str(args.get("axis", ""))
+        info = next((a for a in self.settings.axes_info if a.get("name") == axis), None)
+        if info is None or not info.get("memory"):
+            return False, f"{axis}: no drive-memory map", None
+        try:
+            return True, drivemem.restore_pending(self.client, axis, info["memory"]), None
+        except Exception as e:  # noqa: BLE001
+            return False, f"{axis}: restore failed: {e}", None
 
     def _sim_servo(self, args: dict):
         if self.settings.backend != "sim":
