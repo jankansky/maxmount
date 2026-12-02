@@ -1450,12 +1450,12 @@ function App() {
           </div>
           <${C8Panel} profile=${activeProfile(imaging)} cameras=${cameras} camFrames=${camFrames} send=${send} now=${now} />
         </div>
+        <${Corrections} status=${status} send=${send} />
         <div class="row optics-row">
           <${OpticsPanel} focuser=${optics.focuser} wheel=${optics.wheel} cam=${cameras.zwo} send=${send} />
           ${cameras.zwo?.spectrum_mode && html`<${SpectrumPanel} spectrum=${spectra.zwo} cam=${cameras.zwo} send=${send} />`}
           ${(optics.wheel?.slots || []).some((x) => x.kind === 'grating') && html`<${SpectraPanel} send=${send} cam=${cameras.zwo} connected=${connected} />`}
         </div>
-        <${Corrections} status=${status} send=${send} />
       </main>
       <aside class="col-right">
         <${GroundNow} status=${status} track=${track} land=${land} air=${trackAir} />
