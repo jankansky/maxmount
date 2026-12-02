@@ -1095,7 +1095,11 @@ class Gateway:
         d.update(axis=axis, verified=m.map.verified, firmware=m.map.firmware, problems=drivemem.problems(snap, m.map),
                  pending_restore=drivemem.pending(axis) is not None)
         kinds = ", ".join(f"{f['type']} {f.get('freq_hz', '')}".strip() for f in d["filters"]) or "none"
-        return True, f"{axis}: {d['count']} filter(s): {kinds}", d
+        msg = f"{axis}: {d['count']} current-reference filter(s): {kinds}"
+        if d["speed_filters"]:
+            sk = ", ".join(f"{f['type']} {f.get('freq_hz', '')}".strip() for f in d["speed_filters"])
+            msg += f"; {d['speed_count']} on the speed reference: {sk}"
+        return True, msg, d
 
     def _drive_restore(self, args: dict):
         axis = str(args.get("axis", ""))

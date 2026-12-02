@@ -314,9 +314,9 @@ function DriveFilters({ ax, ask, memory }) {
       <span class="small">${ax}: ${memory.verified ? `memory map ${memory.firmware || ''}` : 'memory map not verified for this firmware: read only'}</span>
       ${d?.pending_restore && html`<button class="btn warn" onClick=${restore}>Restore filters</button>`}
       ${msg && html`<span class="small warn">${msg}</span>`}</div>
-    ${d && html`<table class="mono small"><thead><tr><th>#</th><th>type</th><th>Hz</th><th>Q</th><th>stable</th></tr></thead><tbody>
-      ${d.filters.map((f) => html`<tr><td>${f.k}</td><td>${f.type}</td><td>${f.freq_hz ?? '—'}</td><td>${f.q ?? '—'}</td><td>${f.stable ? 'yes' : 'NO'}</td></tr>`)}
-      ${!d.filters.length ? html`<tr><td colspan="5">no active filters</td></tr>` : ''}
+    ${d && html`<table class="mono small"><thead><tr><th>BQ</th><th>on</th><th>type</th><th>Hz</th><th>Q</th><th>stable</th></tr></thead><tbody>
+      ${[...(d.speed_filters || []), ...d.filters].map((f) => html`<tr><td>${f.k}</td><td>${f.chain === 'speed' ? 'speed ref' : 'current ref'}</td><td>${f.type}</td><td>${f.freq_hz ?? '—'}</td><td>${f.q ?? '—'}</td><td>${f.stable ? 'yes' : 'NO'}</td></tr>`)}
+      ${!d.filters.length && !d.speed_filters?.length ? html`<tr><td colspan="6">no active filters</td></tr>` : ''}
     </tbody></table>
     <div class="small mono">gains ${Object.entries(d.gains).map(([k, v]) => `${k} ${v}`).join(' · ')}</div>
     ${d.problems?.length ? html`<ul class="small warnlist">${d.problems.map((x) => html`<li>${x}</li>`)}</ul>` : ''}

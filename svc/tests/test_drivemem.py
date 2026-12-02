@@ -3,6 +3,7 @@
 coefficients, mount-rt's service SDO rules, and an identification with the notches bypassed
 against mount-rt's simulated drive, which emulates the iPOS drive-memory objects."""
 import time
+import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
@@ -46,6 +47,86 @@ def test_unverified_memory_map_writes_nothing():
     mem = dict(SIM_MEM, verified=False)
     with pytest.raises(ValueError, match="not verified"):
         drivemem.NotchesOff(object(), "az", mem)
+
+
+BX_MEM = yaml.safe_load((REPO / "config/drives/technosoft_ipos4808_bx_cat.yaml").read_text())["memory"]
+F515K = {i.get("name"): i for i in ET.parse(REPO / "hardware/easymotion/bx-cat-f515k/Parameters.xml").iter("item")}
+
+
+def test_bx_cat_map_matches_the_f515k_variable_table():
+    for f in ("technosoft_ipos4808_bx_cat.yaml", "technosoft_ipos4808_bx_cat_dual.yaml"):
+        mem = yaml.safe_load((REPO / "config/drives" / f).read_text())["memory"]
+        mm = drivemem.MemoryMap(mem)
+        addr = lambda name: int(F515K[name].get("Address"), 16)  # noqa: E731
+        assert mm.bq_count == addr("IQREF_BQ_INI") and mm.bq_count_speed == addr("SPDREF_BQ_INI")
+        for g, a in mm.gains.items():
+            assert a == addr(g), g
+        for k in range(mm.bq_max):
+            for c in drivemem.COEFFS:
+                assert mm.bq_base + mm.bq_stride * k + 2 * drivemem.COEFFS.index(c) == addr(f"BQ{k + 1}{c.upper()}_F")
+
+
+class FakeDrive:
+    """The iPOS memory objects over a word dict (no mount-rt): factory F515K values."""
+
+    def __init__(self, words: dict[int, int]):
+        self.words, self.cfg = dict(words), 0x84
+
+    def sdo_write(self, axis, index, value, subindex=0, size=4):
+        assert index == 0x2064, "the fake only reads"
+        self.cfg = value
+
+    def sdo_read(self, axis, index, subindex=0, size=4):
+        assert index == 0x2066 and (self.cfg >> 2) & 3 == 1
+        a = self.cfg >> 16
+        v = self.words.get(a, 0)
+        return v | (self.words.get(a + 1, 0) << 16) if self.cfg & 1 else v
+
+
+def _factory() -> dict[int, int]:
+    w = {}
+    for name, it in F515K.items():
+        if it.get("Address") is None or it.get("HexValue") is None:
+            continue
+        a, v = int(it.get("Address"), 16), int(it.get("HexValue"), 16)
+        w[a] = v & 0xFFFF
+        if it.get("Type") in ("LONG", "ULONG", "FIXED"):
+            w[a + 1] = v >> 16
+    return w
+
+
+def test_factory_drive_reads_its_speed_reference_low_pass():
+    m = drivemem.DriveMemory(FakeDrive(_factory()), "az", BX_MEM)
+    snap = m.snapshot()
+    d = drivemem.describe(snap, m.map)
+    assert d["filters"] == [] and d["speed_count"] == 1
+    (lp,) = d["speed_filters"]
+    assert lp["k"] == 1 and lp["chain"] == "speed" and lp["type"] == "lowpass"
+    assert lp["freq_hz"] == pytest.approx(400, abs=0.5) and lp["q"] == pytest.approx(0.707, abs=0.01)
+    assert d["gains"] == {"KPP": 0x5DEE, "KIP": 0x4B25, "KPS": 0x685D, "KIS": 0x7D3D}
+    assert drivemem.problems(snap, m.map) == []
+    with pytest.raises(ValueError, match="no notch"):  # the low-pass is not touched
+        with drivemem.NotchesOff(m.client, "az", dict(BX_MEM, verified=True)):
+            pass
+
+
+def test_filters_on_both_chains_are_not_changed():
+    w = _factory()
+    w[0x080D] = 2  # two current-reference notches, after the speed-reference low-pass
+    for k, bq in ((1, BQ1), (2, BQ4)):
+        for c, v in bq.items():
+            a = 0xBF00 + 0x0C * k + 2 * drivemem.COEFFS.index(c)
+            w[a], w[a + 1] = v & 0xFFFF, v >> 16
+    m = drivemem.DriveMemory(FakeDrive(w), "az", BX_MEM)
+    snap = m.snapshot()
+    d = drivemem.describe(snap, m.map)
+    assert [(f["k"], f["type"]) for f in d["filters"]] == [(2, "notch"), (3, "notch")]
+    assert [f["type"] for f in d["speed_filters"]] == ["lowpass"]
+    bad = drivemem.problems(snap, m.map)
+    assert len(bad) == 1 and "both the speed reference" in bad[0]
+    with pytest.raises(RuntimeError, match="not documented"):
+        drivemem.NotchesOff(m.client, "az", dict(BX_MEM, verified=True)).__enter__()
+    assert drivemem.pending("az") is None
 
 
 def test_model_check_uses_the_controller_that_ran():

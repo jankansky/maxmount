@@ -10,6 +10,12 @@ low-passes are kept) and scales the loop gains down (0.5 by default) so the loop
 without them, for the length of one identification, then writes back exactly what was there
 and reads it back to check.
 
+The BiQuads BQ1..BQ10 are shared by two chains: SPDREF_BQ_INI of them filter the speed
+reference (first) and IQREF_BQ_INI the current reference. Only current-reference notches are
+bypassed. With filters on both chains the current-reference ones are read from the slots after
+the speed-reference ones, but that layout is not documented, so it is reported as a problem and
+NotchesOff refuses.
+
 Safety:
   - mount-rt allows only data memory (never EEPROM or program memory) and writes only while
     the axis is disabled (the descriptor's service_sdo list); the axis is disabled for each
@@ -56,7 +62,9 @@ class MemoryMap:
     def __init__(self, mem: dict):
         self.verified = bool(mem.get("verified"))
         self.firmware = str(mem.get("firmware") or "")
-        self.bq_count = _addr(mem["biquad_count"])
+        self.bq_count = _addr(mem["biquad_count"])  # IQREF_BQ_INI
+        sp = mem.get("biquad_count_speed")  # SPDREF_BQ_INI (absent: none on the speed reference)
+        self.bq_count_speed = None if sp is None else _addr(sp)
         self.bq_base = _addr(mem["biquad_base"])
         self.bq_stride = _addr(mem.get("biquad_stride", 0x0C))
         self.bq_max = int(mem.get("biquad_max", 10))
@@ -95,14 +103,25 @@ class DriveMemory:
         return self.map.bq_base + self.map.bq_stride * k + 2 * COEFFS.index(coeff)
 
     # -- snapshot --------------------------------------------------------------------------
+    def _count(self, addr: int | None) -> int:
+        if addr is None:
+            return 0
+        v = self.read(addr)
+        return v - 0x10000 if v & 0x8000 else v
+
+    def _filters(self, first: int, n: int) -> list[dict]:
+        last = max(first, min(first + n, self.map.bq_max))
+        return [{c: self.read(self.filter_addr(k, c), True) for c in COEFFS} for k in range(first, last)]
+
     def snapshot(self) -> dict:
-        """Raw words: {"count", "filters": [{a1..b2: u32}] (the active ones), "gains": {name: u16}}."""
-        n = self.read(self.map.bq_count)
-        n_s = n - 0x10000 if n & 0x8000 else n
-        filters = []
-        for k in range(max(0, min(n_s, self.map.bq_max))):
-            filters.append({c: self.read(self.filter_addr(k, c), True) for c in COEFFS})
-        return {"count": n_s, "filters": filters, "gains": {g: self.read(a) for g, a in self.map.gains.items()}}
+        """Raw words: {"count", "first" (0-based slot of the first current-reference filter),
+        "filters": [{a1..b2: u32}] (the active current-reference ones), "speed_count",
+        "speed_filters", "gains": {name: u16}}."""
+        s = self._count(self.map.bq_count_speed)
+        n = self._count(self.map.bq_count)
+        first = max(0, min(s, self.map.bq_max))
+        return {"count": n, "first": first, "filters": self._filters(first, n), "speed_count": s,
+                "speed_filters": self._filters(0, s), "gains": {g: self.read(a) for g, a in self.map.gains.items()}}
 
 
 def decode(raw: dict, fs_hz: float) -> dict:
@@ -131,9 +150,12 @@ def decode(raw: dict, fs_hz: float) -> dict:
 
 
 def describe(snap: dict, mm: MemoryMap) -> dict:
-    filters = [{"k": k + 1, **decode(f, mm.fs_hz)} for k, f in enumerate(snap["filters"])]
+    first = snap.get("first", 0)
+    filters = [{"k": first + k + 1, "chain": "current", **decode(f, mm.fs_hz)} for k, f in enumerate(snap["filters"])]
+    speed = [{"k": k + 1, "chain": "speed", **decode(f, mm.fs_hz)} for k, f in enumerate(snap.get("speed_filters", []))]
     gains = {g: (v - 0x10000 if v & 0x8000 else v) for g, v in snap["gains"].items()}
-    return {"count": snap["count"], "filters": filters, "gains": gains}
+    return {"count": snap["count"], "filters": filters, "speed_count": snap.get("speed_count", 0),
+            "speed_filters": speed, "gains": gains}
 
 
 def problems(snap: dict, mm: MemoryMap) -> list[str]:
@@ -143,8 +165,17 @@ def problems(snap: dict, mm: MemoryMap) -> list[str]:
     out = []
     if not 0 <= snap["count"] <= mm.bq_max:
         out.append(f"filter count {snap['count']} at 0x{mm.bq_count:04X} is not 0..{mm.bq_max}")
+    s = snap.get("speed_count", 0)
+    if not 0 <= s <= mm.bq_max:
+        out.append(f"speed-reference filter count {s} at 0x{mm.bq_count_speed:04X} is not 0..{mm.bq_max}")
+    elif s + snap["count"] > mm.bq_max:
+        out.append(f"{s} speed-reference + {snap['count']} current-reference filters is more than {mm.bq_max}")
+    if s > 0 and snap["count"] > 0:
+        out.append(f"filters on both the speed reference ({s}) and the current reference ({snap['count']}): "
+                   f"which BiQuads the current-reference ones use is not documented (read here as "
+                   f"BQ{s + 1}..BQ{s + snap['count']}); not changed from here")
     d = describe(snap, mm)
-    for f in d["filters"]:
+    for f in d["speed_filters"] + d["filters"]:
         if not f["stable"]:
             out.append(f"filter {f['k']} is not a stable BiQuad ({f['coeffs']})")
     for g, v in d["gains"].items():
@@ -169,7 +200,8 @@ def pending(axis: str) -> dict | None:
 def write_back(m: DriveMemory, snap: dict) -> None:
     """Writes a snapshot back (axis disabled): per filter the poles first (a2 then a1: every
     intermediate filter is stable), then the zeros; then the gains; and checks each word."""
-    for k, f in enumerate(snap["filters"]):
+    first = snap.get("first", 0)  # speed-reference filters are never changed, so not written
+    for k, f in enumerate(snap["filters"], first):
         for c in ("a2", "a1", "b0", "b1", "b2"):
             m.write_checked(m.filter_addr(k, c), f[c], True)
     for g, v in snap["gains"].items():
@@ -262,7 +294,8 @@ class NotchesOff:
         before = describe(snap, self.m.map)
         notches = [f for f in before["filters"] if f["type"] == "notch"]
         if not notches:
-            raise ValueError(f"{self.axis}: no notch filters in the drive; measure without switching them off")
+            raise ValueError(f"{self.axis}: no notch filters on the drive's current reference; "
+                             "measure without switching them off")
         st, mpb = _state(self.client, self.axis)
         self.was_enabled = st == mpb.DRIVE_STATE_OPERATION_ENABLED
         d = state_dir()

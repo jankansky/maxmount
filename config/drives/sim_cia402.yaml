@@ -31,6 +31,7 @@ memory:
   verified: true           # the simulator implements exactly these
   firmware: simulated
   biquad_count: 0x080D
+  biquad_count_speed: 0x080C  # reads 0: the simulated filters are all on the current reference
   biquad_base: 0xBF00
   biquad_stride: 0x0C
   biquad_max: 10

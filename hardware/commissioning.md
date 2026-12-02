@@ -173,17 +173,22 @@ must make motor and load agree).
 **1. Drive memory map.** maxmount reads the drive's BiQuad filters and loop gains from its
 data memory (objects 0x2064/0x2066, P091.064 §16.2) and, for a notches-off measurement, writes
 them. The CoE manual does not list the variables' addresses: they depend on the firmware. The
-descriptor `config/drives/technosoft_ipos4808_bx_cat*.yaml` (`memory:`) carries the archived
-F514I addresses with `verified: false`, which allows reading only. To verify them:
-- In EasyMotion, with the BX-CAT setup open, export it (or open the project's
-  `parameters.cfg`) and compare the addresses of `IQREF_BQ_INI`, `BQ1A1_F`, `KPP`, `KIP`, `KPS`
-  and `KIS` with the descriptor's `biquad_count`, `biquad_base` and `gains`. Alternatively, type
-  `?KPS` and so on in its Command Interpreter.
+descriptor `config/drives/technosoft_ipos4808_bx_cat*.yaml` (`memory:`) carries the addresses
+of the BX-CAT firmware F515K, taken from its variable table
+(`hardware/easymotion/bx-cat-f515k/`, from an EasyMotion Studio II project of a factory-set
+drive), with `verified: false`, which allows reading only. To verify them on the drive:
 - With mount-rt running, use **Drives → Frequency response → Read drive filters** for each axis.
-  It should list the notches and low-pass of the setup (az: 211, 369 and 422 Hz notches; el: a
-  400 Hz low-pass) and gains equal to the setup's. Garbage, unstable filters or a wrong count
-  mean the addresses differ.
-- If both agree, correct any addresses and set `verified: true`.
+  A drive with its factory setup shows one speed-reference filter (BQ1, a 400 Hz low-pass,
+  Q 0.707), no current-reference filters, and gains KPP 24046, KIP 19237, KPS 26717, KIS 32061
+  (0x5DEE, 0x4B25, 0x685D, 0x7D3D). A configured drive shows its setup's filters and gains
+  instead (compare with EasyMotion). Garbage, unstable filters or an implausible count mean the
+  addresses differ.
+- If it agrees, set `verified: true` in both BX-CAT descriptors.
+
+The BiQuads BQ1..BQ10 are shared: `SPDREF_BQ_INI` (0x080C) of them filter the speed reference,
+from BQ1, and `IQREF_BQ_INI` (0x080D) the current reference. Put the notches on the current
+reference. Notches off bypasses current-reference notches only, and refuses when both chains
+have filters, because which slots the current-reference ones then use is not documented.
 
 mount-rt allows only data memory, never EEPROM or program memory, and writes only while the
 axis is disabled (the descriptor's `service_sdo` list). Changes stay in RAM: a drive reset or

@@ -1,0 +1,1066 @@
+<ParametersXML xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <Firmware>
+    <item name="PWMPER" Type="UINT" Address="0x0252" Value="2250" HexValue="0x08CA" />
+    <item name="AD4OFF" Type="UINT" Address="0x0248" Value="0" HexValue="0x0000" />
+    <item name="CVDC" Type="INT" Address="0x025B" Value="0" HexValue="0x0000" />
+    <item name="CLPER" Type="INT" Address="0x0250" Value="2" HexValue="0x0002" Min="1" />
+    <item name="SLPER" Type="INT" Address="0x0251" Value="20" HexValue="0x0014" Min="1" />
+    <item name="PHASEADV" Type="INT" Address="0x0257" Value="8192" HexValue="0x2000" />
+    <item name="CBR_table" Type="UINT" Address="0x0928" Value="0" HexValue="0x0000" />
+    <item name="DBT" Type="UINT" Address="0x0253" Value="2827" HexValue="0x0B0B" />
+    <item name="T2MAXPROT" Type="UINT" Address="0x0299" Value="30775" HexValue="0x7837" />
+    <item name="UMAXPROT" Type="UINT" Address="0x029A" Value="33945" HexValue="0x8499" />
+    <item name="UMINPROT" Type="UINT" Address="0x029B" Value="5764" HexValue="0x1684" />
+    <item name="II2TPROT_D" Type="INT" Address="0x0986" Value="13104" HexValue="0x3330" />
+    <item name="SFI2T_D" Type="INT" Address="0x098C" Value="4474" HexValue="0x117A" />
+    <item name="I2TINTLIM_D" Type="ULONG" Address="0x0980" Value="6036849" HexValue="0x005C1D71" />
+    <item name="SATPWM" Type="INT" Address="0x0254" Value="2621" HexValue="0x0A3D" />
+    <item name="SINCOS_FRACT" Type="INT" Address="0x08CC" Value="0" HexValue="0x0000" Min="0" Max="8" />
+    <item name="ALPHA" Type="LONG" Address="0x0296" Value="6643" HexValue="0x000019F3" />
+    <item name="HALLCGAIN" Type="INT" Address="0x0279" Value="4354" HexValue="0x1102" />
+    <item name="HALLCOFF" Type="UINT" Address="0x0258" Value="33107" HexValue="0x8153" />
+    <item name="HALLBOFF" Type="UINT" Address="0x0247" Value="33189" HexValue="0x81A5" />
+    <item name="MECRESL" Type="LONG" Address="0x024E" Value="2000" HexValue="0x000007D0" />
+    <item name="ENC2THL" Type="LONG" Address="0x024C" Value="8589935" HexValue="0x0083126F" />
+    <item name="HALLCASE" Type="INT" Address="0x0259" Value="8" HexValue="0x0008" />
+    <item name="HALL30" Type="INT" Address="0x0877" Value="0" HexValue="0x0000" Min="0" Max="30" />
+    <item name="MTSTYPE" Type="INT" Address="0x028C" Value="0" HexValue="0x0000" />
+    <item name="AAR_table" Type="INT" Address="0x0913" Value="0" HexValue="0x0000" Min="0" Max="511" />
+    <item name="SCR" Type="UINT" Address="0x0300" Value="41216" HexValue="0xA100" />
+    <item name="ICR" Type="UINT" Address="0x0304" Value="31" HexValue="0x001F" />
+    <item name="OSR" Type="UINT" Address="0x0302" Value="24710" HexValue="0x6086" />
+    <item name="PCR" Type="UINT" Address="0x0303" Value="187" HexValue="0x00BB" />
+    <item name="ACR" Type="UINT" Address="0x0912" Value="17728" HexValue="0x4540" />
+    <item name="SFTKPI" Type="INT" Address="0x0272" Value="2" HexValue="0x0002" />
+    <item name="KPI" Type="INT" Address="0x0271" Value="24829" HexValue="0x60FD" />
+    <item name="SFTKII" Type="INT" Address="0x0274" Value="0" HexValue="0x0000" />
+    <item name="KII" Type="INT" Address="0x0273" Value="11918" HexValue="0x2E8E" />
+    <item name="SATID" Type="INT" Address="0x0275" Value="2621" HexValue="0x0A3D" />
+    <item name="SATIQ" Type="INT" Address="0x0276" Value="2621" HexValue="0x0A3D" />
+    <item name="FILTERQ" Type="INT" Address="0x0982" Value="32767" HexValue="0x7FFF" />
+    <item name="FFL" Type="INT" Address="0x0223" Value="0" HexValue="0x0000" />
+    <item name="KFFL" Type="INT" Address="0x026F" Value="32767" HexValue="0x7FFF" />
+    <item name="SFTKPS" Type="INT" Address="0x0268" Value="9" HexValue="0x0009" />
+    <item name="KPS" Type="INT" Address="0x0267" Value="26717" HexValue="0x685D" />
+    <item name="SFTKIS" Type="INT" Address="0x026A" Value="5" HexValue="0x0005" />
+    <item name="KIS" Type="INT" Address="0x0269" Value="32061" HexValue="0x7D3D" />
+    <item name="IMAXS" Type="INT" Address="0x026C" Value="28026" HexValue="0x6D7A" Min="0" />
+    <item name="SATS" Type="INT" Address="0x026B" Value="21203" HexValue="0x52D3" Min="0" />
+    <item name="SFTKPP" Type="INT" Address="0x025F" Value="7" HexValue="0x0007" />
+    <item name="KPP" Type="INT" Address="0x025E" Value="24046" HexValue="0x5DEE" />
+    <item name="SFTKIP" Type="INT" Address="0x0261" Value="3" HexValue="0x0003" />
+    <item name="KIP" Type="INT" Address="0x0260" Value="19237" HexValue="0x4B25" />
+    <item name="SFTKDP" Type="INT" Address="0x0263" Value="10" HexValue="0x000A" />
+    <item name="KDP" Type="INT" Address="0x0262" Value="20038" HexValue="0x4E46" />
+    <item name="KDFP" Type="INT" Address="0x0264" Value="13107" HexValue="0x3333" />
+    <item name="IMAXP" Type="INT" Address="0x0266" Value="30454" HexValue="0x76F6" Min="0" />
+    <item name="SATP" Type="INT" Address="0x0265" Value="21203" HexValue="0x52D3" Min="0" />
+    <item name="SFTSFFW" Type="INT" Address="0x0292" Value="0" HexValue="0x0000" />
+    <item name="KFFS" Type="INT" Address="0x026D" Value="0" HexValue="0x0000" />
+    <item name="SFTAFFW" Type="INT" Address="0x0291" Value="0" HexValue="0x0000" />
+    <item name="SFTKFF" Type="INT" Address="0x0270" Value="0" HexValue="0x0000" />
+    <item name="KFFA" Type="INT" Address="0x026E" Value="0" HexValue="0x0000" />
+    <item name="IMAXPROT" Type="INT" Address="0x0295" Value="13877" HexValue="0x3635" />
+    <item name="TIMAXPROT" Type="UINT" Address="0x02C4" Value="10" HexValue="0x000A" />
+    <item name="ERRMAX" Type="INT" Address="0x02C5" Value="1200" HexValue="0x04B0" />
+    <item name="ERRMAXL" Type="LONG" Address="0x09E0" Value="1200" HexValue="0x000004B0" />
+    <item name="TERRMAX" Type="UINT" Address="0x02C6" Value="3000" HexValue="0x0BB8" Precision="5" />
+    <item name="SERRMAX" Type="INT" Address="0x0879" Value="20" HexValue="0x0014" />
+    <item name="TSERRMAX" Type="UINT" Address="0x087A" Value="65535" HexValue="0xFFFF" />
+    <item name="T1MAXPROT" Type="UINT" Address="0x0298" Value="32767" HexValue="0x7FFF" />
+    <item name="II2TPROT_M" Type="INT" Address="0x0818" Value="5766" HexValue="0x1686" />
+    <item name="I2TINTLIM_M" Type="ULONG" Address="0x0814" Value="8036241" HexValue="0x007A9F91" />
+    <item name="SFI2T_M" Type="INT" Address="0x0819" Value="4474" HexValue="0x117A" />
+    <item name="CACC" Type="FIXED" Address="0x02A2" Value="1" HexValue="0x00010000" />
+    <item name="CSPD" Type="FIXED" Address="0x02A0" Value="100" HexValue="0x00640000" />
+    <item name="SFTADIN" Type="INT" Address="0x025D" Value="0" HexValue="0x0000" />
+    <item name="CADIN" Type="INT" Address="0x025C" Value="102" HexValue="0x0066" />
+    <item name="AD2OFF" Type="INT" Address="0x0246" Value="5" HexValue="0x0005" />
+    <item name="AD5OFF" Type="INT" Address="0x0249" Value="0" HexValue="0x0000" />
+    <item name="FILTER1" Type="INT" Address="0x029D" Value="1598" HexValue="0x063E" />
+    <item name="LEVEL_AD5" Type="UINT" Address="0x086F" Value="0" HexValue="0x0000" />
+    <item name="E_LEVEL_AD5" Type="INT" Address="0x0876" Value="0" HexValue="0x0000" />
+    <item name="GEARMASTER" Type="INT" Address="0x0255" Value="1" HexValue="0x0001" />
+    <item name="GEARSLAVE" Type="INT" Address="0x0256" Value="1" HexValue="0x0001" />
+    <item name="GEAR" Type="FIXED" Address="0x02AC" Value="1" HexValue="0x00010000" />
+    <item name="T1ONA" Type="UINT" Address="0x0284" Value="100" HexValue="0x0064" />
+    <item name="T1ONB" Type="UINT" Address="0x0285" Value="100" HexValue="0x0064" />
+    <item name="ELRESL" Type="LONG" Address="0x0874" Value="500" HexValue="0x000001F4" />
+    <item name="BRAKELIM" Type="UINT" Address="0x028A" Value="32023" HexValue="0x7D17" />
+    <item name="DIGIN_ACTIVE_LEVEL" Type="UINT" Address="0x090C" Value="8" HexValue="0x0008" />
+    <item name="DIGIN_INVERSION_MASK" Type="UINT" Address="0x090A" Value="57344" HexValue="0xE000" />
+    <item name="DIGOUT_INVERSION_MASK" Type="UINT" Address="0x090B" Value="49167" HexValue="0xC00F" />
+    <item name="KPSPDEST" Type="INT" Address="0x095C" Value="8000" HexValue="0x1F40" />
+    <item name="KISPDEST" Type="INT" Address="0x0953" Value="100" HexValue="0x0064" />
+    <item name="POSOKLIM" Type="UINT" Address="0x036A" Value="1000" HexValue="0x03E8" />
+    <item name="TONPOSOK" Type="UINT" Address="0x036B" Value="1" HexValue="0x0001" Precision="5" />
+    <item name="UPGRADE" Type="UINT" Address="0x0857" Value="32699" HexValue="0x7FBB" />
+    <item name="LSACTIVE" Type="INT" Address="0x0832" Value="0" HexValue="0x0000" />
+    <item name="FLAGUV" Type="INT" Address="0x02FB" Value="1" HexValue="0x0001" />
+    <item name="SMALLTIMEOUT" Type="INT" Address="0xAF28" Value="0" HexValue="0x0000" />
+    <item name="NEW_SII_ELANGLE" Type="INT" Address="0xAF29" Value="0" HexValue="0x0000" />
+    <item name="AEI_CMPTIME" Type="UINT" Address="0x02FA" Value="2880" HexValue="0x0B40" />
+    <item name="AEI_CLKDIV" Type="UINT" Address="0x0855" Value="0" HexValue="0x0000" />
+    <item name="AEI_PER" Type="UINT" Address="0x0854" Value="8999" HexValue="0x2327" />
+    <item name="SINCOS_fract_LD" Type="INT" Address="0x0917" Value="0" HexValue="0x0000" Min="0" Max="8" />
+    <item name="InputCFG3_0" Type="ULONG" Address="0x09CA" Value="403908390" HexValue="0x18132726" />
+    <item name="InputCFG7_4" Type="ULONG" Address="0x09CC" Value="388046904" HexValue="0x17212038" />
+    <item name="InputCFG11_8" Type="ULONG" Address="0x09CE" Value="168364040" HexValue="0x0A090808" />
+    <item name="InputCFG15_12" Type="ULONG" Address="0x09D0" Value="0" HexValue="0x00000000" />
+    <item name="OutputCFG3_0" Type="ULONG" Address="0x09D2" Value="2761657238" HexValue="0xA49B8B96" />
+    <item name="OutputCFG7_4" Type="ULONG" Address="0x09D4" Value="170" HexValue="0x000000AA" />
+    <item name="OutputCFG11_8" Type="ULONG" Address="0x09D6" Value="0" HexValue="0x00000000" />
+    <item name="OutputCFG15_12" Type="ULONG" Address="0x09D8" Value="0" HexValue="0x00000000" />
+    <item name="SpecialIOs_position" Type="UINT" Address="0x09E9" Value="34115" HexValue="0x8543" />
+    <item name="FG_pos_numerator" Type="ULONG" Address="0x0386" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="FG_pos_divisor" Type="ULONG" Address="0x0388" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="FG_spd_numerator" Type="ULONG" Address="0x038A" Value="8192" HexValue="0x00002000" Min="1" />
+    <item name="FG_spd_divisor" Type="ULONG" Address="0x038C" Value="125" HexValue="0x0000007D" Min="1" />
+    <item name="FG_acc_numerator" Type="ULONG" Address="0x038E" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="FG_acc_divisor" Type="ULONG" Address="0x0390" Value="1000" HexValue="0x000003E8" Min="1" />
+    <item name="FG_time_numerator" Type="ULONG" Address="0x0392" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="FG_time_divisor" Type="ULONG" Address="0x0394" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="CurrentScale" Type="UINT" Address="0x09B6" Value="0" HexValue="0x0000" />
+    <item name="ASR" Type="UINT" Address="0x0201" Value="24576" HexValue="0x6000" />
+    <item name="ASR2" Type="UINT" Address="0x02A7" Value="974" HexValue="0x03CE" />
+    <item name="SWNEGLS" Type="LONG" Address="0x088A" Value="-2147483648" HexValue="0x80000000" />
+    <item name="SWPOSLS" Type="LONG" Address="0x088C" Value="2147483647" HexValue="0x7FFFFFFF" />
+    <item name="MAX_CURRENT" Type="INT" Unit="A" Address="0x089B" Value="3.52" HexValue="0x1686" Min="0" Max="10.6001221" />
+    <item name="KPTHT" Type="INT" Address="0x0892" Value="32767" HexValue="0x7FFF" />
+    <item name="KITHT" Type="INT" Address="0x0893" Value="164" HexValue="0x00A4" />
+    <item name="SFTKPTHT" Type="INT" Address="0x0894" Value="1" HexValue="0x0001" />
+    <item name="SFTKITHT" Type="INT" Address="0x0895" Value="0" HexValue="0x0000" />
+    <item name="FILT_A" Type="FIXED" Address="0x089E" Value="0.99" HexValue="0x0000FD71" Min="0" Max="1" />
+    <item name="FILT_B" Type="FIXED" Address="0x08A0" Value="0.00999" HexValue="0x0000028F" Min="0" Max="1" />
+    <item name="TIME_LIMIT" Type="UINT" Unit="ms" Address="0x0896" Value="500" HexValue="0x01F4" />
+    <item name="REF_INC" Type="INT" Unit="A/s" Address="0x0888" Value="352.259" HexValue="0x0241" Min="1.221" Precision="6" />
+    <item name="START_POS" Type="LONG" Unit="deg" Address="0x08A4" Value="0.009425" HexValue="0x00000000" Min="0" Max="114592" Precision="6" />
+    <item name="LSS_Active" Type="INT" Address="0x0823" Value="2" HexValue="0x0002" Min="0" Max="255" />
+    <item name="COUNTINGDIR_MT" Type="UINT" Address="0x0805" Value="0" HexValue="0x0000" />
+    <item name="QUAL_ACT" Type="ULONG" Address="0x07F0" Value="134221824" HexValue="0x08001000" />
+    <item name="QUAL_AQ1" Type="ULONG" Address="0x07F2" Value="304807935" HexValue="0x122AFFFF" />
+    <item name="QUAL_AQ2" Type="ULONG" Address="0x07F4" Value="143539" HexValue="0x000230B3" />
+    <item name="QUAL_BCT" Type="ULONG" Address="0x07F6" Value="134219784" HexValue="0x08000808" />
+    <item name="QUAL_BQ1" Type="ULONG" Address="0x07F8" Value="565376" HexValue="0x0008A080" />
+    <item name="QUAL_BQ2" Type="ULONG" Address="0x0918" Value="0" HexValue="0x00000000" />
+    <item name="QUAL" Type="UINT" Address="0x0806" Value="3" HexValue="0x0003" />
+    <item name="BRAKECFG" Type="UINT" Address="0x0286" Value="5632" HexValue="0x1600" />
+    <item name="BRAKEAPPLYDELAY" Type="UINT" Address="0x09F9" Value="0" HexValue="0x0000" />
+    <item name="BRAKERELEASEDELAY" Type="UINT" Address="0x09FA" Value="0" HexValue="0x0000" />
+    <item name="POSOKLIM_FC" Type="UINT" Address="0x09FC" Value="0" HexValue="0x0000" />
+    <item name="TONPOSOK_FC" Type="UINT" Address="0x09FD" Value="65535" HexValue="0xFFFF" />
+    <item name="FINAL_POS_HALLFILT" Type="LONG" Address="0x0808" Value="4" HexValue="0x00000004" />
+    <item name="ANGLE_INC" Type="INT" Address="0x089C" Value="1000" HexValue="0x03E8" />
+    <item name="COUNTINGDIR_LD" Type="INT" Address="0x0916" Value="0" HexValue="0x0000" />
+    <item name="TRANSMISSION" Type="FIXED" Address="0x037C" Value="1" HexValue="0x00010000" />
+    <item name="ELRES_FRACT" Type="UINT" Address="0x0856" Value="0" HexValue="0x0000" />
+    <item name="STOERRTIME" Type="UINT" Address="0x09F8" Value="100" HexValue="0x0064" />
+    <item name="HOME_NR_6098" Type="UINT" Address="0x039F" Value="0" HexValue="0x0000" />
+    <item name="HOME_OFFSET_607C" Type="LONG" Address="0x0992" Value="0" HexValue="0x00000000" />
+    <item name="HOME_HSPD_6099_01" Type="FIXED" Address="0x03A4" Value="1" HexValue="0x00010000" />
+    <item name="HOME_LSPD_6099_02" Type="FIXED" Address="0x03A2" Value="1" HexValue="0x00010000" />
+    <item name="HOME_ACC_609A" Type="FIXED" Address="0x03A6" Value="0.1" HexValue="0x0000199A" />
+    <item name="HOME_CRT_207B" Type="INT" Address="0x08AC" Value="0" HexValue="0x0000" />
+    <item name="HOME_TIME_207C" Type="UINT" Address="0x08AD" Value="0" HexValue="0x0000" />
+    <item name="x6007" Type="UINT" Address="0x09F0" Value="1" HexValue="0x0001" />
+    <item name="x210A" Type="UINT" Address="0x0932" Value="3" HexValue="0x0003" />
+    <item name="x210C" Type="UINT" Address="0xB9F2" Value="0" HexValue="0x0000" />
+    <item name="SSITIMEOUT" Type="UINT" Address="0x09FF" Value="100" HexValue="0x0064" />
+    <item name="AD2FIL_CFG" Type="UINT" Address="0x09DD" Value="32767" HexValue="0x7FFF" />
+    <item name="VARFIL_CFG" Type="UINT" Address="0x099C" Value="1000" HexValue="0x03E8" />
+    <item name="VARFIL_ADR" Type="UINT" Address="0x099D" Value="560" HexValue="0x0230" />
+    <item name="UserVar1" Type="ULONG" Address="0xBFF8" Value="0" HexValue="0x00000000" />
+    <item name="UserVar2" Type="ULONG" Address="0xBFFA" Value="0" HexValue="0x00000000" />
+    <item name="UserVar3" Type="ULONG" Address="0xBFFC" Value="0" HexValue="0x00000000" />
+    <item name="UserVar4" Type="ULONG" Address="0xBFFE" Value="0" HexValue="0x00000000" />
+    <item name="AT_REFSTARTADDR" Type="INT" Address="0x09F6" Value="0" HexValue="0x0000" />
+    <item name="AT_REFMAXPOINTS" Type="INT" Address="0x09F7" Value="0" HexValue="0x0000" />
+    <item name="AT_REFINDX" Type="INT" Address="0x09F4" Value="0" HexValue="0x0000" />
+    <item name="ATR" Type="INT" Address="0x09F5" Value="0" HexValue="0x0000" />
+    <item name="GS_START_ADDR" Type="UINT" Address="0xB7E0" Value="45056" HexValue="0xB000" />
+    <item name="GS_MAX" Type="UINT" Address="0xB7E1" Value="0" HexValue="0x0000" />
+    <item name="GS_WORDS" Type="UINT" Address="0xB7E2" Value="14" HexValue="0x000E" />
+    <item name="GS_TYPE" Type="UINT" Address="0xB7E3" Value="0" HexValue="0x0000" />
+    <item name="GS_MAN" Type="UINT" Address="0xB7E4" Value="0" HexValue="0x0000" />
+    <item name="GS_TIME" Type="UINT" Address="0xB7E5" Value="100" HexValue="0x0064" />
+    <item name="GS_01" Type="UINT" Address="0xB7E6" Value="606" HexValue="0x025E" />
+    <item name="GS_02" Type="UINT" Address="0xB7E7" Value="607" HexValue="0x025F" />
+    <item name="GS_03" Type="UINT" Address="0xB7E8" Value="608" HexValue="0x0260" />
+    <item name="GS_04" Type="UINT" Address="0xB7E9" Value="609" HexValue="0x0261" />
+    <item name="GS_05" Type="UINT" Address="0xB7EA" Value="610" HexValue="0x0262" />
+    <item name="GS_06" Type="UINT" Address="0xB7EB" Value="611" HexValue="0x0263" />
+    <item name="GS_07" Type="UINT" Address="0xB7EC" Value="614" HexValue="0x0266" />
+    <item name="GS_08" Type="UINT" Address="0xB7ED" Value="615" HexValue="0x0267" />
+    <item name="GS_09" Type="UINT" Address="0xB7EE" Value="616" HexValue="0x0268" />
+    <item name="GS_10" Type="UINT" Address="0xB7EF" Value="617" HexValue="0x0269" />
+    <item name="GS_11" Type="UINT" Address="0xB7F0" Value="618" HexValue="0x026A" />
+    <item name="GS_12" Type="UINT" Address="0xB7F1" Value="620" HexValue="0x026C" />
+    <item name="GS_SPD" Type="FIXED" Address="0xB7CC" Value="0" HexValue="0x00000000" />
+    <item name="GS_TRIG_ADDR" Type="UINT" Address="0xB7D6" Value="692" HexValue="0x02B4" />
+    <item name="KDFP2" Type="INT" Address="0xAF36" Value="19660" HexValue="0x4CCC" />
+    <item name="DTHETA0" Type="FIXED" Address="0xBE80" Value="655.36" HexValue="0x028F5C29" />
+    <item name="DTHETA_INC" Type="FIXED" Address="0xBE82" Value="0" HexValue="0x00000000" />
+    <item name="AMPL0" Type="LONG" Address="0xBE84" Value="10" HexValue="0x0000000A" />
+    <item name="AMPL_INC" Type="LONG" Address="0xBE86" Value="0" HexValue="0x00000000" />
+    <item name="SIN_N" Type="LONG" Address="0xBE88" Value="0" HexValue="0x00000000" />
+    <item name="PHASE0" Type="INT" Address="0xBE8A" Value="16384" HexValue="0x4000" />
+    <item name="BQ_MASK" Type="UINT" Address="0xAF10" Value="0" HexValue="0x0000" />
+    <item name="CopenTableAdr" Type="UINT" Address="0x07FA" Value="30782" HexValue="0x783E" />
+    <item name="SPDREF_BQ_INI" Type="INT" Address="0x080C" Value="1" HexValue="0x0001" />
+    <item name="IQREF_BQ_INI" Type="INT" Address="0x080D" Value="0" HexValue="0x0000" />
+    <item name="ASPD_BQ_INI" Type="INT" Address="0x09DE" Value="0" HexValue="0x0000" />
+    <item name="BQ1A1_F" Type="LONG" Address="0xBF00" Value="1066552198" HexValue="0x3F924B86" />
+    <item name="BQ1A2_F" Type="LONG" Address="0xBF02" Value="1054036613" HexValue="0x3ED35285" />
+    <item name="BQ1B0_F" Type="LONG" Address="0xBF04" Value="1059295250" HexValue="0x3F239012" />
+    <item name="BQ1B1_F" Type="LONG" Address="0xBF06" Value="1067683860" HexValue="0x3FA39014" />
+    <item name="BQ1B2_F" Type="LONG" Address="0xBF08" Value="1059295252" HexValue="0x3F239014" />
+    <item name="BQ2A1_F" Type="LONG" Address="0xBF0C" Value="0" HexValue="0x00000000" />
+    <item name="BQ2A2_F" Type="LONG" Address="0xBF0E" Value="0" HexValue="0x00000000" />
+    <item name="BQ2B0_F" Type="LONG" Address="0xBF10" Value="0" HexValue="0x00000000" />
+    <item name="BQ2B1_F" Type="LONG" Address="0xBF12" Value="0" HexValue="0x00000000" />
+    <item name="BQ2B2_F" Type="LONG" Address="0xBF14" Value="0" HexValue="0x00000000" />
+    <item name="BQ3A1_F" Type="LONG" Address="0xBF18" Value="0" HexValue="0x00000000" />
+    <item name="BQ3A2_F" Type="LONG" Address="0xBF1A" Value="0" HexValue="0x00000000" />
+    <item name="BQ3B0_F" Type="LONG" Address="0xBF1C" Value="0" HexValue="0x00000000" />
+    <item name="BQ3B1_F" Type="LONG" Address="0xBF1E" Value="0" HexValue="0x00000000" />
+    <item name="BQ3B2_F" Type="LONG" Address="0xBF20" Value="0" HexValue="0x00000000" />
+    <item name="BQ4A1_F" Type="LONG" Address="0xBF24" Value="0" HexValue="0x00000000" />
+    <item name="BQ4A2_F" Type="LONG" Address="0xBF26" Value="0" HexValue="0x00000000" />
+    <item name="BQ4B0_F" Type="LONG" Address="0xBF28" Value="0" HexValue="0x00000000" />
+    <item name="BQ4B1_F" Type="LONG" Address="0xBF2A" Value="0" HexValue="0x00000000" />
+    <item name="BQ4B2_F" Type="LONG" Address="0xBF2C" Value="0" HexValue="0x00000000" />
+    <item name="BQ5A1_F" Type="LONG" Address="0xBF30" Value="0" HexValue="0x00000000" />
+    <item name="BQ5A2_F" Type="LONG" Address="0xBF32" Value="0" HexValue="0x00000000" />
+    <item name="BQ5B0_F" Type="LONG" Address="0xBF34" Value="0" HexValue="0x00000000" />
+    <item name="BQ5B1_F" Type="LONG" Address="0xBF36" Value="0" HexValue="0x00000000" />
+    <item name="BQ5B2_F" Type="LONG" Address="0xBF38" Value="0" HexValue="0x00000000" />
+    <item name="BQ6A1_F" Type="LONG" Address="0xBF3C" Value="0" HexValue="0x00000000" />
+    <item name="BQ6A2_F" Type="LONG" Address="0xBF3E" Value="0" HexValue="0x00000000" />
+    <item name="BQ6B0_F" Type="LONG" Address="0xBF40" Value="0" HexValue="0x00000000" />
+    <item name="BQ6B1_F" Type="LONG" Address="0xBF42" Value="0" HexValue="0x00000000" />
+    <item name="BQ6B2_F" Type="LONG" Address="0xBF44" Value="0" HexValue="0x00000000" />
+    <item name="BQ7A1_F" Type="LONG" Address="0xBF48" Value="0" HexValue="0x00000000" />
+    <item name="BQ7A2_F" Type="LONG" Address="0xBF4A" Value="0" HexValue="0x00000000" />
+    <item name="BQ7B0_F" Type="LONG" Address="0xBF4C" Value="0" HexValue="0x00000000" />
+    <item name="BQ7B1_F" Type="LONG" Address="0xBF4E" Value="0" HexValue="0x00000000" />
+    <item name="BQ7B2_F" Type="LONG" Address="0xBF50" Value="0" HexValue="0x00000000" />
+    <item name="BQ8A1_F" Type="LONG" Address="0xBF54" Value="0" HexValue="0x00000000" />
+    <item name="BQ8A2_F" Type="LONG" Address="0xBF56" Value="0" HexValue="0x00000000" />
+    <item name="BQ8B0_F" Type="LONG" Address="0xBF58" Value="0" HexValue="0x00000000" />
+    <item name="BQ8B1_F" Type="LONG" Address="0xBF5A" Value="0" HexValue="0x00000000" />
+    <item name="BQ8B2_F" Type="LONG" Address="0xBF5C" Value="0" HexValue="0x00000000" />
+    <item name="BQ9A1_F" Type="LONG" Address="0xBF60" Value="0" HexValue="0x00000000" />
+    <item name="BQ9A2_F" Type="LONG" Address="0xBF62" Value="0" HexValue="0x00000000" />
+    <item name="BQ9B0_F" Type="LONG" Address="0xBF64" Value="0" HexValue="0x00000000" />
+    <item name="BQ9B1_F" Type="LONG" Address="0xBF66" Value="0" HexValue="0x00000000" />
+    <item name="BQ9B2_F" Type="LONG" Address="0xBF68" Value="0" HexValue="0x00000000" />
+    <item name="BQ10A1_F" Type="LONG" Address="0xBF6C" Value="0" HexValue="0x00000000" />
+    <item name="BQ10A2_F" Type="LONG" Address="0xBF6E" Value="0" HexValue="0x00000000" />
+    <item name="BQ10B0_F" Type="LONG" Address="0xBF70" Value="0" HexValue="0x00000000" />
+    <item name="BQ10B1_F" Type="LONG" Address="0xBF72" Value="0" HexValue="0x00000000" />
+    <item name="BQ10B2_F" Type="LONG" Address="0xBF74" Value="0" HexValue="0x00000000" />
+    <item name="ABSTART_MINMOVE" Type="ULONG" Address="0x08C8" Value="0" HexValue="0x00000000" />
+    <item name="SSINRPARAMS" Type="INT" Address="0x0841" Value="5" HexValue="0x0005" />
+    <item name="SSIFDBKTYPE" Type="INT" Address="0x0842" Value="1" HexValue="0x0001" />
+    <item name="SSIREV" Type="INT" Address="0x0843" Value="13" HexValue="0x000D" />
+    <item name="SSITURNS" Type="INT" Address="0x0844" Value="12" HexValue="0x000C" />
+    <item name="SSITYPE" Type="INT" Address="0x0845" Value="0" HexValue="0x0000" />
+    <item name="SSIBR" Type="INT" Address="0x0846" Value="44" HexValue="0x002C" />
+    <item name="SSISENSE" Type="INT" Address="0x02F9" Value="1" HexValue="0x0001" />
+    <item name="SSI_ST_BITS_IGN" Type="UINT" Address="0xAF06" Value="0" HexValue="0x0000" />
+    <item name="SSI_MT_BITS_IGN" Type="UINT" Address="0xAF07" Value="0" HexValue="0x0000" />
+    <item name="ZAOFF" Type="UINT" Address="0x0289" Value="571" HexValue="0x023B" />
+    <item name="DTMIN" Type="ULONG" Address="0x08B0" Value="1000" HexValue="0x000003E8" />
+    <item name="DTMAX" Type="ULONG" Address="0x08B2" Value="4000" HexValue="0x00000FA0" />
+    <item name="UPPS" Type="INT" Address="0x0881" Value="2" HexValue="0x0002" />
+    <item name="MAXCCPS" Type="INT" Address="0x0880" Value="4" HexValue="0x0004" />
+    <item name="ZEROSPDTLIM" Type="LONG" Address="0x08C0" Value="65535029" HexValue="0x03E7FC35" />
+    <item name="RFOFFSET" Type="UINT" Address="0x0999" Value="2080" HexValue="0x0820" />
+    <item name="RFGAIN" Type="UINT" Address="0x099A" Value="34363" HexValue="0x863B" />
+    <item name="SPICLKMODE" Type="INT" Address="0x0847" Value="2" HexValue="0x0002" />
+    <item name="ENCPULSES_LIMIT" Type="UINT" Address="0xAF19" Value="1" HexValue="0x0001" />
+    <item name="REV_SPD_AMPL" Type="UINT" Address="0xAF24" Value="32768" HexValue="0x8000" />
+    <item name="SPD_EST_BQ_INI" Type="INT" Address="0xAF18" Value="1" HexValue="0x0001" />
+    <item name="BQSEA1_F" Type="LONG" Address="0xAF1A" Value="-1085893905" HexValue="0xBF4692EF" />
+    <item name="BQSEA2_F" Type="LONG" Address="0xAF1C" Value="0" HexValue="0x00000000" />
+    <item name="BQSEB0_F" Type="LONG" Address="0xAF1E" Value="1038464069" HexValue="0x3DE5B445" />
+    <item name="BQSEB1_F" Type="LONG" Address="0xAF20" Value="1038464069" HexValue="0x3DE5B445" />
+    <item name="BQSEB2_F" Type="LONG" Address="0xAF22" Value="0" HexValue="0x00000000" />
+    <item name="GS_K_POSERR" Type="UINT" Address="0xB7DC" Value="13000" HexValue="0x32C8" />
+    <item name="STO_level_10C" Type="UINT" Address="0x0849" Value="32000" HexValue="0x7D00" />
+    <item name="SYNCONFASTLOOP" Type="UINT" Address="0x0948" Value="0" HexValue="0x0000" />
+    <item name="SLSyncOffset" Type="UINT" Address="0x0947" Value="1000" HexValue="0x03E8" />
+    <item name="MINPOSRANGE" Type="LONG" Address="0xAF00" Value="0" HexValue="0x00000000" />
+    <item name="MAXPOSRANGE" Type="LONG" Address="0xAF02" Value="0" HexValue="0x00000000" />
+    <item name="POSRANGEDEF" Type="UINT" Address="0xAF04" Value="0" HexValue="0x0000" />
+    <item name="POSOPTCODE" Type="UINT" Address="0xAF05" Value="0" HexValue="0x0000" />
+    <item name="POLARITY" Type="UINT" Address="0xAF0A" Value="0" HexValue="0x0000" />
+    <item name="GS_Filter" Type="INT" Address="0xAF2F" Value="32767" HexValue="0x7FFF" />
+    <item name="Spd_BDAC_Max" Type="FIXED" Address="0xAF2C" Value="0" HexValue="0x00000000" />
+    <item name="Spd_BDAC_Min" Type="FIXED" Address="0xAF2A" Value="0" HexValue="0x00000000" />
+    <item name="Pos_Hall_Offset" Type="INT" Address="0xAF2E" Value="8192" HexValue="0x2000" />
+    <item name="SINEPS" Type="INT" Address="0xAF16" Value="0" HexValue="0x0000" />
+    <item name="COSEPS" Type="INT" Address="0xAF17" Value="32767" HexValue="0x7FFF" />
+    <item name="SINGAIN" Type="UINT" Address="0xAF14" Value="65535" HexValue="0xFFFF" />
+    <item name="COSGAIN" Type="UINT" Address="0xAF15" Value="65535" HexValue="0xFFFF" />
+    <item name="SINOFFSET" Type="UINT" Address="0xAF12" Value="32752" HexValue="0x7FF0" />
+    <item name="COSOFFSET" Type="UINT" Address="0xAF13" Value="32752" HexValue="0x7FF0" />
+    <item name="KSPDERR" Type="UINT" Address="0x09C6" Value="1" HexValue="0x0001" />
+    <item name="BISS_CRC_5BIT_FDBK1_FDBK2" Type="UINT" Address="0xAF6F" Value="0" HexValue="0x0000" />
+    <item name="HIGH_SPD_LIMIT" Type="FIXED" Address="0xAF3A" Value="0" HexValue="0x00000000" />
+    <item name="LOW_SPD_LIMIT" Type="FIXED" Address="0xAF3C" Value="0" HexValue="0x00000000" />
+    <item name="HIGH_SPD_FILTER" Type="UINT" Address="0xAF39" Value="1" HexValue="0x0001" />
+    <item name="LOW_SPD_FILTER" Type="UINT" Address="0xAF3E" Value="10" HexValue="0x000A" />
+    <item name="TSPDA1_F" Type="LONG" Address="0xBFDC" Value="-1086718287" HexValue="0xBF39FEB1" />
+    <item name="TSPDB0_F" Type="LONG" Address="0xBFDE" Value="1040974494" HexValue="0x3E0C029E" />
+    <item name="TACCA1_F" Type="LONG" Address="0xBFE2" Value="-1086718287" HexValue="0xBF39FEB1" />
+    <item name="TACCB0_F" Type="LONG" Address="0xBFE4" Value="1040974494" HexValue="0x3E0C029E" />
+    <item name="TACCFILTER_OPTION" Type="UINT" Address="0xBFEC" Value="0" HexValue="0x0000" />
+    <item name="WAIT_TSPD_0" Type="UINT" Address="0xBFED" Value="0" HexValue="0x0000" />
+    <item name="TACC_THRESHOLD_POS" Type="FIXED" Address="0xBFE8" Value="0" HexValue="0x00000000" />
+    <item name="TACC_THRESHOLD_NEG" Type="FIXED" Address="0xBFEA" Value="0" HexValue="0x00000000" />
+    <item name="SSL" Type="UINT" Address="0xAF4D" Value="0" HexValue="0x0000" />
+    <item name="INSLS" Type="INT" Address="0xAF4E" Value="-2500" HexValue="0xFFFFF63C" />
+    <item name="QSFT" Type="INT" Address="0xAF4F" Value="1" HexValue="0x0001" />
+    <item name="FLUX" Type="INT" Address="0xAF50" Value="11000" HexValue="0x2AF8" />
+    <item name="FLUXSFT" Type="INT" Address="0xAF51" Value="9" HexValue="0x0009" />
+    <item name="LGLOBAL" Type="INT" Address="0xAF52" Value="16000" HexValue="0x3E80" />
+    <item name="LGLOBALSFT" Type="INT" Address="0xAF53" Value="12" HexValue="0x000C" />
+    <item name="RSTATOR" Type="INT" Address="0xAF54" Value="1000" HexValue="0x03E8" />
+    <item name="RSTATORSFT" Type="INT" Address="0xAF55" Value="1" HexValue="0x0001" />
+    <item name="LQ" Type="INT" Address="0xAF56" Value="8000" HexValue="0x1F40" />
+    <item name="LQSFT" Type="INT" Address="0xAF57" Value="12" HexValue="0x000C" />
+    <item name="EMFCOEF" Type="INT" Address="0xAF58" Value="100" HexValue="0x0064" />
+    <item name="IDMAXCRT" Type="INT" Address="0xAF59" Value="500" HexValue="0x01F4" />
+    <item name="KPQ" Type="INT" Address="0xAF5A" Value="1000" HexValue="0x03E8" />
+    <item name="KIQ" Type="INT" Address="0xAF5B" Value="100" HexValue="0x0064" />
+    <item name="SATQ" Type="INT" Address="0xAF5C" Value="29435" HexValue="0x72FB" />
+    <item name="KPQHS" Type="INT" Address="0xAF5D" Value="1000" HexValue="0x03E8" />
+    <item name="KIQHS" Type="INT" Address="0xAF5E" Value="100" HexValue="0x0064" />
+    <item name="KPQLS" Type="INT" Address="0xAF5F" Value="1000" HexValue="0x03E8" />
+    <item name="KIQLS" Type="INT" Address="0xAF60" Value="300" HexValue="0x012C" />
+    <item name="CSPEED" Type="INT" Address="0xAF61" Value="840" HexValue="0x0348" />
+    <item name="SPDLIM" Type="INT" Address="0xAF62" Value="80" HexValue="0x0050" />
+    <item name="SPDHIST" Type="INT" Address="0xAF63" Value="5" HexValue="0x0005" />
+    <item name="MINSPD" Type="INT" Address="0xAF64" Value="2" HexValue="0x0002" />
+    <item name="KIQCT" Type="INT" Address="0xAF65" Value="5000" HexValue="0x1388" />
+    <item name="KIDCT" Type="INT" Address="0xAF66" Value="5000" HexValue="0x1388" />
+    <item name="VDCCT" Type="INT" Address="0xAF67" Value="5000" HexValue="0x1388" />
+    <item name="QCT" Type="INT" Address="0xAF68" Value="7000" HexValue="0x1B58" />
+    <item name="EMFCT" Type="INT" Address="0xAF69" Value="5000" HexValue="0x1388" />
+    <item name="OMGSCT" Type="INT" Address="0xAF6A" Value="7000" HexValue="0x1B58" />
+    <item name="PHASEADVANCE" Type="INT" Address="0xAF6B" Value="0" HexValue="0x0000" />
+    <item name="SSLOWSPD" Type="LONG" Address="0xAF6C" Value="0" HexValue="0x00000000" />
+    <item name="KPH" Type="INT" Address="0xAF6E" Value="0" HexValue="0x0000" />
+    <item name="SFTDFFW" Type="INT" Address="0xAF7E" Value="0" HexValue="0x0000" />
+    <item name="KFFD" Type="INT" Address="0xAF7F" Value="0" HexValue="0x0000" />
+    <item name="ASR3" Type="UINT" Address="0xAF78" Value="27" HexValue="0x001B" />
+    <item name="AUTORUNACTIVE" Type="UINT" Address="0xAF73" Value="0" HexValue="0x0000" />
+    <item name="Encoder_increments" Type="ULONG" Address="0xBAAE" Value="2000" HexValue="0x000007D0" Min="1" />
+    <item name="Motor_revolutions" Type="ULONG" Address="0xBAB0" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Feed_constant_numerator" Type="ULONG" Address="0xBAB6" Value="2000" HexValue="0x000007D0" Min="1" />
+    <item name="Feed_constant_divisor" Type="ULONG" Address="0xBAB8" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Gear_ratio_numerator" Type="ULONG" Address="0xBAB2" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Gear_ratio_divisor" Type="ULONG" Address="0xBAB4" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Spd_encoder_numerator" Type="ULONG" Address="0xBACA" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Spd_encoder_divisor" Type="ULONG" Address="0xBACC" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Acc_scaling_numerator" Type="ULONG" Address="0xBAA2" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Acc_scaling_divisor" Type="ULONG" Address="0xBAA4" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Jerk_factor_numerator" Type="ULONG" Address="0xBAAA" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Jerk_factor_divisor" Type="ULONG" Address="0xBAAC" Value="1000" HexValue="0x000003E8" Min="1" />
+    <item name="Jerk_scaling_numerator" Type="ULONG" Address="0xBAA6" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="Jerk_scaling_divisor" Type="ULONG" Address="0xBAA8" Value="1" HexValue="0x00000001" Min="1" />
+    <item name="COFG_o60A8h" Type="ULONG" Address="0xBABE" Value="11862272" HexValue="0x00B50100" />
+    <item name="COFG_o60A9h" Type="ULONG" Address="0xBAC0" Value="0" HexValue="0x00000000" />
+    <item name="COFG_o60AAh" Type="ULONG" Address="0xBAC2" Value="0" HexValue="0x00000000" />
+    <item name="COFG_o60ABh" Type="ULONG" Address="0xBAC4" Value="0" HexValue="0x00000000" />
+    <item name="enable_off" Type="UINT" Address="0x0926" Value="0" HexValue="0x0000" />
+    <item name="MER_mask" Type="UINT" Address="0x0965" Value="65535" HexValue="0xFFFF" />
+    <item name="ErrProt_SOL_PID" Type="LONG" Address="0xAF80" Value="0" HexValue="0x00000000" />
+    <item name="TonErr_SOL_PID" Type="UINT" Address="0xAF82" Value="0" HexValue="0x0000" />
+    <item name="MAXMOTORSPEED" Type="FIXED" Address="0xAF94" Value="0" HexValue="0x00000000" />
+    <item name="DRIVE_MAX_CURRENT" Type="ULONG" Address="0xAF70" Value="20000" HexValue="0x00004E20" />
+    <item name="SPDOKLIM" Type="UINT" Address="0xAF9A" Value="3" HexValue="0x0003" />
+    <item name="TONSPDOK" Type="UINT" Address="0xAF9B" Value="0" HexValue="0x0000" Precision="5" />
+    <item name="NEW_FREEZE" Type="INT" Address="0xAF79" Value="0" HexValue="0x0000" />
+    <item name="UQREF_FREEZE" Type="INT" Address="0xAF7A" Value="0" HexValue="0x0000" />
+    <item name="UQREF_FREEZE_LIM" Type="INT" Address="0xAF7B" Value="32767" HexValue="0x7FFF" />
+    <item name="POSOKLIMMAX_FC" Type="UINT" Address="0xAF83" Value="0" HexValue="0x0000" />
+    <item name="UDREF_FREEZE" Type="INT" Address="0xAF8A" Value="0" HexValue="0x0000" />
+    <item name="ZAOFFL" Type="LONG" Address="0xAF98" Value="0" HexValue="0x00000000" />
+    <item name="DIG_INTCFG" Type="UINT" Address="0xAF72" Value="0" HexValue="0x0000" />
+    <item name="EXT_CHOPPER_CFG" Type="UINT" Address="0xAF9D" Value="10754" HexValue="0x2A02" />
+    <item name="TIMESBC" Type="UINT" Address="0x028B" Value="160" HexValue="0x00A0" />
+    <item name="BOOST" Type="INT" Address="0x027D" Value="1768" HexValue="0x06E8" />
+    <item name="IDRSTEP" Type="INT" Address="0x027B" Value="3030" HexValue="0x0BD6" />
+    <item name="IQRSTEP" Type="INT" Address="0x027C" Value="0" HexValue="0x0000" />
+    <item name="SCL2L" Type="UINT" Address="0x0282" Value="8192" HexValue="0x2000" />
+    <item name="CORDTH" Type="INT" Address="0x028D" Value="0" HexValue="0x0000" />
+    <item name="CORDDTH" Type="INT" Address="0x028E" Value="0" HexValue="0x0000" />
+    <item name="ENCRES" Type="UINT" Address="0x0801" Value="2000" HexValue="0x07D0" />
+    <item name="STEPRES" Type="UINT" Address="0x0802" Value="25600" HexValue="0x6400" />
+    <item name="ENCRESLONG" Type="ULONG" Address="0x084C" Value="2000" HexValue="0x000007D0" />
+    <item name="STEPRESLONG" Type="ULONG" Address="0x084A" Value="25600" HexValue="0x00006400" />
+    <item name="MAXCORRERR" Type="INT" Address="0x0804" Value="15" HexValue="0x000F" />
+    <item name="CACCDECR" Type="INT" Address="0x0807" Value="5" HexValue="0x0005" />
+    <item name="CSPDDECR" Type="INT" Address="0x09E2" Value="5" HexValue="0x0005" />
+    <item name="THT_CORRECTION" Type="UINT" Address="0x0833" Value="0" HexValue="0x0000" />
+    <item name="ACC_LIMIT" Type="UINT" Address="0x02C7" Value="0" HexValue="0x0000" />
+    <item name="KOMEGA" Type="INT" Address="0x02FD" Value="0" HexValue="0x0000" />
+    <item name="KUPHASE" Type="INT" Address="0x02FE" Value="4096" HexValue="0x1000" />
+    <item name="UOFFSET" Type="INT" Address="0x02FC" Value="1768" HexValue="0x06E8" />
+    <item name="USTBYCRT" Type="INT" Address="0x02FF" Value="1146" HexValue="0x047A" />
+    <item name="KPTH" Type="INT" Address="0xAF3F" Value="8000" HexValue="0x1F40" Min="0" />
+    <item name="KITH" Type="INT" Address="0xAF40" Value="5" HexValue="0x0005" Min="0" />
+    <item name="SFTKPTH" Type="INT" Address="0xAF42" Value="9" HexValue="0x0009" Min="0" Max="11" />
+    <item name="SFTKITH" Type="INT" Address="0xAF41" Value="3" HexValue="0x0003" Min="0" Max="11" />
+    <item name="KOMEGATH" Type="INT" Address="0xAF43" Value="500" HexValue="0x01F4" Min="0" />
+    <item name="THETAOFF" Type="INT" Address="0xAF44" Value="0" HexValue="0x0000" />
+    <item name="SATTHETA" Type="INT" Address="0xAF45" Value="25000" HexValue="0x61A8" Min="0" />
+    <item name="MAXSATTHETA" Type="INT" Address="0xAF46" Value="29000" HexValue="0x7148" Min="0" />
+    <item name="ENTHETASAT" Type="INT" Address="0xAF49" Value="1" HexValue="0x0001" />
+    <item name="IDCMD" Type="INT" Address="0xAF4C" Value="0" HexValue="0x0000" Min="0" />
+    <item name="SCIBR_table" Type="UINT" Address="0x098D" Value="0" HexValue="0x0000" />
+    <item name="RINCTST_SFTSCL1" Type="INT" Address="0x0280" Value="3218" HexValue="0x0C92" />
+    <item name="REFTST_SCL2H" Type="INT" Address="0x0281" Value="3218" HexValue="0x0C92" />
+    <item name="DBTTH_SRCOR" Type="INT" Address="0x027F" Value="5" HexValue="0x0005" />
+    <item name="ELPOSINCMPY_STALLLIM" Type="INT" Address="0x0803" Value="1" HexValue="0x0001" />
+    <item name="HALLAOFF_SBYCRT" Type="UINT" Address="0x024A" Value="33241" HexValue="0x81D9" />
+    <item name="DBTLIM_GUARD" Type="INT" Address="0x027E" Value="32767" HexValue="0x7FFF" />
+    <item name="HALLAGAIN_SIN2REC" Type="INT" Address="0x0287" Value="4096" HexValue="0x1000" />
+    <item name="HALLBGAIN_SRECTCOMP" Type="INT" Address="0x028F" Value="4531" HexValue="0x11B3" />
+  </Firmware>
+  <Engineering>
+    <item name="DSP_freq" Type="FLOAT" Unit="Hz" Address="0x8000" Value="90000000" Min="0" />
+    <item name="PositionControlType" Type="UINT" Address="0x806E" Value="0" Max="1" />
+    <item name="AnalogueInputsRange" Type="FLOAT" Unit="V" Address="0x8002" Value="5" Min="3" Max="20" />
+    <item name="ADCRange" Type="FLOAT" Unit="V" Address="0x80A5" Value="3.3" Min="0" Max="20" />
+    <item name="ADCResolution" Type="UINT" Unit="V" Address="0x8058" Value="4096" />
+    <item name="VMOT_min" Type="FLOAT" Unit="V" Address="0x804E" Value="11" Min="1" Max="2000" />
+    <item name="VMOT_max" Type="FLOAT" Unit="V" Address="0x804F" Value="52" Min="1" Max="2000" />
+    <item name="VLOG_min" Type="FLOAT" Unit="V" Address="0x8050" Value="8" Min="1" Max="2000" />
+    <item name="VLOG_max" Type="FLOAT" Unit="V" Address="0x8051" Value="40" Min="1" Max="2000" />
+    <item name="InPS" Type="FLOAT" Unit="A" Address="0x8053" Value="8" Min="0.001" Max="25" />
+    <item name="ImaxPS" Type="FLOAT" Unit="A" Address="0x8052" Value="20" Min="0.001" Max="1000" />
+    <item name="VdcMaxMeasurable" Type="FLOAT" Unit="V" Address="0x8054" Value="102.3" Min="1" Max="2000" />
+    <item name="DriveTempSensorGain" Type="FLOAT" Unit="V/°C" Address="0x8056" Value="0.01" />
+    <item name="DriveTempOutputAt0oC" Type="FLOAT" Unit="V" Address="0x8057" Value="0.5" />
+    <item name="CurrentMeasurementType" Type="INT" Address="0x8001" Value="1" Min="0" Max="1" />
+    <item name="Vdc" Type="FLOAT" Unit="V" Address="0x8016" Value="24" Min="1" Max="98.75" />
+    <item name="ImaxM" Type="FLOAT" Unit="A" Address="0x8060" Value="10.6" Min="0.001" Max="1000" />
+    <item name="In" Type="FLOAT" Unit="A" Address="0x8061" Value="3.52" Min="0.001" Max="1000" />
+    <item name="K" Type="FLOAT" Unit="Nm/A" Address="0x8064" Value="0.0355" Min="0" Max="10" />
+    <item name="R" Type="FLOAT" Unit="Ohms" Address="0x8065" Value="1.2" Min="0.001" Max="1000" />
+    <item name="L" Type="FLOAT" Unit="mH" Address="0x8066" Value="1.8" Min="0" Max="1000000" />
+    <item name="Jm" Type="DOUBLE" Unit="kgm^2 E-7" Address="0x8067" Value="48" Min="0.1" Max="100000000000000" />
+    <item name="PolePitch" Type="FLOAT" Unit="mm" Address="0x80AC" Value="30" Min="0" />
+    <item name="isMotorInertiaUnknown" Type="INT" Address="0x8068" Value="1" Min="0" Max="1" />
+    <item name="MotorPhaseConnectionType" Type="INT" Address="0x80A9" Value="1" Min="0" Max="1" />
+    <item name="isHallsensors" Type="INT" Address="0x806B" Value="0" Min="-1" Max="2" />
+    <item name="TransmissionType" Type="INT" Address="0x80A6" Value="0" Min="0" Max="3" />
+    <item name="Motor_transmission" Type="FLOAT" Unit="rot" Address="0x80A7" Value="1" Min="-1000000" Max="1000000" />
+    <item name="Load_transmission" Type="FLOAT" Unit="rot" Address="0x80A8" Value="1" Min="-1000000" Max="1000000" />
+    <item name="Dump_C" Type="FLOAT" Address="0x8073" Value="1" Min="0" Max="2" />
+    <item name="PB_C_minim" Type="FLOAT" Unit="rad/s " Address="0x8074" Value="1000" Min="0.001" Max="10000000" />
+    <item name="PB_C_maxim" Type="FLOAT" Unit="rad/s " Address="0x8075" Value="4000" Min="0.001" Max="10000000" />
+    <item name="PB_C" Type="FLOAT" Unit="rad/s " Address="0x8076" Value="2000" Min="1000" Max="4000" />
+    <item name="PB_C_AT" Type="FLOAT" Unit="Hz " Address="0x8077" Value="2000" Min="0.1591549" Max="7957.747" />
+    <item name="Dump_S" Type="FLOAT" Address="0x800B" Value="1" Min="0" Max="2" />
+    <item name="PB_S_minim" Type="FLOAT" Unit="rad/s " Address="0x800C" Value="30" Min="0.001" Max="10000000" />
+    <item name="PB_S_maxim" Type="FLOAT" Unit="rad/s " Address="0x800D" Value="400" Min="0.01" Max="10000000" />
+    <item name="PB_S" Type="FLOAT" Unit="rad/s " Address="0x801A" Value="150" Min="30" Max="400" />
+    <item name="Jt" Type="DOUBLE" Unit="kgm^2 E-7" Address="0x807D" Value="96" Min="0.1" Max="100000000000000" />
+    <item name="OnlinePlotS" Type="INT" Address="0x8036" Value="1" Min="0" Max="1" />
+    <item name="TestSpeed" Type="FLOAT" Unit="rpm" Address="0x803D" Value="990" Min="-5820.0002407" Max="5820.0002407" />
+    <item name="TPS" Type="FLOAT" Unit="s" Address="0x803B" Value="0.2" Min="0.001" Max="65.535" />
+    <item name="TNS" Type="FLOAT" Unit="s" Address="0x803A" Value="0.2" Min="0.001" Max="65.535" />
+    <item name="TaPS" Type="FLOAT" Unit="s" Address="0x8039" Value="0.1" Min="0.001" Max="65.535" />
+    <item name="TaNS" Type="FLOAT" Unit="s" Address="0x8038" Value="0.1" Min="0.001" Max="65.535" />
+    <item name="MultiCycleS" Type="INT" Address="0x8037" Value="1" Min="0" Max="1" />
+    <item name="Dump_P" Type="FLOAT" Address="0x800E" Value="1" Min="0" Max="1" />
+    <item name="PB_P_minim" Type="FLOAT" Unit="rad/s " Address="0x800F" Value="30" Min="0.001" Max="10000000" />
+    <item name="PB_P_maxim" Type="FLOAT" Unit="rad/s " Address="0x8010" Value="400" Min="0.001" Max="10000000" />
+    <item name="PB_P" Type="FLOAT" Unit="rad/s " Address="0x801B" Value="150" Min="30" Max="400" />
+    <item name="OnlinePlotP" Type="INT" Address="0x8080" Value="1" Min="0" Max="1" />
+    <item name="TestPosition" Type="FLOAT" Unit="rot" Address="0x8047" Value="2" Min="-4915.05" Max="4915.05" />
+    <item name="TPP" Type="FLOAT" Unit="s" Address="0x804D" Value="0.2" Min="0.001" Max="65.535" />
+    <item name="TNP" Type="FLOAT" Unit="s" Address="0x804C" Value="0.2" Min="0.001" Max="65.535" />
+    <item name="TaPP" Type="FLOAT" Unit="s" Address="0x804B" Value="0.3" Min="0.002" Max="65.535" />
+    <item name="TaNP" Type="FLOAT" Unit="s" Address="0x804A" Value="0.3" Min="0.002" Max="65.535" />
+    <item name="MultiCycleP" Type="INT" Address="0x8081" Value="1" Min="0" Max="1" />
+    <item name="SSI_Resolution" Type="FLOAT" Unit="µm" Address="0x809A" Value="5" Min="0" />
+    <item name="SSI_Resolution_LD" Type="FLOAT" Unit="µm" Address="0x809B" Value="5" Min="0" Max="2048" />
+    <item name="AEI_TransferTime" Type="FLOAT" Unit="µs" Address="0x8003" Value="8" />
+    <item name="AEI_GuardTime" Type="FLOAT" Unit="µs" Address="0x8004" Value="10" />
+    <item name="AEI_ComputeTime" Type="FLOAT" Unit="µs" Address="0x8005" Value="25" />
+    <item name="AEI_ReadTime1Mhz" Type="FLOAT" Unit="µs" Address="0x8006" Value="50" />
+    <item name="No_encoder_lines_LD" Type="LONG" Unit="lines" Address="0x80B2" Value="500" Min="2" Max="1073741820" Precision="10" />
+    <item name="Resolution" Type="FLOAT" Unit="µm" Address="0x80AB" Value="5" Min="0" Max="30000" />
+    <item name="Resolution_LD" Type="FLOAT" Unit="µm" Address="0x80AA" Value="5" Min="0" Max="32000" />
+    <item name="KFFA_scl" Type="DOUBLE" Address="0x8017" Value="0" Min="0" Max="4194304" Precision="5" />
+    <item name="KFFS_scl" Type="FIXED" Address="0x8018" Value="0" Min="0" Max="16384" Precision="5" />
+    <item name="ReverseCounting_MT" Type="INT" Address="0x8082" Value="0" Min="0" Max="1" />
+    <item name="isFilterEnc_MT" Type="INT" Address="0x8083" Value="0" Min="0" Max="1" />
+    <item name="FilterEncValue_MT" Type="INT" Address="0x8084" Value="0" Min="0" Max="12" />
+    <item name="FilterEncValue_LD" Type="INT" Address="0x8085" Value="0" Min="0" Max="12" />
+    <item name="Kf" Type="FLOAT" Unit="N/A" Address="0x8069" Value="4.2" Min="0" />
+    <item name="M" Type="DOUBLE" Unit="g" Address="0x8070" Value="1100" Min="0" />
+    <item name="Mt" Type="DOUBLE" Unit="g" Address="0x8071" Value="1111" Min="0" />
+    <item name="MotionCompleteDefaultSettings" Type="INT" Address="0x810A" Value="1" Min="0" Max="1" />
+    <item name="ModDerivPart" Type="INT" Address="0x810B" Value="1" />
+    <item name="useAutoTuning" Type="INT" Address="0x8013" Value="0" />
+    <item name="isFeedforwardAcc" Type="INT" Address="0x801D" Value="0" Min="0" Max="1" />
+    <item name="isFeedforwardSpd" Type="INT" Address="0x801E" Value="1" Min="0" Max="1" />
+    <item name="AutotuningID" Type="INT" Address="0x801C" Value="1" />
+    <item name="BQFilter1" Type="INT" Address="0x80B9" Value="1" Min="0" Max="1" />
+    <item name="BQFilterType1" Type="INT" Address="0x80BA" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ1" Type="DOUBLE" Address="0x80BB" Value="0.707" Min="0" />
+    <item name="BQFilterF11" Type="DOUBLE" Unit="Hz" Address="0x80BC" Value="400" Min="1" Max="499" />
+    <item name="BQFilter2" Type="INT" Address="0x80BD" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType2" Type="INT" Address="0x80BE" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ2" Type="DOUBLE" Address="0x80BF" Value="0.7071" Min="0" />
+    <item name="BQFilterF12" Type="DOUBLE" Unit="Hz" Address="0x80C0" Value="499" Min="1" Max="499" />
+    <item name="BQFilter3" Type="INT" Address="0x80C1" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType3" Type="INT" Address="0x80C2" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ3" Type="DOUBLE" Address="0x80C3" Value="0.7071" Min="0" />
+    <item name="BQFilterF13" Type="DOUBLE" Unit="Hz" Address="0x80C4" Value="499" Min="1" Max="499" />
+    <item name="BQFilterLocation1" Type="INT" Address="0x80D5" Value="0" Min="0" Max="2" />
+    <item name="BQFilterLocation2" Type="INT" Address="0x80D6" Value="0" Min="0" Max="2" />
+    <item name="BQFilterLocation3" Type="INT" Address="0x80D7" Value="0" Min="0" Max="2" />
+    <item name="BQFilterF21" Type="DOUBLE" Unit="Hz" Address="0x80D8" Value="400" Min="1" Max="499" />
+    <item name="BQFilterF22" Type="DOUBLE" Unit="Hz" Address="0x80D9" Value="400" Min="1" Max="499" />
+    <item name="BQFilterF23" Type="DOUBLE" Unit="Hz" Address="0x80DA" Value="499" Min="1" Max="499" />
+    <item name="BQFilterLocation4" Type="INT" Address="0x80DB" Value="0" Min="0" Max="2" />
+    <item name="BQFilterLocation5" Type="INT" Address="0x80DC" Value="0" Min="0" Max="2" />
+    <item name="BQFilterLocation6" Type="INT" Address="0x80DD" Value="0" Min="0" Max="2" />
+    <item name="BQFilterLocation7" Type="INT" Address="0x80DE" Value="0" Min="0" Max="2" />
+    <item name="BQFilterLocation8" Type="INT" Address="0x80DF" Value="0" Min="0" Max="2" />
+    <item name="BQFilterLocation9" Type="INT" Address="0x80E0" Value="0" Min="0" Max="2" />
+    <item name="BQFilterLocation10" Type="INT" Address="0x80E1" Value="0" Min="0" Max="2" />
+    <item name="BQFilterF24" Type="DOUBLE" Unit="Hz" Address="0x80E2" Value="499" Min="1" Max="499" />
+    <item name="BQFilterF25" Type="DOUBLE" Unit="Hz" Address="0x80E3" Value="499" Min="1" Max="499" />
+    <item name="BQFilterF26" Type="DOUBLE" Unit="Hz" Address="0x80E4" Value="499" Min="1" Max="499" />
+    <item name="BQFilterF27" Type="DOUBLE" Unit="Hz" Address="0x80E5" Value="499" Min="1" Max="499" />
+    <item name="BQFilterF28" Type="DOUBLE" Unit="Hz" Address="0x80E6" Value="499" Min="1" Max="499" />
+    <item name="BQFilterF29" Type="DOUBLE" Unit="Hz" Address="0x80E7" Value="499" Min="1" Max="499" />
+    <item name="BQFilterF210" Type="DOUBLE" Unit="Hz" Address="0x80E8" Value="499" Min="1" Max="499" />
+    <item name="BQFilter4" Type="INT" Address="0x80E9" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType4" Type="INT" Address="0x80EA" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ4" Type="DOUBLE" Address="0x80EB" Value="0.7071" Min="0" />
+    <item name="BQFilterF14" Type="DOUBLE" Unit="Hz" Address="0x80EC" Value="499" Min="1" Max="499" />
+    <item name="BQFilter5" Type="INT" Address="0x80ED" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType5" Type="INT" Address="0x80EE" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ5" Type="DOUBLE" Address="0x80EF" Value="0.7071" Min="0" />
+    <item name="BQFilterF15" Type="DOUBLE" Unit="Hz" Address="0x80F0" Value="499" Min="1" Max="499" />
+    <item name="BQFilter6" Type="INT" Address="0x80F1" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType6" Type="INT" Address="0x80F2" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ6" Type="DOUBLE" Address="0x80F3" Value="0.7071" Min="0" />
+    <item name="BQFilterF16" Type="DOUBLE" Unit="Hz" Address="0x80F4" Value="499" Min="1" Max="499" />
+    <item name="BQFilter7" Type="INT" Address="0x80F5" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType7" Type="INT" Address="0x80F6" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ7" Type="DOUBLE" Address="0x80F7" Value="0.7071" Min="0" />
+    <item name="BQFilterF17" Type="DOUBLE" Unit="Hz" Address="0x80F8" Value="499" Min="1" Max="499" />
+    <item name="BQFilter8" Type="INT" Address="0x80F9" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType8" Type="INT" Address="0x80FA" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ8" Type="DOUBLE" Address="0x80FB" Value="0.7071" Min="0" />
+    <item name="BQFilterF18" Type="DOUBLE" Unit="Hz" Address="0x80FC" Value="499" Min="1" Max="499" />
+    <item name="BQFilter9" Type="INT" Address="0x80FD" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType9" Type="INT" Address="0x80FE" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ9" Type="DOUBLE" Address="0x80FF" Value="0.7071" Min="0" />
+    <item name="BQFilterF19" Type="DOUBLE" Unit="Hz" Address="0x8100" Value="499" Min="1" Max="499" />
+    <item name="BQFilter10" Type="INT" Address="0x8101" Value="0" Min="0" Max="1" />
+    <item name="BQFilterType10" Type="INT" Address="0x8102" Value="1" Min="0" Max="9" />
+    <item name="BQFilterQ10" Type="DOUBLE" Address="0x8103" Value="0.7071" Min="0" />
+    <item name="BQFilterF110" Type="DOUBLE" Unit="Hz" Address="0x8104" Value="499" Min="1" Max="499" />
+    <item name="SpeedTestReferenceType" Type="INT" Address="0x8009" Value="2" Min="0" Max="3" />
+    <item name="PositionTestReferenceType" Type="INT" Address="0x800A" Value="0" Min="0" Max="3" />
+    <item name="ABSTART_MINMOVE_PERCENT" Type="INT" Unit="%" Address="0x80A1" Value="0" Min="0" Max="100" />
+    <item name="BQFilterType1_SPD_EST" Type="INT" Address="0x80C5" Value="0" Min="0" Max="9" />
+    <item name="BQFilterQ1_SPD_EST" Type="DOUBLE" Address="0x80C6" Value="0.707" Min="0" />
+    <item name="BQFilterF11_SPD_EST" Type="DOUBLE" Unit="Hz" Address="0x80C7" Value="400" Min="1" Max="4999" />
+    <item name="BQFilterF21_SPD_EST" Type="DOUBLE" Unit="Hz" Address="0x80C8" Value="400" Min="1" Max="4999" />
+    <item name="SC_TestSpeed" Type="FLOAT" Unit="rpm" Address="0x803E" Value="0.0524543" Min="0.0262279" />
+    <item name="EnDAT_Ts_C_min" Type="DOUBLE" Address="0x8105" Value="0.0002" />
+    <item name="isFeedforwardDec" Type="INT" Address="0x8114" Value="0" Min="0" Max="1" />
+    <item name="SI_POSITION_UNIT" Type="UINT" Address="0x8024" Value="203" />
+    <item name="SI_VELOCITY_UNIT" Type="UINT" Address="0x8025" Value="186" />
+    <item name="SI_ACCELERATION_UNIT" Type="UINT" Address="0x8026" Value="225" />
+    <item name="SI_JERK_UNIT" Type="UINT" Address="0x8027" Value="565" />
+    <item name="COFG_Pos_UD" Type="UINT" Address="0x8020" Value="0" />
+    <item name="COFG_Spd_UD" Type="UINT" Address="0x8021" Value="0" />
+    <item name="COFG_Acc_UD" Type="UINT" Address="0x8022" Value="0" />
+    <item name="COFG_Jrk_UD" Type="UINT" Address="0x8023" Value="0" />
+    <item name="AnalogInputAD2Range1" Type="FLOAT" Unit="V" Address="0x8110" Value="5" Min="3" Max="20" />
+    <item name="AnalogInputAD2Range2" Type="FLOAT" Unit="V" Address="0x8111" Value="10" Min="3" Max="20" />
+    <item name="AnalogInputAD5Range1" Type="FLOAT" Unit="V" Address="0x8112" Value="5" Min="3" Max="20" />
+    <item name="AnalogInputAD5Range2" Type="FLOAT" Unit="V" Address="0x8113" Value="10" Min="3" Max="20" />
+    <item name="NoMotorSteps" Type="INT" Address="0x80A3" Value="100" Min="4" Max="400" />
+    <item name="NoMicroStepsPerStep" Type="INT" Address="0x80A4" Value="256" Min="0" Max="512" />
+    <item name="PWMPER_backup" Type="UINT" Address="0x8152" Value="1125" />
+    <item name="CLPER_backup" Type="INT" Address="0x8151" Value="5" Min="1" />
+    <item name="SLPER_backup" Type="INT" Address="0x8150" Value="40" Min="1" />
+    <item name="KOMEGA_test" Type="FLOAT" Address="0x80B6" Value="0" />
+    <item name="V_UI_R_test" Type="FLOAT" Address="0x80B7" Value="4522" />
+    <item name="V_UI_U_test" Type="FLOAT" Address="0x80B8" Value="807" />
+    <item name="Kphase" Type="FLOAT" Address="0x80B3" Value="1" Min="1" Max="8" />
+    <item name="V_MINCRT" Type="FLOAT" Unit="A" Address="0x80B4" Value="2.99" />
+    <item name="V_MAXSPD" Type="FIXED" Unit="rpm" Address="0x80B5" Value="75" Min="0" Max="156455.675" Precision="4" />
+    <item name="No_encoder_lines" Type="LONG" Unit="lines" Address="0x806A" Value="500" Min="1" Max="1073741823" Precision="10" />
+    <item name="Tacho_gain" Type="FLOAT" Unit="V/rad/s" Address="0x80A0" Value="0.048" Min="0.001" Max="1" />
+    <item name="ECATSPDREFFILTER" Type="FLOAT" Unit="Hz" Address="0x8106" Value="50" Min="1" Max="499" />
+    <item name="ECATACCREFFILTER" Type="FLOAT" Unit="Hz" Address="0x8107" Value="50" Min="1" Max="499" />
+    <item name="BQFilterNotchDepth1" Type="DOUBLE" Address="0x8028" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth2" Type="DOUBLE" Address="0x8029" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth3" Type="DOUBLE" Address="0x802A" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth4" Type="DOUBLE" Address="0x802B" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth5" Type="DOUBLE" Address="0x802C" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth6" Type="DOUBLE" Address="0x802D" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth7" Type="DOUBLE" Address="0x802E" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth8" Type="DOUBLE" Address="0x802F" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth9" Type="DOUBLE" Address="0x8030" Value="0" Max="0" />
+    <item name="BQFilterNotchDepth10" Type="DOUBLE" Address="0x8031" Value="0" Max="0" />
+  </Engineering>
+  <User>
+    <item name="PhaseAdvUser" Type="INT" Address="0xC0F1" Value="8192" />
+    <item name="Ts_C_min" Type="DOUBLE" Address="0xC0A5" Value="0.00005" />
+    <item name="Ts_S_min" Type="DOUBLE" Address="0xC0A6" Value="0.0005" />
+    <item name="Auto_Default_CheckCrtValue" Type="FLOAT" Unit="A" Address="0xC0FF" Value="0.391" />
+    <item name="HallCaseUser" Type="INT" Address="0xC0DF" Value="8" Min="1" Max="14" />
+    <item name="pp" Type="INT" Address="0xC002" Value="4" Min="1" />
+    <item name="SSI_No_Bits_Revolution" Type="INT" Address="0xC0E1" Value="13" Min="1" Max="56" />
+    <item name="SSI_No_Bits_Turns" Type="INT" Address="0xC0E2" Value="12" Min="0" Max="56" />
+    <item name="SSI_isGray" Type="INT" Address="0xC0E3" Value="0" Min="0" Max="1" />
+    <item name="SSI_freq" Type="ULONG" Unit="kHz" Address="0xC0E4" Value="2000" />
+    <item name="SSI_FreqDefault" Type="ULONG" Unit="kHz" Address="0xCD00" Value="1000" />
+    <item name="SSI_Freq_LDDefault" Type="ULONG" Unit="kHz" Address="0xCD01" Value="1000" />
+    <item name="BiSS_FreqDefault" Type="ULONG" Unit="kHz" Address="0xCD02" Value="4000" />
+    <item name="BiSS_Freq_LDDefault" Type="ULONG" Unit="kHz" Address="0xCD03" Value="4000" />
+    <item name="EnDAT_FreqDefault" Type="ULONG" Unit="kHz" Address="0xCD04" Value="4000" />
+    <item name="EnDAT_Freq_LDDefault" Type="ULONG" Unit="kHz" Address="0xCD05" Value="4000" />
+    <item name="Tamagawa_FreqDefault" Type="ULONG" Unit="kHz" Address="0xCD06" Value="2500" />
+    <item name="Tamagawa_Freq_LDDefault" Type="ULONG" Unit="kHz" Address="0xCD07" Value="2500" />
+    <item name="Panasonic_FreqDefault" Type="ULONG" Unit="kHz" Address="0xCD08" Value="2500" />
+    <item name="Panasonic_FreqLDDefault" Type="ULONG" Unit="kHz" Address="0xCD09" Value="2500" />
+    <item name="Nikon_FreqDefault" Type="ULONG" Unit="kHz" Address="0xCD0A" Value="2500" />
+    <item name="Nikon_FreqLDDefault" Type="ULONG" Unit="kHz" Address="0xCD0B" Value="2500" />
+    <item name="Sanyo_FreqDefault" Type="ULONG" Unit="kHz" Address="0xCD0C" Value="2500" />
+    <item name="Sanyo_FreqLDDefault" Type="ULONG" Unit="kHz" Address="0xCD0D" Value="2500" />
+    <item name="SSI_isReverseCounting" Type="INT" Address="0xC0E5" Value="0" Min="0" Max="1" />
+    <item name="SSI_Offset" Type="UINT" Address="0xC0E6" Value="571" Max="8192" />
+    <item name="SSI_OffsetL" Type="ULONG" Address="0xC0E7" Value="0" />
+    <item name="SSI_No_Bits_Revolution_LD" Type="INT" Address="0xC0E8" Value="13" Min="1" Max="56" />
+    <item name="SSI_No_Bits_Turns_LD" Type="INT" Address="0xC0E9" Value="12" Min="0" Max="56" />
+    <item name="SSI_isGray_LD" Type="INT" Address="0xC0EA" Value="0" Min="0" Max="1" />
+    <item name="SSI_freq_LD" Type="ULONG" Unit="kHz" Address="0xC0EB" Value="2000" />
+    <item name="SSI_isReverseCounting_LD" Type="INT" Address="0xC0EC" Value="0" Min="0" Max="1" />
+    <item name="MotorSensorConnector" Type="INT" Address="0xC0D0" Value="0" Min="0" Max="2" />
+    <item name="MotorSensorType" Type="INT" Address="0xC0D1" Value="1" Min="0" Max="16" />
+    <item name="LoadSensorConnector" Type="INT" Address="0xC0D2" Value="0" Min="0" Max="2" />
+    <item name="LoadSensorType" Type="INT" Address="0xC0D3" Value="0" Min="0" Max="16" />
+    <item name="isMotorTemperatureSensor" Type="INT" Address="0xC00B" Value="0" Min="0" Max="1" />
+    <item name="Motor_TempSensor_Type" Type="INT" Address="0xC00C" Value="0" Min="0" Max="1" />
+    <item name="PWM_freq" Type="DOUBLE" Unit="Hz" Address="0xC00E" Value="20000" Min="615" Max="125000" />
+    <item name="PWMperiod" Type="DOUBLE" Unit="s" Address="0xC011" Value="0.00005" />
+    <item name="Ts_C" Type="DOUBLE" Unit="s" Address="0xC012" Value="0.0001" />
+    <item name="Ts_S" Type="DOUBLE" Unit="s" Address="0xC013" Value="0.001" />
+    <item name="PosSpd_in_FastLoop" Type="INT" Address="0xC014" Value="0" Min="0" Max="1" />
+    <item name="isDriveTemperatureSensor" Type="INT" Address="0xC01E" Value="1" Min="0" Max="1" />
+    <item name="isOverVoltage" Type="INT" Address="0xC021" Value="1" Min="0" Max="1" />
+    <item name="UMAX_PROT" Type="UINT" Unit="V " Address="0xC022" Value="53" Min="0.999" Precision="3" />
+    <item name="isUnderVoltage" Type="INT" Address="0xC023" Value="1" Min="0" Max="1" />
+    <item name="UMIN_PROT" Type="UINT" Unit="V " Address="0xC024" Value="9" Min="0.999" Precision="3" />
+    <item name="isDriveOverTemp" Type="INT" Address="0xC025" Value="1" Min="0" Max="1" />
+    <item name="Temp_2" Type="FLOAT" Unit="°C" Address="0xC026" Value="105.002" Min="-100" Max="1000" Precision="3" />
+    <item name="isDriveI2t" Type="INT" Address="0xC027" Value="1" Min="0" Max="1" />
+    <item name="I_I2t_D" Type="INT" Unit="A" Address="0xC028" Value="10" Min="8" Max="20" Precision="4" />
+    <item name="t_I2t_D" Type="UINT" Unit="s" Address="0xC029" Value="15" Min="2.048" Precision="5" />
+    <item name="ControlMode" Type="INT" Address="0xC02B" Value="0" Min="0" Max="2" />
+    <item name="ExternalReference" Type="INT" Address="0xC02C" Value="1" Min="0" Max="1" />
+    <item name="isAutoActivatedAfterPowerOn" Type="INT" Address="0xC02D" Value="0" Min="0" Max="1" />
+    <item name="Axis_ID_list" Type="INT" Address="0xC02E" Value="0" Min="0" Max="511" />
+    <item name="CommutationMethod" Type="INT" Address="0xC02F" Value="1" Min="0" Max="1" />
+    <item name="IlimPS" Type="INT" Unit="A" Address="0xC031" Value="7.0598" Min="0.0012" Max="10.6001" Precision="4" />
+    <item name="Kp_C_scl" Type="FIXED" Address="0xC032" Value="3.03098" Min="0" Max="16384" Precision="5" />
+    <item name="Ki_C_scl" Type="FIXED" Address="0xC033" Value="0.36372" Min="0" Max="16384" Precision="5" />
+    <item name="TestCurrent" Type="INT" Unit="A" Address="0xC034" Value="1.7601" Min="0.0012" Max="3.8718" Precision="4" />
+    <item name="TestProtectionCurrent" Type="INT" Unit="A" Address="0xC035" Value="8.4719" Min="0" Max="10.6001" Precision="4" />
+    <item name="isUseFilterOnCrtCtrlOutput" Type="INT" Address="0xC037" Value="0" Min="0" Max="1" />
+    <item name="FilterOnCurrentControllerOutput" Type="INT" Unit="rad/s " Address="0xC038" Value="5000" Min="0" Max="31410" Precision="4" />
+    <item name="isCompensateGravitationalLoads" Type="INT" Address="0xC039" Value="0" Min="0" Max="1" />
+    <item name="OffsetCurrent" Type="INT" Unit="A" Address="0xC03A" Value="0" Min="-3.52" Max="3.52" />
+    <item name="Kp_S_scl" Type="FIXED" Address="0xC03B" Value="417.46587" Min="0" Max="16384" Precision="5" />
+    <item name="Ki_S_scl" Type="FIXED" Address="0xC03C" Value="31.31053" Min="0" Max="16384" Precision="5" />
+    <item name="IPSatS" Type="FLOAT" Unit="%" Address="0xC03D" Value="40.9979" Min="0" Max="100" Precision="4" />
+    <item name="TestLimitCurrent" Type="INT" Unit="A" Address="0xC03F" Value="7.06" Min="0" Max="10.6" Precision="4" />
+    <item name="TestStartCurrent" Type="INT" Unit="%" Address="0xC040" Value="90" Min="0" Max="300" Precision="5" />
+    <item name="Jload_over_J" Type="FIXED" Address="0xC04A" Value="1" Min="0" Max="100" Precision="4" />
+    <item name="Mload_over_M" Type="FIXED" Address="0xC04B" Value="0.01" Min="0" Max="100" Precision="4" />
+    <item name="Kp_P_scl" Type="FIXED" Address="0xC04C" Value="93.93256" Min="0" Max="16384" Precision="5" />
+    <item name="Ki_P_scl" Type="FIXED" Address="0xC04D" Value="4.69667" Min="0" Max="16384" Precision="5" />
+    <item name="Kd_P_scl" Type="FIXED" Address="0xC000" Value="626.2066" Min="0" Max="16384" Precision="5" />
+    <item name="filter_D" Type="FIXED" Address="0xC001" Value="0.4" Min="0" Max="1" Precision="4" />
+    <item name="IPSatP" Type="FLOAT" Unit="%" Address="0xC050" Value="20.0017" Min="0" Max="100" Precision="4" />
+    <item name="Limit_Speed" Type="FLOAT" Unit="rad/s" Address="0xC051" Value="609.469" Min="0" Max="92645.567354" Precision="6" />
+    <item name="isOverCurrent" Type="INT" Address="0xC05C" Value="1" Min="0" Max="1" />
+    <item name="Imax_Prot" Type="INT" Unit="A" Address="0xC05D" Value="8.4719" Min="0.0012" Max="10.6001" Precision="4" />
+    <item name="time_Imax_Prot" Type="UINT" Unit="s" Address="0xC05E" Value="0.01" Min="0.001" Max="32.767" Precision="5" />
+    <item name="isPositionControlError" Type="INT" Address="0xC05F" Value="1" Min="0" Max="1" />
+    <item name="ERR_position" Type="LONG" Unit="rot" Address="0xC060" Value="0.6" Min="0" Precision="5" />
+    <item name="time_ERR_pos" Type="UINT" Unit="s" Address="0xC061" Value="3" Min="0.001" Precision="5" />
+    <item name="time_ERR_pos_backup" Type="UINT" Unit="s" Address="0xC500" Value="3" Min="0.001" Precision="5" />
+    <item name="isSpeedControlError" Type="INT" Address="0xC062" Value="0" Min="0" Max="1" />
+    <item name="ERR_speed" Type="INT" Unit="rpm" Address="0xC063" Value="600" Min="0" Precision="6" />
+    <item name="time_ERR_spd" Type="UINT" Unit="s" Address="0xC064" Value="65.535" Min="0.001" Precision="5" />
+    <item name="time_ERR_spd_backup" Type="UINT" Unit="s" Address="0xC300" Value="3" Min="0.001" Precision="5" />
+    <item name="isMotorOverTemp" Type="INT" Address="0xC065" Value="0" Min="0" Max="1" />
+    <item name="isMotori2t" Type="INT" Address="0xC066" Value="1" Min="0" Max="1" />
+    <item name="I_I2t_M" Type="INT" Unit="A" Address="0xC067" Value="7.7662" Min="3.8718" Max="10.6001" Precision="4" />
+    <item name="t_I2t_M" Type="UINT" Unit="s" Address="0xC068" Value="15" Min="2.048" Precision="5" />
+    <item name="isBrakeResistor" Type="INT" Address="0xC069" Value="0" Min="0" Max="1" />
+    <item name="Vbrake" Type="UINT" Unit="V " Address="0xC06A" Value="49.999" Min="0.999" Max="102.3" Precision="3" />
+    <item name="EnablePolarity" Type="INT" Address="0xC06B" Value="0" Min="0" Max="1" />
+    <item name="LSPPolarity" Type="INT" Address="0xC06C" Value="0" Min="0" Max="1" />
+    <item name="LSNPolarity" Type="INT" Address="0xC06D" Value="0" Min="0" Max="1" />
+    <item name="StartMode" Type="INT" Address="0xC06E" Value="0" Min="0" Max="4" />
+    <item name="StartCurrent" Type="INT" Unit="%" Address="0xC06F" Value="90" Min="0" Max="300" />
+    <item name="time_AB" Type="UINT" Unit="s" Address="0xC070" Value="1" Min="0.01" Precision="4" />
+    <item name="DeadBand_Point" Type="LONG" Unit="V" Address="0xC078" Value="0" Min="0" Max="5" Precision="5" />
+    <item name="DeadBand_Range" Type="LONG" Unit="V" Address="0xC079" Value="0" Min="0" Max="5" Precision="5" />
+    <item name="UseFilter" Type="INT" Address="0xC07A" Value="1" Min="0" Max="1" />
+    <item name="filter" Type="INT" Unit="rad/s " Address="0xC07B" Value="50" Min="0" Max="3135" Precision="4" />
+    <item name="isLimitMaximum" Type="INT" Address="0xC07E" Value="0" Min="0" Max="1" />
+    <item name="ErefMaxSpeed" Type="FIXED" Unit="rpm" Address="0xC07F" Value="3000" Min="0" Max="983010" Precision="6" />
+    <item name="ErefMaxAcceleration" Type="FIXED" Unit="rad/s^2" Address="0xC080" Value="3141.59265359" Min="0" Max="102940566.480177" Precision="9" />
+    <item name="isAnalogueReference" Type="INT" Address="0xC082" Value="1" Min="0" Max="1" />
+    <item name="DigitalReferenceType" Type="INT" Address="0xC084" Value="1" Min="0" Max="1" />
+    <item name="POS_max" Type="LONG" Unit="rot" Address="0xC085" Value="0.102" Min="0" Max="16.3835" Precision="9" />
+    <item name="POS_min" Type="LONG" Unit="rot" Address="0xC086" Value="0" Min="-16.384" Max="0.102" Precision="9" />
+    <item name="SPD_max" Type="INT" Unit="rpm" Address="0xC087" Value="5820" Min="0" Max="5820" Precision="6" />
+    <item name="SPD_min" Type="INT" Unit="rpm" Address="0xC088" Value="0" Min="-5820" Max="5820" Precision="6" />
+    <item name="CRT_max" Type="INT" Unit="A" Address="0xC089" Value="0.1245" Min="0" Max="10.6001" Precision="4" />
+    <item name="CRT_min" Type="INT" Unit="A" Address="0xC08A" Value="0" Min="-10.6" Max="0.1245" Precision="4" />
+    <item name="TestMaxSpeed" Type="INT" Unit="rpm" Address="0xC090" Value="1950" Min="0" Max="5820" Precision="6" />
+    <item name="isSWLS" Type="INT" Address="0xC0A0" Value="0" Min="0" Max="1" />
+    <item name="Negative_SWLS" Type="LONG" Unit="rot" Address="0xC0A1" Value="-1073741.824" Precision="9" />
+    <item name="Positive_SWLS" Type="LONG" Unit="rot" Address="0xC0A2" Value="1073741.8235" Precision="9" />
+    <item name="isSpeedEstimator" Type="INT" Address="0xC0B0" Value="0" Min="0" Max="1" />
+    <item name="Kp_T_scl" Type="FIXED" Address="0xC095" Value="2" Min="0" Max="16384" Precision="5" />
+    <item name="Ki_T_scl" Type="FIXED" Address="0xC096" Value="0.005" Min="0" Max="16384" Precision="5" />
+    <item name="SamplingRate" Type="INT" Address="0xC097" Value="10" Min="0" Max="100" />
+    <item name="AquisitionsNo" Type="INT" Address="0xC098" Value="964" Min="0" Max="964" />
+    <item name="save_CAN_baudrate" Type="INT" Address="0xC0C0" Value="0" Min="0" Max="1" />
+    <item name="save_axis_id" Type="INT" Address="0xC0C1" Value="1" Min="0" Max="1" />
+    <item name="SpeedForward" Type="INT" Address="0xC0C9" Value="1" />
+    <item name="isMotorBrake" Type="INT" Address="0xC0C4" Value="0" Min="0" Max="1" />
+    <item name="MotorBrake_output" Type="INT" Address="0xC0C5" Value="0" />
+    <item name="MotorBrake_polarity" Type="INT" Address="0xC0C6" Value="0" Min="0" Max="1" />
+    <item name="MotorBrake_releasetime" Type="UINT" Unit="ms" Address="0xC0C7" Value="0" />
+    <item name="MotorBrake_applytime" Type="UINT" Unit="ms" Address="0xC0C8" Value="0" />
+    <item name="isFreezeControl" Type="INT" Address="0xC0CA" Value="0" Min="0" Max="1" />
+    <item name="FreezeControl_time" Type="UINT" Unit="s" Address="0xC0CB" Value="65.535" Precision="5" />
+    <item name="FreezeControl_errband" Type="INT" Unit="rot" Address="0xC0CC" Value="0" Min="0" Precision="5" />
+    <item name="InputsPolarityType" Type="INT" Address="0xC0CD" Value="1" Min="0" Max="1" />
+    <item name="FINAL_POS" Type="LONG" Unit="deg" Address="0xC0EE" Value="2.52" Min="0" Max="114592" Precision="6" />
+    <item name="HALLFILT" Type="INT" Address="0xC0EF" Value="5000" />
+    <item name="WeakincUser" Type="INT" Address="0xC0F0" Value="1" />
+    <item name="ReverseCounting_LD" Type="INT" Address="0xC0D5" Value="0" Min="0" Max="1" />
+    <item name="isFilterEnc_LD" Type="INT" Address="0xC0D6" Value="0" Min="0" Max="1" />
+    <item name="DigitalReferenceConnector" Type="INT" Address="0xC0D8" Value="1" Min="0" Max="1" />
+    <item name="LHResolution" Type="INT" Address="0xC0DA" Value="8192" Min="512" Max="8192" />
+    <item name="LHResolution_LD" Type="INT" Address="0xC0DB" Value="8192" Min="512" Max="8192" />
+    <item name="IsReverseMovementDirection" Type="INT" Address="0xC09F" Value="0" Min="0" Max="1" />
+    <item name="MotionCompleteType" Type="INT" Address="0xC0F2" Value="0" Min="0" Max="1" />
+    <item name="MotionCompleteStabilizeTime" Type="UINT" Unit="s" Address="0xC0F3" Value="0.001" Precision="5" />
+    <item name="MotionCompleteSettleBand" Type="INT" Unit="rot" Address="0xC0F4" Value="0.5" Min="0" Precision="5" />
+    <item name="Auto_Responsive" Type="INT" Address="0xC301" Value="3" Min="1" Max="5" />
+    <item name="Auto_Transient" Type="INT" Address="0xC302" Value="8" Min="0" Max="25" />
+    <item name="Auto_RunStep" Type="INT" Address="0xC303" Value="0" />
+    <item name="Auto_Bandwidth_Current" Type="INT" Address="0xC304" Value="791" />
+    <item name="Auto_Bandwidth_Speed" Type="FLOAT" Address="0xC305" Value="72.7" />
+    <item name="Auto_Bandwidth_Position" Type="FLOAT" Address="0xC306" Value="167.9" />
+    <item name="Auto_PhaseMargin_Current" Type="FLOAT" Address="0xC307" Value="69" />
+    <item name="Auto_PhaseMargin_Speed" Type="FLOAT" Address="0xC308" Value="68.2" />
+    <item name="Auto_PhaseMargin_Position" Type="FLOAT" Address="0xC309" Value="38.7" />
+    <item name="Auto_GainMargin_Current" Type="FLOAT" Address="0xC30A" Value="16.1" />
+    <item name="Auto_GainMargin_Speed" Type="FLOAT" Address="0xC30B" Value="13.1" />
+    <item name="Auto_GainMargin_Position" Type="FLOAT" Address="0xC30C" Value="8.5" />
+    <item name="Auto_IdentifiedPlant" Type="INT" Address="0xC30D" Value="1" />
+    <item name="Auto_PlantType" Type="INT" Address="0xC30E" Value="1" />
+    <item name="Auto_TuneMethod" Type="INT" Address="0xC30F" Value="2" />
+    <item name="Auto_Bandwidth" Type="DOUBLE" Unit="Hz " Address="0xC330" Value="1800" Min="100" Max="5000" Precision="6" />
+    <item name="Auto_MovementType" Type="INT" Address="0xC320" Value="2" />
+    <item name="Auto_MovementAbsRel" Type="INT" Address="0xC321" Value="1" />
+    <item name="Auto_Test_Position" Type="FLOAT" Unit="rot" Address="0xC322" Value="2" />
+    <item name="Auto_Test_Speed" Type="FLOAT" Unit="rpm" Address="0xC323" Value="2" />
+    <item name="Auto_Test_Acc" Type="FLOAT" Unit="rad/s^2" Address="0xC324" Value="2" />
+    <item name="Auto_Ident_MinCrt" Type="FLOAT" Unit="A" Address="0xC327" Value="1.76" Min="0.352" Max="5.28" Precision="4" />
+    <item name="Auto_Ident_MaxFreq" Type="INT" Unit="Hz" Address="0xC329" Value="0" />
+    <item name="Auto_Ident_NoPoints" Type="INT" Address="0xC32A" Value="1000" Min="500" Max="2048" />
+    <item name="Auto_AdvancedPlot" Type="INT" Address="0xC32B" Value="0" />
+    <item name="GainScheduling_Type" Type="UINT" Address="0xC200" Value="0" />
+    <item name="GainScheduling_SettlingTime" Type="FLOAT" Unit="ms" Address="0xC201" Value="100" />
+    <item name="GS_MEMORY_START" Type="UINT" Address="0xC202" Value="45056" />
+    <item name="GS_MEMORY_LENGTH" Type="UINT" Address="0xC203" Value="1984" />
+    <item name="GS_User_Value" Type="FLOAT" Address="0xC204" Value="0.04" />
+    <item name="GS_User_Kpp" Type="FLOAT" Address="0xC205" Value="0.287" />
+    <item name="GS_User_Kip" Type="FLOAT" Address="0xC206" Value="0" />
+    <item name="GS_User_Kdp" Type="FLOAT" Address="0xC207" Value="0" />
+    <item name="GS_User_Ilimp" Type="FLOAT" Address="0xC208" Value="10" />
+    <item name="GS_User_Kps" Type="FLOAT" Address="0xC209" Value="443.2" />
+    <item name="GS_User_Kis" Type="FLOAT" Address="0xC20A" Value="4.205" />
+    <item name="GS_User_Ilims" Type="FLOAT" Address="0xC20B" Value="10" />
+    <item name="GainScheduling_SpeedThreshold" Type="FLOAT" Unit="rpm" Address="0xC20C" Value="0" />
+    <item name="Auto_Method" Type="INT" Address="0xC32C" Value="2" Min="0" Max="2" />
+    <item name="Auto_LpFilter" Type="INT" Address="0xC32D" Value="1" />
+    <item name="AT_GsRow" Type="INT" Address="0xC333" Value="0" />
+    <item name="GainScheduling_NoLines" Type="UINT" Address="0xC334" Value="64" Min="2" Max="64" />
+    <item name="GainScheduling_MinValuePos" Type="FLOAT" Unit="rot" Address="0xC335" Value="0" />
+    <item name="GainScheduling_MinValueSpd" Type="FLOAT" Unit="rpm" Address="0xC336" Value="6" Min="1.5" Max="6090" />
+    <item name="GainScheduling_MaxValuePos" Type="FLOAT" Unit="rot" Address="0xC337" Value="120" />
+    <item name="GainScheduling_MaxValueSpd" Type="FLOAT" Unit="rpm" Address="0xC338" Value="186" Min="0.955" Max="19132" />
+    <item name="GainScheduling_OtherVariable" Type="UINT" Address="0xC339" Value="0" />
+    <item name="GainScheduling_Edit_FillMode" Type="UINT" Address="0xC33A" Value="0" />
+    <item name="GainScheduling_Edit_Kpp" Type="UINT" Address="0xC33B" Value="1" />
+    <item name="GainScheduling_Edit_Kip" Type="UINT" Address="0xC33C" Value="1" />
+    <item name="GainScheduling_Edit_Kdp" Type="UINT" Address="0xC33D" Value="1" />
+    <item name="GainScheduling_Edit_Ilimp" Type="UINT" Address="0xC33E" Value="1" />
+    <item name="GainScheduling_Edit_Kps" Type="UINT" Address="0xC33F" Value="1" />
+    <item name="GainScheduling_Edit_Kis" Type="UINT" Address="0xC340" Value="1" />
+    <item name="GainScheduling_Edit_Ilims" Type="UINT" Address="0xC341" Value="1" />
+    <item name="GainScheduling_Edit_From" Type="UINT" Address="0xC342" Value="0" />
+    <item name="GainScheduling_Edit_To" Type="UINT" Address="0xC343" Value="0" />
+    <item name="GainScheduling_SpeedTrigger" Type="FLOAT" Unit="rpm" Address="0xC344" Value="1.2" />
+    <item name="GainScheduling_PositionTrigger" Type="LONG" Unit="rot" Address="0xC345" Value="0" />
+    <item name="GS_User_Value2" Type="FLOAT" Address="0xC346" Value="0.04" />
+    <item name="GS_User_Kpp2" Type="FLOAT" Address="0xC347" Value="0.287" />
+    <item name="GS_User_Kip2" Type="FLOAT" Address="0xC348" Value="0" />
+    <item name="GS_User_Kdp2" Type="FLOAT" Address="0xC349" Value="0" />
+    <item name="GS_User_Ilimp2" Type="FLOAT" Address="0xC34A" Value="10" />
+    <item name="GS_User_Kps2" Type="FLOAT" Address="0xC34B" Value="443.2" />
+    <item name="GS_User_Kis2" Type="FLOAT" Address="0xC34C" Value="4.205" />
+    <item name="GS_User_Ilims2" Type="FLOAT" Address="0xC34D" Value="10" />
+    <item name="GainScheduling_SpeedTrigger2" Type="FLOAT" Unit="rpm" Address="0xC34E" Value="1.2" />
+    <item name="GainScheduling_PositionTrigger2" Type="LONG" Unit="rot" Address="0xC34F" Value="0" />
+    <item name="Auto_Motor_R" Type="FLOAT" Unit="Ohms" Address="0xC238" Value="2.054" Min="0.001" Max="1000" Precision="4" />
+    <item name="Auto_Motor_L" Type="FLOAT" Unit="mH" Address="0xC239" Value="1.888" Min="0" Max="1000000" Precision="4" />
+    <item name="Auto_Advanced_Imot" Type="FLOAT" Unit="%" Address="0xC23D" Value="25" />
+    <item name="Auto_Advanced_OvsV0" Type="FLOAT" Address="0xC23E" Value="2" />
+    <item name="Auto_Advanced_GmMin" Type="FLOAT" Address="0xC23F" Value="8" />
+    <item name="Auto_Advanced_PmMin" Type="FLOAT" Address="0xC240" Value="30" />
+    <item name="Auto_Advanced_PmMin2L" Type="FLOAT" Address="0xC2AF" Value="35" />
+    <item name="Auto_Test_Pos_PosInc" Type="FLOAT" Unit="rot" Address="0xC241" Value="1" />
+    <item name="Auto_Test_Pos_Spd" Type="FLOAT" Unit="rpm" Address="0xC242" Value="1200" Min="-5820" Max="5820" />
+    <item name="Auto_Test_Pos_Acc" Type="FLOAT" Unit="rad/s^2" Address="0xC243" Value="2000" />
+    <item name="Auto_Test_Pos_Wait" Type="FLOAT" Unit="ms" Address="0xC244" Value="200" />
+    <item name="Auto_Test_Spd_PosInc" Type="FLOAT" Unit="rot" Address="0xC246" Value="6.628" />
+    <item name="Auto_Test_Spd_Spd" Type="FLOAT" Unit="rpm" Address="0xC247" Value="1200" Min="-5820" Max="5820" />
+    <item name="Auto_Test_Spd_Acc" Type="FLOAT" Unit="rad/s^2" Address="0xC248" Value="2000" />
+    <item name="Auto_Test_Spd_Wait" Type="FLOAT" Unit="ms" Address="0xC249" Value="400" />
+    <item name="Auto_Test_Spd_Freq" Type="FLOAT" Unit="Hz" Address="0xC24B" Value="10" />
+    <item name="Auto_Test_Pos_Freq" Type="FLOAT" Unit="Hz" Address="0xC24C" Value="10" />
+    <item name="OnlinePlot" Type="INT" Address="0xC24D" Value="1" Min="0" Max="1" />
+    <item name="MultiCycle" Type="INT" Address="0xC24E" Value="1" Min="0" Max="1" />
+    <item name="Auto_Ident_Method" Type="INT" Address="0xC24F" Value="0" Min="0" Max="2" />
+    <item name="Auto_IsPlotInIU" Type="INT" Address="0xC251" Value="0" />
+    <item name="R_line" Type="FLOAT" Unit="Ohms" Address="0xC254" Value="0.8" Min="0.001" Max="1000" />
+    <item name="L_line" Type="FLOAT" Unit="mH" Address="0xC255" Value="1.2" Min="0" Max="1000000" />
+    <item name="Auto_Motor_R_line" Type="FLOAT" Unit="Ohms" Address="0xC256" Value="1.3693" Min="0.001" Max="1000" Precision="4" />
+    <item name="Auto_Motor_L_line" Type="FLOAT" Unit="mH" Address="0xC257" Value="1.2587" Min="0" Max="1000000" Precision="4" />
+    <item name="Auto_Dumping" Type="FLOAT" Address="0xC258" Value="1.15" Min="0.7" Max="2" />
+    <item name="Auto_Ident_MaxCrt_Crt" Type="FLOAT" Unit="A" Address="0xC328" Value="1.76" Min="0.352" Max="5.28" Precision="4" />
+    <item name="Auto_Ident_MaxCrt_Pos" Type="FLOAT" Unit="A" Address="0xC259" Value="3.52" Min="0.352" Max="5.28" Precision="4" />
+    <item name="Auto_Tune_Details" Type="INT" Address="0xC25A" Value="0" Min="0" Max="1" />
+    <item name="TestTime" Type="UINT" Unit="ms" Address="0xC25B" Value="10" Min="5" Max="25" Precision="5" />
+    <item name="Auto_RefType" Type="INT" Address="0xC25C" Value="0" />
+    <item name="Auto_Test_Pos_Amp" Type="FLOAT" Unit="rot" Address="0xC25D" Value="0.005" />
+    <item name="Auto_Test_Spd_Amp" Type="FLOAT" Unit="rpm" Address="0xC25E" Value="300" Min="-5820" Max="5820" />
+    <item name="Auto_Indent_K_Use" Type="UINT" Address="0xC260" Value="0" Max="1" />
+    <item name="Auto_Indent_K" Type="FLOAT" Unit="Nm/A" Address="0xC261" Value="0.0355" Min="0" Precision="6" />
+    <item name="Auto_Indent_J" Type="DOUBLE" Unit="kgm^2 E-7" Address="0xC262" Value="57.63" Min="0.1" Max="100000000000000" Precision="4" />
+    <item name="Auto_Indent_F" Type="DOUBLE" Unit="Nms/rad" Address="0xC263" Value="0.0001" Min="0" Precision="4" />
+    <item name="Auto_Indent_IgnoreF" Type="INT" Address="0xC264" Value="0" Min="0" Max="1" />
+    <item name="Auto_Indent_IncludeDelays" Type="INT" Address="0xC265" Value="0" Min="0" Max="1" />
+    <item name="Auto_Ident_NoPoints_Pos" Type="INT" Address="0xC266" Value="1000" Min="500" Max="2048" />
+    <item name="Auto_Ident_Method_Pos" Type="INT" Address="0xC267" Value="0" Min="0" Max="3" />
+    <item name="Auto_Strategy_spd" Type="INT" Address="0xC268" Value="0" />
+    <item name="Auto_Strategy_pos" Type="INT" Address="0xC269" Value="2" />
+    <item name="Auto_IdentifiedPlant_spd" Type="INT" Address="0xC26A" Value="1" />
+    <item name="Auto_IdentifiedPlant_pos" Type="INT" Address="0xC26B" Value="1" />
+    <item name="Auto_PlantType_spd" Type="INT" Address="0xC26C" Value="1" />
+    <item name="Auto_PlantType_pos" Type="INT" Address="0xC26D" Value="1" />
+    <item name="Auto_TuneMethod_spd" Type="INT" Address="0xC26F" Value="2" />
+    <item name="Auto_TuneMethod_pos" Type="INT" Address="0xC270" Value="2" />
+    <item name="Auto_Bandwidth_spd" Type="DOUBLE" Unit="Hz " Address="0xC271" Value="30" Min="30" Max="400" Precision="6" />
+    <item name="Auto_Bandwidth_pos" Type="DOUBLE" Unit="Hz " Address="0xC272" Value="150.3" Min="30" Max="400" Precision="6" />
+    <item name="Auto_Overshoot_spd" Type="DOUBLE" Unit="%" Address="0xC273" Value="0" Min="0" Max="30" />
+    <item name="Auto_Overshoot_pos" Type="DOUBLE" Unit="%" Address="0xC274" Value="8" Min="0" Max="10" />
+    <item name="Auto_Responsive_spd" Type="INT" Address="0xC275" Value="3" Min="1" Max="5" />
+    <item name="Auto_Responsive_pos" Type="INT" Address="0xC276" Value="3" Min="1" Max="5" />
+    <item name="ModDerivPartLimit" Type="INT" Address="0xC25F" Value="10" Min="2" Max="100" />
+    <item name="ModDerivPartSetBand" Type="INT" Unit="Hz" Address="0xC360" Value="239" Min="1" Precision="5" />
+    <item name="Auto_Test_Pos_Time" Type="FLOAT" Unit="s" Address="0xC277" Value="0.4" />
+    <item name="Auto_Test_Spd_Time" Type="FLOAT" Unit="s" Address="0xC278" Value="0.4" />
+    <item name="Auto_AdvancedPlotSpd" Type="INT" Address="0xC279" Value="0" />
+    <item name="Auto_AdvancedPlotPos" Type="INT" Address="0xC28A" Value="0" />
+    <item name="Auto_UseAdvancedSettings" Type="INT" Address="0xC28B" Value="0" />
+    <item name="Auto_Advanced_Kpp_max" Type="DOUBLE" Address="0xC28C" Value="1" />
+    <item name="Auto_Advanced_GSMinSpd" Type="DOUBLE" Unit="rpm" Address="0xC28D" Value="6" Min="1.5" Max="6090" />
+    <item name="Auto_Advanced_GSMaxSpd" Type="DOUBLE" Unit="rpm" Address="0xC28E" Value="186" Min="1.5" Max="6090" />
+    <item name="Auto_Advanced_GSMinPos" Type="DOUBLE" Unit="rot" Address="0xC28F" Value="0" Min="-1073742" Max="1073742" />
+    <item name="Auto_Advanced_GSMaxPos" Type="DOUBLE" Unit="rot" Address="0xC290" Value="1" Min="-1073742" Max="1073742" />
+    <item name="Auto_Default_Ident_NoPoints" Type="INT" Address="0xC291" Value="1000" Min="500" Max="2000" />
+    <item name="Auto_Default_Ident_NoPoints_c" Type="INT" Address="0xC292" Value="2048" Min="512" Max="2048" />
+    <item name="Auto_Default_PlantType" Type="INT" Address="0xC293" Value="1" />
+    <item name="Auto_Default_TuneMethod" Type="INT" Address="0xC294" Value="0" />
+    <item name="Auto_Default_Ident_NoPoints_Pos" Type="INT" Address="0xC295" Value="1000" Min="500" Max="2000" />
+    <item name="Auto_Default_Ident_NoPoints_Pos_c" Type="INT" Address="0xC296" Value="2048" Min="512" Max="2048" />
+    <item name="Auto_Default_PlantType_spd" Type="INT" Address="0xC297" Value="1" />
+    <item name="Auto_Default_TuneMethod_spd" Type="INT" Address="0xC298" Value="0" />
+    <item name="Auto_Default_PlantType_pos" Type="INT" Address="0xC299" Value="1" />
+    <item name="Auto_Default_TuneMethod_pos" Type="INT" Address="0xC29A" Value="0" />
+    <item name="Auto_Default_GainScheduling_Type" Type="INT" Address="0xC29E" Value="0" />
+    <item name="Auto_Advanced_CLBwMin" Type="DOUBLE" Unit="Hz" Address="0xC29F" Value="90" />
+    <item name="Auto_Advanced_SLPLBwMin" Type="DOUBLE" Unit="Hz" Address="0xC2A0" Value="30" />
+    <item name="Auto_Default_Ident_Method" Type="INT" Address="0xC2A1" Value="0" />
+    <item name="Auto_Default_Ident_Method_Pos" Type="INT" Address="0xC2A2" Value="0" />
+    <item name="Auto_Default_Indent_IgnoreF" Type="INT" Address="0xC2A3" Value="0" />
+    <item name="Auto_Default_Indent_IncludeDelays" Type="INT" Address="0xC2A4" Value="0" />
+    <item name="Auto_Default_GainScheduling_NoLines" Type="INT" Address="0xC2A5" Value="64" Min="2" Max="64" />
+    <item name="Auto_Min_model_freq" Type="DOUBLE" Unit="Hz" Address="0xC2A6" Value="0" />
+    <item name="Auto_Max_model_freq" Type="DOUBLE" Unit="Hz" Address="0xC2A7" Value="0" />
+    <item name="Auto_Hann_window" Type="INT" Address="0xC2A8" Value="32" />
+    <item name="Auto_Gain_err" Type="DOUBLE" Address="0xC2A9" Value="0.1" />
+    <item name="Auto_Phase_err" Type="DOUBLE" Address="0xC2AA" Value="1" />
+    <item name="Auto_Ident_NoPoints_Pos_c" Type="INT" Address="0xC2AB" Value="2048" Min="512" Max="2048" />
+    <item name="Auto_Ident_NoPoints_c" Type="INT" Address="0xC2AC" Value="2048" />
+    <item name="Auto_IsDetailedModel" Type="INT" Address="0xC2AD" Value="0" />
+    <item name="Auto_Advanced_PLBwMax" Type="DOUBLE" Unit="Hz" Address="0xC2AE" Value="250" />
+    <item name="Auto_Advanced_SLBwMin" Type="DOUBLE" Unit="Hz" Address="0xC2B0" Value="50" />
+    <item name="Auto_Advanced_UseWN" Type="INT" Address="0xC2B1" Value="0" />
+    <item name="Auto_Ident_MaxCrt_Pos_Det" Type="FLOAT" Unit="A" Address="0xC2B2" Value="3.52" Min="0.352" Max="5.28" Precision="4" />
+    <item name="SSI_No_Bits_Revolution_Ignore" Type="INT" Address="0xC0BA" Value="0" Min="0" Max="12" />
+    <item name="SSI_No_Bits_Turns_Ignore" Type="INT" Address="0xC0BB" Value="0" Min="0" Max="12" />
+    <item name="SSI_No_Bits_Revolution_LD_Ignore" Type="INT" Address="0xC0BC" Value="0" Min="0" Max="12" />
+    <item name="SSI_No_Bits_Turns_LD_Ignore" Type="INT" Address="0xC0BD" Value="0" Min="0" Max="12" />
+    <item name="ZeroSpeedTime" Type="FLOAT" Unit="s" Address="0xC0F5" Value="0.728" Min="0" Max="2147484" />
+    <item name="MotorSpeedMethodSwitch" Type="FLOAT" Unit="rpm" Address="0xC0F6" Value="300" />
+    <item name="SpeedReversalValue" Type="FLOAT" Unit="%" Address="0xC0F7" Value="50.001" />
+    <item name="GSAutoUpdate" Type="INT" Address="0xC2B3" Value="1" />
+    <item name="Auto_Default_IsCheckEncCount" Type="INT" Address="0xC0F8" Value="1" Min="0" Max="1" />
+    <item name="Auto_Default_IsCheckCrtLevel" Type="INT" Address="0xC0F9" Value="1" Min="0" Max="1" />
+    <item name="Auto_Default_CheckCrtLevel" Type="FLOAT" Unit="Hz " Address="0xC0FA" Value="1800" Min="100" Max="3000" />
+    <item name="GainScheduling_Edit_Value" Type="INT" Address="0xC2B4" Value="0" />
+    <item name="FilterMecreslTransmission" Type="FLOAT" Address="0xC0FB" Value="2000" />
+    <item name="GainScheduling_PositionErrorGain" Type="FLOAT" Address="0xC0FC" Value="13000" />
+    <item name="Auto_Advanced_SpdIntegralLimit" Type="INT" Unit="%" Address="0xC0FD" Value="40" Min="0" Max="100" />
+    <item name="Auto_Advanced_PosIntegralLimit" Type="INT" Unit="%" Address="0xC0FE" Value="40" Min="0" Max="100" />
+    <item name="Limit_Speed_MaxPercent" Type="FLOAT" Unit="%" Address="0xC056" Value="90" Min="0" Max="100" />
+    <item name="PosRange_Minimum" Type="LONG" Unit="rot" Address="0xC099" Value="0" Precision="5" />
+    <item name="PosRange_Maximum" Type="LONG" Unit="rot" Address="0xC09A" Value="0.0005" Precision="5" />
+    <item name="isPosRange" Type="INT" Address="0xC09B" Value="0" Min="0" Max="1" />
+    <item name="Auto_SkipUQLogging" Type="INT" Address="0xC2FF" Value="0" />
+    <item name="GSFilter" Type="INT" Address="0xC362" Value="0" Min="0" Max="1" />
+    <item name="GSFilterBW" Type="FLOAT" Unit="rad/s " Address="0xC363" Value="350" Min="62.83" Max="3142" Precision="4" />
+    <item name="SC_User_SinGain" Type="FLOAT" Address="0xC106" Value="1" Min="0.85" Max="1.01" />
+    <item name="SC_User_CosGain" Type="FLOAT" Address="0xC107" Value="1" Min="0.85" Max="1.01" />
+    <item name="SC_User_SinOffset" Type="INT" Address="0xC108" Value="0" Min="-4918" Max="4918" />
+    <item name="SC_User_CosOffset" Type="INT" Address="0xC109" Value="0" Min="-4918" Max="4918" />
+    <item name="SC_User_Theta" Type="FLOAT" Address="0xC10A" Value="0" Min="-10" Max="10" />
+    <item name="I2t_trig" Type="INT" Address="0xC09D" Value="0" Min="0" Max="1" />
+    <item name="isEncoderBrokenWireProtection" Type="INT" Address="0xC10F" Value="0" Min="0" Max="1" />
+    <item name="isMotionlessAdvanced" Type="INT" Address="0xC1B0" Value="1" Min="0" Max="1" />
+    <item name="User_KDFP" Type="INT" Address="0xC1AA" Value="13107" />
+    <item name="User_KDFP2" Type="INT" Address="0xC1AB" Value="19660" />
+    <item name="Biss_CRC_Bits" Type="INT" Address="0xC1B1" Value="1" Min="0" Max="1" />
+    <item name="Biss_CRC_Bits_LD" Type="INT" Address="0xC1B2" Value="1" Min="0" Max="1" />
+    <item name="KFFD_scl" Type="DOUBLE" Address="0xC111" Value="0" Min="0" Max="4194304" Precision="5" />
+    <item name="isLoadMonitorOnly" Type="INT" Address="0xC110" Value="0" Min="0" Max="1" />
+    <item name="UseAnalogInputAD2" Type="INT" Address="0xC120" Value="1" Min="0" Max="1" />
+    <item name="UseAnalogInputAD5" Type="INT" Address="0xC121" Value="1" Min="0" Max="1" />
+    <item name="SelectAnalogInputAD2Range" Type="INT" Address="0xC122" Value="0" Min="0" Max="1" />
+    <item name="SelectAnalogInputAD5Range" Type="INT" Address="0xC123" Value="0" Min="0" Max="1" />
+    <item name="User_RfOffset" Type="UINT" Address="0xC423" Value="416" />
+    <item name="User_RfGain" Type="UINT" Address="0xC424" Value="37050" />
+    <item name="User_Ad2Off" Type="INT" Address="0xC427" Value="5" />
+    <item name="isSwitchAD2AD5" Type="INT" Address="0xC124" Value="0" Min="0" Max="1" />
+    <item name="isBrakeModule" Type="INT" Address="0xC113" Value="0" Min="0" Max="1" />
+    <item name="BrakeModule_output" Type="INT" Address="0xC114" Value="4" />
+    <item name="StepperMotorType" Type="INT" Address="0xC0DD" Value="0" Min="0" Max="1" />
+    <item name="StepperControlType" Type="INT" Address="0xC0DE" Value="1" Min="0" Max="1" />
+    <item name="RunCurrent" Type="INT" Unit="A" Address="0xC0DC" Value="1.85" Min="0.0012" Max="3.7" Precision="4" />
+    <item name="StandByCurrent" Type="INT" Unit="A" Address="0xC01F" Value="1" Min="0.0012" Max="1.85" Precision="4" />
+    <item name="StandByCurrentTime" Type="INT" Unit="s" Address="0xC0D9" Value="0.16" Min="0.001" Precision="4" />
+    <item name="SOLmodeEncOnLoad" Type="INT" Address="0xC100" Value="0" Min="0" Max="1" />
+    <item name="ErrMaxUser" Type="INT" Unit="rot" Address="0xC101" Value="0.5" Min="0" Max="8.192" Precision="5" />
+    <item name="MaxCorrErrUser" Type="INT" Address="0xC102" Value="15" Min="0" />
+    <item name="TonPosOkUser" Type="INT" Unit="ms" Address="0xC103" Value="3000" Min="0" />
+    <item name="CaccDecrUser" Type="INT" Unit="%" Address="0xC104" Value="5" Min="0" Max="100" />
+    <item name="CspdDecrUser" Type="INT" Unit="%" Address="0xC105" Value="5" Min="0" Max="100" />
+    <item name="PhaseAdvance_speed" Type="FIXED" Unit="rpm" Address="0xC0C2" Value="0" Min="0" Max="491520" Precision="5" />
+    <item name="isPhaseAdvance" Type="INT" Address="0xC0C3" Value="0" />
+    <item name="Limit_Acceleration" Type="UINT" Unit="rad/s^2" Address="0xC04F" Value="0" Max="102940000" Precision="4" />
+    <item name="isLimitAcceleration" Type="INT" Address="0xC04E" Value="0" Min="0" Max="1" />
+    <item name="SOL_controller_mode" Type="INT" Address="0xC0B5" Value="0" Min="0" Max="1" />
+    <item name="Auto_IncludeInertiaTest" Type="INT" Address="0xC10B" Value="0" Min="0" Max="1" />
+    <item name="Auto_Indent_UseCalcInertia" Type="INT" Address="0xC10C" Value="0" Min="0" Max="1" />
+    <item name="FilterHasSpeedLoop" Type="INT" Address="0xC057" Value="0" />
+    <item name="Auto_Default_AddInertiaTest" Type="INT" Address="0xC10D" Value="1" Min="0" Max="1" />
+    <item name="Auto_Ident_TestMaxSpeed" Type="FLOAT" Unit="rpm" Address="0xC10E" Value="1920" Min="-23490" Max="23490" />
+    <item name="TestMinMoveProcent" Type="FLOAT" Unit="%" Address="0xC317" Value="10" Min="0" />
+    <item name="RINCTST" Type="INT" Address="0xC003" Value="3218" />
+    <item name="SFTSCL1" Type="INT" Address="0xC004" Value="2" />
+    <item name="REFTST" Type="INT" Address="0xC005" Value="3218" />
+    <item name="SCL2H" Type="INT" Address="0xC006" Value="703" />
+    <item name="DBTTH" Type="INT" Address="0xC007" Value="5" />
+    <item name="SRCOR" Type="INT" Address="0xC009" Value="1601" />
+    <item name="ELPOSINCMPY" Type="INT" Address="0xC00A" Value="1" />
+    <item name="STALLLIM" Type="UINT" Address="0xC00D" Value="20" />
+    <item name="HALLAOFF" Type="UINT" Address="0xC00F" Value="33241" />
+    <item name="SBYCRT" Type="INT" Address="0xC010" Value="1638" />
+    <item name="DBTLIM" Type="INT" Address="0xC015" Value="32767" />
+    <item name="GUARD" Type="INT" Address="0xC016" Value="1" />
+    <item name="HALLAGAIN" Type="INT" Address="0xC017" Value="4096" />
+    <item name="SIN2REC" Type="INT" Address="0xC018" Value="17067" />
+    <item name="HALLBGAIN" Type="INT" Address="0xC019" Value="4531" />
+    <item name="SRECTCOMP" Type="INT" Address="0xC01A" Value="15" />
+    <item name="ECATSPDREFOPTION" Type="INT" Address="0xC115" Value="0" Min="0" Max="1" />
+    <item name="ECATACCREFOPTION" Type="INT" Address="0xC116" Value="0" Min="0" Max="3" />
+    <item name="ECATACCREFFORCETIME" Type="UINT" Unit="ms" Address="0xC117" Value="0" Precision="5" />
+    <item name="ECATACCREFFORCESTART" Type="FIXED" Unit="rpm" Address="0xC118" Value="0" Precision="3" />
+    <item name="ECATACCREFFORCEEND" Type="FIXED" Unit="rpm" Address="0xC119" Value="0" Precision="3" />
+    <item name="FREEZECONTROL_STOP_ERRBAND" Type="INT" Unit="rot" Address="0xC1AC" Value="0" Min="0" Precision="5" />
+    <item name="FREEZETYPESELECTION" Type="UINT" Address="0xC1AD" Value="0" />
+    <item name="USERQVOLTAGE" Type="INT" Unit="V" Address="0xC1AE" Value="0" Precision="3" />
+    <item name="USERDVOLTAGE" Type="INT" Unit="V" Address="0xC1AF" Value="0" Precision="3" />
+    <item name="isAutorun_CANOPEN_EtherCAT" Type="INT" Address="0xCF73" Value="0" Min="0" Max="1" />
+    <item name="Manual_AdvancedPlotSpd" Type="INT" Address="0xC319" Value="0" />
+    <item name="Manual_AdvancedPlotPos" Type="INT" Address="0xC31A" Value="0" />
+    <item name="Manual_IsPlotInIU" Type="INT" Address="0xC31B" Value="0" />
+    <item name="StretchWhiteNoise" Type="UINT" Address="0xC133" Value="1" Min="0" Max="1" />
+    <item name="IdentFilterNormalizedFreq" Type="FLOAT" Address="0xC134" Value="0.01" Min="0" Max="1" />
+    <item name="UserMaxMotorSpeed" Type="FLOAT" Unit="rpm" Address="0xC135" Value="0" Min="0" />
+    <item name="IsUserMaxMotorSpeed" Type="INT" Address="0xC136" Value="0" />
+  </User>
+  <NiceNames>
+    <item name="Load_Position" Type="LONG" Unit="rot" Address="0x0228" />
+    <item name="Motor_Position" Type="LONG" Unit="rot" Address="0x0988" />
+    <item name="Load_Speed" Type="FIXED" Unit="rpm" Address="0x098A" Precision="4" />
+    <item name="Motor_Speed" Type="FIXED" Unit="rpm" Address="0x022C" Precision="4" />
+    <item name="Motor_Current" Type="INT" Unit="A" Address="0x07FC" />
+    <item name="Target_Position" Type="LONG" Unit="rot" Address="0xAF08" />
+    <item name="Target_Speed" Type="FIXED" Unit="rpm" Address="0x02B4" Precision="4" />
+    <item name="Speed_Reference" Type="FIXED" Unit="rpm" Address="0x02B4" Precision="4" />
+    <item name="Motor_Speed_Reference" Type="FIXED" Unit="rpm" Address="0x02F2" Precision="4" />
+    <item name="Current_Reference" Type="INT" Unit="A" Address="0x0987" />
+    <item name="Voltage_Reference" Type="INT" Unit="V" Address="0x0232" />
+    <item name="Position_Error" Type="INT" Unit="rot" Address="0x022A" />
+    <item name="Speed_Error" Type="FIXED" Unit="rpm" Address="0x08C6" Precision="4" />
+    <item name="Pulse_Dir_Input_Speed" Type="INT" Unit="rpm" Address="0x0820" Precision="4" />
+    <item name="Pulse_Dir_Input_Position" Type="LONG" Unit="rot" Address="0x081C" />
+    <item name="DC_Supply_Motor" Type="UINT" Unit="V " Address="0x0240" />
+    <item name="Drive_Temperature" Type="UINT" Unit="°C" Address="0x0243" />
+    <item name="Error_Register" Type="INT" Address="0x08FC" />
+    <item name="Analogue_Input" Type="UINT" Address="0x0241" />
+    <item name="Motor_Current_OpenLoop" Type="INT" Unit="A" Address="0x0234" />
+  </NiceNames>
+</ParametersXML>

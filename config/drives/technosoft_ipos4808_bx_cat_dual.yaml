@@ -87,15 +87,17 @@ service_sdo:
   - {index: 0x2066, size: 4, access: r}
 
 # TML variables in the drive's data memory (16-bit word addresses). P091.064 does not list
-# them: they depend on the firmware. These are from the archived CAN drives' setups (F514I,
-# hardware/easymotion/can-f514i/*/parameters.cfg). verified: false until checked on this
-# drive's firmware: export the BX-CAT setup from EasyMotion Studio and compare the
-# parameters.cfg addresses, or type ?KPS etc. in its Command Interpreter
-# (hardware/commissioning.md). drivemem.py reads these but writes nothing while false.
+# them: they depend on the firmware. These are from the BX-CAT firmware F515K variable table
+# (EasyMotion Studio II project of a factory-set drive, hardware/easymotion/bx-cat-f515k/
+# Parameters.xml); the archived CAN F514I setups use the same addresses. verified: false until
+# a read on the drive shows the expected values (hardware/commissioning.md). drivemem.py reads
+# these but writes nothing while false.
 memory:
   verified: false
-  firmware: F514I (CAN), to be checked on the BX-CAT
+  firmware: F515K          # addresses from its variable table: hardware/easymotion/bx-cat-f515k/Parameters.xml;
+                           # verified once a read on the drive matches (hardware/commissioning.md)
   biquad_count: 0x080D     # IQREF_BQ_INI: active BiQuads on the current reference
+  biquad_count_speed: 0x080C  # SPDREF_BQ_INI: on the speed reference (BQ1 first; factory: 1, a 400 Hz low-pass)
   biquad_base: 0xBF00      # BiQuad k at base + stride k: A1 A2 B0 B1 B2, float32 (a0 = 1)
   biquad_stride: 0x0C
   biquad_max: 10
