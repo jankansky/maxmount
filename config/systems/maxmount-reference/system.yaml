@@ -69,7 +69,7 @@ imaging:
       sensor_px: [3008, 3008]
       color: false
       focal_mm: 1350
-      note: "0.57\"/px, 29' x 29': NEO search and astrometry, satellites, the SA200 and polarizers in the wheel"
+      note: "0.57\"/px, 29' x 29': NEO search and astrometry, satellites, the SA200 in the wheel"
     high_res_533:
       name: "C8 native f/10 + ASI533MM Pro"
       camera: ZWO ASI533MM Pro
@@ -172,9 +172,10 @@ optics:
         grating: {lines_per_mm: 200, distance_mm: 40, angle_deg: 0, wl_min_nm: 380, wl_max_nm: 950, focus_nm: 650}
       - {name: IR685, kind: filter, focus_offset: 0}
       - {name: Dark, kind: dark, focus_offset: 0}
-      - {name: "Pol 0", kind: polarizer, polarizer_deg: 0, focus_offset: 0}
-      - {name: "Pol 60", kind: polarizer, polarizer_deg: 60, focus_offset: 0}
-      - {name: "Pol 120", kind: polarizer, polarizer_deg: 120, focus_offset: 0}
+      - {name: Empty, kind: empty, focus_offset: 0}    # no glass: deepest detection; measure its offset
+      - {name: "g'", kind: filter, focus_offset: 0}
+      - {name: "i'", kind: filter, focus_offset: 0}    # optional; spare until bought
+      # Polarimetry is not planned for now (docs/design.md, "Later: satellite polarimetry").
 
 # Reduced spectra (mount-svc spec-reduce; GUI: Spectra & calibration): what the ARAS / AAVSO AVSpec
 # FITS headers say. Nothing is uploaded. include_site puts the site's latitude, longitude and

@@ -222,7 +222,7 @@ only the site terms.
   - **Simulation:** the C8 simulator lands within 50 steps (25 µm) of the true focus through 140 steps of backlash.
 - **Rotator:** needed early; see [Field rotator](#field-rotator).
 
-### Filters and satellite polarimetry
+### Filters
 
 **Optical train for the ASI533MM Pro.** No off-axis guider until there is a derotator: without
 one, field rotation limits sub-exposures to seconds, and the main camera's frames serve as the
@@ -238,15 +238,45 @@ focus offset: a 2 mm glass moves focus by about 0.7 mm, several times the critic
 
 | Slot | Filter | Use |
 | --- | --- | --- |
-| 1 | Luminance (UV/IR cut) | Default for NEO searches and astrometry; close to Gaia G |
+| 1 | Luminance (UV/IR cut) | Default for NEO searches and astrometry: sharp stars, a band close to Gaia G |
 | 2 | Sloan r′ | Photometry for MPC reports, satellite brightness; cuts moonlight |
-| 3 | Sloan g′ | g′−r′ colours of satellites and asteroids |
-| 4 | IR-pass 685 nm | Lucky imaging; satellites and the Moon in twilight or daylight |
+| 3 | SA200 grating | Slitless spectra (see below) |
+| 4 | IR-pass 685 nm | Lucky imaging; satellites and the Moon in twilight or moonlight, where the sky, not the photons, limits |
 | 5 | Opaque blank | Dark frames without a cap, for unattended calibration |
-| 6–8 | Linear polarizers at about 0°, 60° and 120°, each stacked with a UV/IR-cut filter | Satellite polarimetry |
+| 6 | Empty (no glass) | The faintest detections and occultations: adds ~700–1000 nm, where the IMX533 is still sensitive (about 0.1–0.2 mag over luminance); stars soften a little |
+| 7 | Sloan g′ | g′−r′ colours of satellites and asteroids |
+| 8 | Sloan i′ (optional) | Asteroid colours; otherwise spare |
 
-**Trade-off:** the polarizers take the slots planned for "no filter" (deepest detection, about
-0.1–0.2 mag over luminance) and Sloan i′. Swap i′ in for asteroid colour campaigns.
+This is the order in `config/systems/maxmount-reference/system.yaml`.
+
+**Luminance choice.** Any standard UV/IR-cut luminance does the job on the C8: the ZWO 1.25″
+UV/IR-cut, the Baader UV/IR-cut L or the Astronomik L-2. Its purpose here is to keep the
+near-IR, which focuses slightly differently, out of astrometry frames. Not the Astronomik L-3:
+it is the narrowest of Astronomik's luminance filters, made for poorly colour-corrected optics
+(achromats, camera lenses), and on the mostly reflective C8 it only costs light. Compare FWHM and
+SNR of the same field through slot 1 and slot 6 to decide which is the default.
+
+**Light-pollution filters** (Astronomik CLS and the like) do not help these targets. They block
+roughly 520–640 nm, where reflected sunlight from asteroids and satellites and the light of
+stars are brightest, and modern LED sky glow is broadband, so the sky drops about as much as
+the signal: for faint point sources (SNR ∝ signal/√sky) a CLS lowers SNR to roughly 0.7×, and
+even under sodium lighting it only breaks even. Their two-lobed band also matches no catalogue
+band. They are for emission nebulae.
+
+**Glass thickness:** Astronomik filters are about 1 mm thick, Baader's about 2 mm; the per-slot
+focus offsets take care of the difference.
+
+**Software:**
+- **Filter wheel:** built (`filterwheel.py`: ZWO EFW, simulated, or manual for a filter
+  screwed in by hand). Per-slot focus offsets are applied by the focuser. A grating slot puts
+  the camera in spectrum mode.
+
+### Later: satellite polarimetry
+
+Not planned for now. Sequential polarimetry would need three slots for linear polarizers at
+about 0°, 60° and 120°, each stacked with a UV/IR-cut filter, so it would displace the empty
+slot, g′ and i′. The simulated system (`config/systems/sim-altaz`) keeps its three polarizer
+slots, so the polarizer support stays exercised. The plan, for when it is taken up:
 
 **Why satellite polarimetry.** Reflected sunlight is polarized differently by different
 surfaces:
@@ -302,11 +332,7 @@ from simultaneous ratios, which are immune to glints, tumbling and transparency 
 how professional polarimeters work, and it suits fast, variable satellites. A snapshot
 polarization camera (a sensor with on-chip polarizers at four angles) is the other route.
 
-**Software:**
-- **Filter wheel:** built (`filterwheel.py`: ZWO EFW, simulated, or manual for a filter
-  screwed in by hand). Per-slot focus offsets are applied by the focuser. A grating slot puts
-  the camera in spectrum mode.
-- **Not built yet:**
+**Software (not built):**
 - **Polarimetry sequence:** cycle the polarizer slots while tracking; log per-frame flux, slot
   and time.
 - **Reduction:** Stokes parameters, rotation into the scattering plane, consistency flags.
