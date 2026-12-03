@@ -159,7 +159,7 @@ function Jog({ cfg, a, send, svcBusy, hardware, tripped }) {
   </div>`;
 }
 
-function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault }) {
+function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault, hello }) {
   const ref = useRef(null);
   useEffect(() => {
     if (ref.current) drawStrip(ref.current, { now_s: now / 1000, unit: '″', minTop: 2, aspect: 0.16, series: [{ points: history[cfg.name] || [], color: cssVar('--accent') }] });
@@ -172,7 +172,7 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
   const di = a?.di ?? 0;
   return html`<section class="panel axis" aria-label=${`Axis ${cfg.name}`}>
     <div class="head">
-      <div><span class="axisname">${cfg.name}</span> <span class="small">${cfg.vendor} ${cfg.model} · bus ${cfg.bus_position ?? '—'}</span></div>
+      <div><span class="axisname">${cfg.name}</span> <span class="small">${cfg.vendor} ${cfg.model} · ${cfg.simulated && hello?.backend !== 'sim' ? 'simulated' : `bus ${cfg.bus_position ?? '—'}`}</span></div>
       <span class=${'badge ' + badge}>${a ? STATE_LABEL[state] || state : 'no data'}</span>
     </div>
     ${cfg.mechanics && html`<span class="small">${cfg.mechanics}</span>`}
@@ -441,7 +441,7 @@ function DesignPanel({ res, name, list, ask, hello }) {
     onChange=${(e) => setT({ ...t, [k]: Number(e.target.value) })} /></label>`;
   const p = d?.proposed, cur = d?.current, pl = d?.plant;
   const row = (label, k, dg = 1, unit = '') => html`<tr><th>${label}</th><td>${cur ? fmt(cur.margins[k], dg) + unit : '—'}</td><td>${p?.ok ? fmt(p.margins[k], dg) + unit : '—'}</td></tr>`;
-  const sim = (hello?.backend || '') === 'sim';
+  const sim = (hello?.backend || '') === 'sim' || !!(hello?.axes || []).find((a) => a.name === res.axis)?.simulated;
   return html`<div class="design" aria-label="Controller design">
     <h3>Controller design</h3>
     <div class="toolbar">
@@ -549,7 +549,7 @@ export function DrivesScreen({ tel, hello, status, send, ask, history, now, even
     <${BusPanel} tel=${tel} hello=${hello} status=${status} send=${send} history=${history} now=${now} />
     <div class="row">
       ${axes.map((cfg) => html`<${AxisCard} cfg=${cfg} a=${tel?.axes.find((x) => x.axis === cfg.name)} tel=${tel} send=${send}
-        status=${status} history=${history} now=${now} hardware=${hardware} lastFault=${faults[cfg.name]} />`)}
+        status=${status} history=${history} now=${now} hardware=${hardware && !cfg.simulated} lastFault=${faults[cfg.name]} hello=${hello} />`)}
       ${axes.length === 0 && html`<section class="panel"><span class="small">Waiting for the gateway's axis list…</span></section>`}
     </div>
     ${ask && html`<${IdentPanel} hello=${hello} tel=${tel} ask=${ask} />`}

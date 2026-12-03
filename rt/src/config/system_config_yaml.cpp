@@ -201,6 +201,7 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
 
     std::set<std::string> names;
     std::set<int> positions;
+    std::size_t simulated = 0;
     for (const auto& n : axes) {
         AxisEntry e;
         e.axis.name = to_string(n["name"], "axis name");
@@ -208,9 +209,11 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
         if (!names.insert(nm).second) fail("duplicate axis name '" + nm + "'");
 
         e.drive = to_string(n["drive"], "axis '" + nm + "' drive");
+        e.simulated = sys.backend == "sim" || (n["simulated"] && n["simulated"].as<bool>());
+        if (e.simulated && sys.backend == "soem") ++simulated;
         e.bus_position = static_cast<int>(to_int(n["bus_position"], "axis '" + nm + "' bus_position"));
         if (e.bus_position < 0) fail("axis '" + nm + "' bus_position must be >= 0");
-        if (sys.backend == "soem" && !positions.insert(e.bus_position).second) {
+        if (sys.backend == "soem" && !e.simulated && !positions.insert(e.bus_position).second) {
             fail("axis '" + nm + "' shares a bus_position with another axis");
         }
 
@@ -233,6 +236,9 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
         const std::string path = (std::filesystem::path(drives_dir) / (e.drive + ".yaml")).string();
         e.descriptor = load_drive_descriptor(path);
         sys.axes.push_back(std::move(e));
+    }
+    if (sys.backend == "soem" && simulated == sys.axes.size()) {
+        fail("every axis is simulated: use fieldbus.backend sim");
     }
     return sys;
 }

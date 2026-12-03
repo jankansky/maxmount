@@ -1053,7 +1053,7 @@ class Gateway:
         sim = info.get("sim") or {}
         fs = float(results[0].get("fs_hz") or 1000.0)
         current = args.get("current") or None
-        if current is None and self.settings.backend == "sim" and sim.get("servo"):
+        if current is None and info.get("simulated") and sim.get("servo"):
             current = {**sim["servo"], "filters": sim.get("filters") or []}
         cpr = float(info.get("counts_per_rev") or 0)
         mcpr = float(info.get("motor_counts_per_rev") or sim.get("motor_counts_per_rev") or 0)
@@ -1069,7 +1069,7 @@ class Gateway:
             return False, str(e), None
         out["sources"] = names
         out["time_utc"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        out["simulator"] = self.settings.backend == "sim"
+        out["simulator"] = bool(info.get("simulated"))
         self.ident_dir.mkdir(parents=True, exist_ok=True)
         name = f"design_{axis}_{time.strftime('%Y%m%d_%H%M%S', time.gmtime())}.json"
         (self.ident_dir / name).write_text(json.dumps(out, default=float))
@@ -1112,9 +1112,10 @@ class Gateway:
             return False, f"{axis}: restore failed: {e}", None
 
     def _sim_servo(self, args: dict):
-        if self.settings.backend != "sim":
-            return False, "only the simulator takes servo settings from here", None
         axis = str(args.get("axis", ""))
+        info = next((a for a in self.settings.axes_info if a.get("name") == axis), {}) or {}
+        if not info.get("simulated"):
+            return False, "only the simulator takes servo settings from here", None
         ok, msg = tuning.apply_to_sim(self.client, axis, args.get("controller") or {}, float(args.get("inertia") or 0),
                                       float(args.get("fs_hz") or 1000.0))
         return ok, f"{axis}: {msg}", None

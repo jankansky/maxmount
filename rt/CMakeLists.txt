@@ -11,6 +11,7 @@ set(MAXMOUNT_WARNINGS $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -W
 add_library(maxmount_rt
         src/cia402/cia402.cpp
         src/fieldbus/drive_descriptor.cpp
+        src/fieldbus/hybrid_fieldbus.cpp
         src/sim/sim_fieldbus.cpp
         src/sim/sim_memory.cpp
         src/sim/sim_plant.cpp
@@ -205,6 +206,7 @@ if (MAXMOUNT_BUILD_TESTS)
             tests/test_system_config.cpp
             tests/test_ident.cpp
             tests/test_sim_memory.cpp
+            tests/test_hybrid_fieldbus.cpp
     )
     target_link_libraries(maxmount_rt_tests PRIVATE maxmount::config GTest::gtest_main)
     if (MAXMOUNT_WITH_ZENOH)

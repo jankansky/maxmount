@@ -9,7 +9,8 @@
 #   tools/mm logs NAME           follow a component's log (Ctrl-C to stop following)
 #
 # Components (all simulated for now): rt (mount-rt, simulated drives), serve (mount-svc
-# tracking service), gui (web GUI on :8080), adsb (simulated ADS-B traffic), optics (simulated
+# tracking service), gui (web GUI on :8080), adsb (simulated ADS-B traffic; skipped while the
+# readsb service runs a real receiver), optics (simulated
 # focuser and filter wheel), dslr, zwo and widefield (simulated cameras). Each runs in the background, detached from the terminal, with
 # its output in ~/.local/state/maxmount/NAME.log. A component is found by its command line,
 # so stop/status also see ones started by hand in a terminal.
@@ -83,7 +84,13 @@ start_one() {
   local n="$1" p
   p="$(pids_of "$n")"
   if [ -n "$p" ]; then printf '  %-10s already running (pid %s)\n' "$n" "$(echo $p)"; return 0; fi
-  if [ "$n" = adsb ]; then adsb_dir || return 1; fi
+  if [ "$n" = adsb ]; then
+    # A real receiver writes the same aircraft.json: the simulator would fight it.
+    if systemctl is-active --quiet readsb 2>/dev/null; then
+      printf '  %-10s not started: readsb (the real receiver) is running\n' "$n"; return 0
+    fi
+    adsb_dir || return 1
+  fi
   local log="$LOGDIR/$n.log"
   [ -f "$log" ] && mv -f "$log" "$log.1"
   # setsid + nohup: keeps running after the ssh session ends.

@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Bench system: the az iPOS4808 BX-CAT alone on the EtherCAT bus, for drive commissioning
-# (reading its drive memory to verify the memory map, hardware/commissioning.md). mount-rt only:
-# the Python services need both axes and do not run with this file.
+# Bench system: the az iPOS4808 BX-CAT alone on the EtherCAT bus, el simulated beside it, so the
+# whole stack (tracking service, GUI, ADS-B from the local readsb) runs during commissioning.
+# Everything but the axes is the reference system's (config/systems/maxmount-reference); keep the
+# two in step.
 #
-#   SYS=config/systems/bench-az/system.yaml tools/mm start rt
+#   SYS=config/systems/bench-az/system.yaml tools/mm start
 #
-# The axis cannot be enabled: it has no counts_per_rev and no max_following_error_deg, and
-# mount-rt refuses enable for either (the drive may still hold its factory setup). Reading the
-# drive memory works; the tuning service writes nothing there while the descriptor's memory map
-# is not verified.
+# az cannot be enabled until it is commissioned: counts_per_rev is null, and mount-rt refuses
+# enable for it (the drive may still hold its factory setup). Reading its drive memory works
+# (tools/drive_memory.py). el (simulated: true) is the simulator's, as in sim-altaz.
 system: bench-az
 kinematics: altaz_over_the_top
 
@@ -22,24 +22,335 @@ realtime:
   priority: 80
   command_lead_us: 1000
 
+time:
+  pps_device: /dev/pps0      # GNSS module with PPS on a GPIO pin
+  max_clock_error_us: 10     # refuse satellite passes above this
+
+# Observatory site (mount-svc). source: gpsd takes latitude, longitude and ellipsoidal height
+# from the GNSS receiver (averaged, cached for when there is no fix). To set them by hand instead,
+# remove `source` and give latitude_deg, longitude_deg (east positive) and height_m (WGS84).
+site:
+  source: gpsd
+  gpsd_host: localhost
+  pressure_hpa: 1013.25   # 0 disables refraction
+  temperature_c: 10
+  humidity: 0.5
+  dut1_s: auto            # UT1-UTC from IERS Bulletin A (cached weekly), or seconds
+
+# mount-svc tracking and safety settings.
+tracking:
+  horizon_min_el_deg: 10
+  sun_min_sep_deg: 30
+  slew_vel_deg_s: 5
+  slew_acc_deg_s2: 5
+  rate_margin: 0.9                 # plans use at most this fraction of the axis limits
+  over_the_top_tolerance_deg: 1.0  # widefield acquisition: raise; C8 narrow field: lower
+  point_rate_hz: 20
+  lookahead_s: 5
+
+# C8 imaging profiles: the telescope + reducer/Barlow + camera combinations in use (the ZWO or
+# the D500 is on the C8; the widefield GigE finder has its own lens). The GUI header switches
+# the active one (remembered on the Pi); it picks the Track screen's C8 camera panel
+# (camera_service) and sets pixel counts, the passes size filter, and later the camera
+# service's sampling and processing windows.
+# focal_mm: replace with the plate-solved value. C8 aperture 203.2 mm; diffraction limit
+# lambda/D = 0.56" at 550 nm, so Nyquist sampling needs pixels <= 0.28" (0.35" at 685 nm IR).
+imaging:
+  default: deep_sky_533
+  profiles:
+    deep_sky_533:
+      name: "C8 + 0.63x Corrector IV + ASI533MM Pro"
+      camera: ZWO ASI533MM Pro        # IMX533 mono, 3.76 um, 3008 x 3008, cooled
+      camera_service: zwo
+      pixel_um: 3.76
+      sensor_px: [3008, 3008]
+      color: false
+      focal_mm: 1350
+      note: "0.57\"/px, 29' x 29': NEO search and astrometry, satellites, the SA200 in the wheel"
+    high_res_533:
+      name: "C8 native f/10 + ASI533MM Pro"
+      camera: ZWO ASI533MM Pro
+      camera_service: zwo
+      pixel_um: 3.76
+      sensor_px: [3008, 3008]
+      color: false
+      focal_mm: 2032
+      note: "0.38\"/px, 19' x 19': lucky imaging in the red; the corrector's back-focus budget does not apply"
+    deep_sky_224:
+      name: "C8 + 0.63x Corrector IV + ASI224MC"
+      camera: ZWO ASI224MC            # IMX224 colour, 3.75 um, 1304 x 976, fast ROI
+      camera_service: zwo             # which camera service drives the C8 panel on the Track screen
+      pixel_um: 3.75
+      sensor_px: [1304, 976]
+      color: true
+      focal_mm: 1350                  # 1260-1450 depending on spacing
+      note: "0.57\"/px, 12.5' x 9.3': acquisition and seeing-limited imaging; 2x coarser than Nyquist"
+    high_res_224:
+      name: "C8 native f/10 + ASI224MC"
+      camera: ZWO ASI224MC
+      camera_service: zwo
+      pixel_um: 3.75
+      sensor_px: [1304, 976]
+      color: true
+      focal_mm: 2032
+      note: "0.38\"/px, 8.3' x 6.2': planets and LEO lucky imaging; with an IR-pass filter every pixel responds alike, near Nyquist at 685 nm"
+    high_res_224_barlow:
+      name: "C8 + 1.5x Barlow (f/15) + ASI224MC"
+      camera: ZWO ASI224MC
+      camera_service: zwo
+      pixel_um: 3.75
+      sensor_px: [1304, 976]
+      color: true
+      focal_mm: 3048
+      note: "0.25\"/px, 5.5' x 4.1': Nyquist in visible light, colour; small field needs the camera loop to acquire LEO targets"
+    high_res_462:
+      name: "C8 native f/10 + ASI462MC"
+      camera: ZWO ASI462MC            # IMX462 colour, 2.9 um, 1936 x 1096, high near-IR response
+      camera_service: zwo
+      pixel_um: 2.9
+      sensor_px: [1936, 1096]
+      color: true
+      focal_mm: 2032
+      note: "0.29\"/px, 9.5' x 5.4': planets and ISS lucky imaging without a Barlow; Nyquist from 580 nm, and with an IR-pass filter (steadier seeing, every pixel responds alike) for the whole frame"
+    deep_sky_462:
+      name: "C8 + 0.63x Corrector IV + ASI462MC"
+      camera: ZWO ASI462MC
+      camera_service: zwo
+      pixel_um: 2.9
+      sensor_px: [1936, 1096]
+      color: true
+      focal_mm: 1350
+      note: "0.44\"/px, 14.2' x 8.0': a wider field to acquire LEO targets with the 462, then switch to f/10"
+    deep_sky_d500:
+      name: "C8 + 0.63x Corrector IV + Nikon D500"
+      camera: Nikon D500              # APS-C, 4.22 um, 5568 x 3712, not astro-modified
+      camera_service: dslr            # mount-svc dslr
+      pixel_um: 4.22
+      sensor_px: [5568, 3712]
+      color: true
+      focal_mm: 1350
+      note: "0.65\"/px, 60' x 40' (corners beyond the 27 mm image circle vignette): deep-sky and satellite stills; no ROI streaming for tracking"
+    high_res_d500:
+      name: "C8 native f/10 + Nikon D500"
+      camera: Nikon D500
+      camera_service: dslr
+      pixel_um: 4.22
+      sensor_px: [5568, 3712]
+      color: true
+      focal_mm: 2032
+      note: "0.43\"/px, 40' x 26': satellite and lunar stills at high resolution"
+
+# The C8's focuser and filter wheel (`mount-svc optics`): a ZWO EAF on the C8's own focus knob
+# (ZWO's SCT bracket) and a ZWO EFW 8 x 1.25". Install ZWO's EAF and EFW SDKs (Linux, armv8) and
+# their udev rules. Set the EAF's own backlash compensation to 0 (the service compensates), then
+# measure the mirror's backlash. Focus offsets are steps relative to slot 0: let autofocus find
+# each slot's focus once and enter the differences.
+optics:
+  id: c8
+  focuser:
+    backend: eaf
+    sdk_lib: /usr/local/lib/libEAFFocuser.so
+    backlash: 120             # measure: steps the knob turns after a reversal before the image moves
+    approach: out             # every move finishes moving outward (+steps)
+    af_points: 9
+    af_step: 100              # about half the critical focus zone at f/6.3; adjust after the first runs
+    auto: false               # automatic refocus: switch on in the GUI once runs work
+  filter_wheel:
+    backend: efw              # or manual: no wheel, the SA200 screwed in by hand
+    sdk_lib: /usr/local/lib/libEFWFilter.so
+    slots:
+      - {name: L, kind: filter, focus_offset: 0}
+      - {name: "r'", kind: filter, focus_offset: 0}
+      - name: SA200
+        kind: grating
+        # The SA200's first order focuses distance x (1 - cos theta) in front of the zero order:
+        # ~340 um at 650 nm; in steps it depends on the EAF on the knob (estimate: autofocus finds it).
+        focus_offset: 680
+        grating: {lines_per_mm: 200, distance_mm: 40, angle_deg: 0, wl_min_nm: 380, wl_max_nm: 950, focus_nm: 650}
+      - {name: IR685, kind: filter, focus_offset: 0}
+      - {name: Dark, kind: dark, focus_offset: 0}
+      - {name: Empty, kind: empty, focus_offset: 0}    # no glass: deepest detection; measure its offset
+      - {name: "g'", kind: filter, focus_offset: 0}
+      - {name: "i'", kind: filter, focus_offset: 0}    # optional; spare until bought
+      # Polarimetry is not planned for now (docs/design.md, "Later: satellite polarimetry").
+
+# Reduced spectra (mount-svc spec-reduce; GUI: Spectra & calibration): what the ARAS / AAVSO AVSpec
+# FITS headers say. Nothing is uploaded. include_site puts the site's latitude, longitude and
+# height in the header (BSS_LAT/LONG/ELEV, which ARAS asks for); false leaves them out.
+spectra:
+  observer: ""              # your name as ARAS knows it
+  obscode: ""               # AAVSO observer code: with it, an _avspec.fits is written too (OBSERVER = obscode)
+  avspec_equipment: ""      # AVSpec: your equipment package's nickname in the AAVSO profile
+  site_name: ""             # BSS_SITE; for AVSpec, the site's nickname in the AAVSO profile
+  include_site: true
+  vsx_lookup: true          # name integrations as VSX does (VizieR's copy; sends only the object's name or position)
+
+# Cameras. dslr: a stills camera over USB through libgphoto2 (`mount-svc dslr`; the Nikon D500).
+cameras:
+  dslr:
+    backend: gphoto2          # or sim: a synthetic star field, no camera needed
+    data_dir: ~/maxmount-data # captures saved on the Pi go to <data_dir>/dslr/<date>/
+    liveview_fps: 8
+    save_to: card             # card | pi | both; changeable in the GUI
+  # zwo: the ZWO camera on the C8 (`mount-svc zwo`), through ZWO's ASI SDK. Download the
+  # "ASI Camera SDK" for Linux from ZWO's developer page, copy lib/armv8/libASICamera2.so here,
+  # and install its udev rules (lib/asi.rules) so the camera is usable without root.
+  zwo:
+    backend: sdk              # or sim: a simulated ASI224MC
+    sdk_lib: /usr/local/lib/libASICamera2.so
+    data_dir: ~/maxmount-data # frames (FITS) and videos (SER) go to <data_dir>/zwo/<date>/
+    liveview_fps: 8           # previews to the GUI; the camera itself streams faster
+    record_buffer_mb: 512     # SER recording: frames held in RAM while the SD card catches up
+    record_min_free_mb: 2048  # recording stops when the disk has less free space than this
+    roi_latency_frames: 2     # ROI tracking: frames still read at the old ROI position after a move
+                              # (to be measured on the real camera)
+  # widefield: the GigE finder camera with its own lens (`mount-svc widefield`), through Aravis
+  # (apt install gir1.2-aravis-0.8 python3-gi; arv-tool-0.8 lists cameras). It plate-solves
+  # for the pointing model. Allied Vision Prosilica GS1380: Sony ICX285 CCD, mono, global shutter
+  # (one exposure time for the whole frame), 1360 x 1024, 6.45 um; Mono8 / Mono12 over GigE Vision.
+  # With a 35 mm C-mount lens: 14.3 x 10.8 deg, 38"/px, ~150 catalogue stars (mag <= 8) in the
+  # field (~50 near the galactic poles).
+  widefield:
+    backend: aravis           # or sim: catalogue stars where the mount really points
+    camera: ""                # Aravis device id from arv-tool-0.8, e.g. "Allied Vision Technologies-<serial>"; "" = first found
+    data_dir: ~/maxmount-data # frames go to <data_dir>/widefield/<date>/, solves to <data_dir>/widefield/solves.jsonl
+    liveview_fps: 2
+    pixel_um: 6.45
+    width: 1360
+    height: 1024
+    focal_mm: 35              # nominal; the solver allows +-12 %: put the solved value here (arcsec/px = 206.265 * pixel_um / focal_mm)
+    distortion_k1: 0          # radial distortion at the corners (0.01 = 1 %): every solve fits it and reports it; put the typical value here
+    latency_ms: 0             # frame arrival after the exposure ends (readout + transfer, ~tens of ms): to measure
+    exposure_ms: 500
+    gain: 10                  # dB
+    packet_size: 0            # GigE packet size; 0 = negotiate (8192+ with jumbo frames on eth1)
+    solver: builtin           # builtin (numpy, catalogue to mag 8) | astap (astap_cli + a star database)
+    astap_path: astap_cli
+    search_radius_deg: 5      # how far from the mount's position a solve looks
+
+# Pointing model runs (mount-svc serve; the GUI's Pointing model screen): slew to points over
+# the sky, plate-solve the widefield camera at each, fit pointing.py's terms.
+pointing_run:
+  camera: widefield
+  settle_s: 2
+  min_el_deg: 0               # 0 = horizon mask + 5 deg
+  max_el_deg: 80              # keep out of the zenith keyhole
+  solve_timeout_s: 60
+  moon_min_sep_deg: 15
+
+# Camera loop (mount-svc serve): the narrow-field camera's ROI-tracking centroids
+# (camera/<camera>/centroid) become tracking corrections: time and cross-track offsets for
+# satellites, axis offsets for other targets. Turned on in the GUI (Corrections: Auto).
+# The geometry below is the starting guess; Calibrate in the GUI measures the real one (two
+# small axis moves while the target is locked) and keeps it in ~/.local/state/maxmount/.
+closed_loop:
+  camera: zwo
+  rotation_deg: 0           # sensor +x from the +azimuth direction, towards +elevation
+  flip: false               # true if the image is mirrored
+  arcsec_per_px: 0          # 0 = from the imaging profile whose camera_service is the camera
+  gain: 0.5                 # fraction of the measured error corrected per update
+  settle_s: 0.6             # wait after a correction before measuring again
+  avg_s: 0.25               # centroids averaged per update
+  max_step_arcsec: 120      # largest single correction
+  max_total_arcsec: 600     # the loop opens if its corrections add up to more (locked on the wrong object?)
+  max_step_px: 20           # largest image move per correction (the ROI tracker must not lose the target)
+  calibrate_step_arcsec: 0  # the calibration's axis moves; 0 = max_step_px on the sensor
+
+# ADS-B aircraft positions (Passes screen, Aircraft tab; track_aircraft) from a local
+# 1090 MHz receiver: readsb or dump1090 writing aircraft.json. Nothing is fetched from the internet.
+adsb:
+  source: /run/readsb/aircraft.json   # or http://<host>/tar1090/data/aircraft.json on the LAN
+  max_age_s: 10                       # hold the mount if the tracked aircraft's position is older
+  max_track_s: 600
+
+# Near-Earth object alerts (NEOs screen; gateway neo.py): MPC NEO Confirmation Page, JPL Scout,
+# JPL close approaches and JPL Sentry, polled from the internet. Only the global lists and
+# designation queries go out; ephemerides are geocentric and the parallax is applied here, so
+# the site's position is never sent.
+neo:
+  enabled: true
+  poll_s: 600            # feed refresh
+  alert_level: high      # banner + sound for: critical | high | medium
+  close_ld: 1.0          # close approach within this many lunar distances: high
+  near_ld: 10.0          # ... within this: medium
+  cad_days: 30           # close approaches listed this far ahead
+  alert_days: 7          # ... alert when at most this far ahead
+  sentry_ps_min: -6.0    # Sentry objects listed from this Palermo value up
+  sentry_ps_high: -3.0   # ... high priority from here (Torino >= 1: critical)
+
+# Measure & report (NEOs screen): the header of ADES reports for the Minor Planet Center and
+# the frames' timing. Reports are files on the Pi (<data_dir>/reports/); nothing is submitted.
+reporting:
+  mpc_code: ""             # your MPC observatory code, once assigned (reports say XXX until then)
+  submitter: ""            # e.g. "J. Doe"
+  institution: ""
+  observers: ""            # names separated by ;
+  measurers: ""
+  aperture_m: 0.203
+  design: Schmidt-Cassegrain
+  detector: CMO            # CMOS
+  mode: CMO
+  f_ratio: 6.3
+  latency_ms: 0            # camera time stamp minus the true end of exposure: measure it
+  gaia_g_max: 19.0         # Gaia DR3 stars for the plate solutions (VizieR cone search, cached)
+  pointing_err_arcsec: 600 # how far a frame's centre may be from the prediction
+
+# Acquire (NEOs screen, ZWO): plan and take a series of the selected object, then measure it.
+acquire:
+  seeing_arcsec: 3.0
+  sky_mag_arcsec2: 20.0       # suburban; 21.5 at a dark site
+  zp_mag: 20.5                # magnitude giving 1 e-/s: C8 f/6.3 + ASI224MC ~20.5 (mono ~21.3)
+  read_noise_e: 0.8
+  gain: 200                   # ZWO gain (0.1 dB units)
+  target_snr: 15              # combined over the series
+  min_exp_s: 0.5
+  max_exp_s: 30
+  star_trail_max_arcsec: 12   # tracking the object, the stars trail at most this per frame
+  min_frames: 8
+  max_frames: 150
+  min_motion_fwhm: 4          # the object must move this many seeing discs over the series
+  max_series_min: 30
+  settle_s: 8
+  slew_timeout_s: 240
+  center: true                # plate-solve a first frame and put the object in the centre
+  center_tolerance_arcsec: 45
+
+# Zenoh bridge (needs mount-rt built with -DMAXMOUNT_WITH_ZENOH=ON). Keys: maxmount/<site>/mount/...
 zenoh:
   site: lab
-  mode: peer
-  connect: []
+  mode: peer              # peer, client or router
+  connect: []             # e.g. ["tcp/192.168.1.10:7447"] to reach a router or the laptop
   listen: []
   multicast_scouting: true
-  publish_raw: false
+  publish_raw: true       # every-cycle telemetry on mount/telemetry/raw
 
 axes:
   - name: az
     drive: technosoft_ipos4808_bx_cat
     bus_position: 0
-    mechanics: Aerotech ADRT-150-115 direct drive (bench, not commissioned)
-    counts_per_rev: null
+    mechanics: Aerotech ADRT-150-115 direct drive, sin/cos encoder + Halls
+    counts_per_rev: null     # TODO: encoder line count x drive interpolation
+    torque_nm_per_unit: 4.58e-4
     invert: false
     offset_deg: 0
     limits:
       min_deg: -270
       max_deg: 270
-      max_vel_deg_s: 1
-      max_acc_deg_s2: 1
+      max_vel_deg_s: 30
+      max_acc_deg_s2: 20
+      max_following_error_deg: 1.0
+
+  - name: el
+    drive: sim_cia402
+    simulated: true          # a simulated drive beside the bus (not on it)
+    bus_position: 1
+    mechanics: simulated (ServoBelt 5:1 + C8, as sim-altaz)
+    counts_per_rev: 16777216
+    limits: {min_deg: -45, max_deg: 180, max_vel_deg_s: 10, max_acc_deg_s2: 10, max_following_error_deg: 1.0}
+    sim:
+      two_mass: {motor_inertia: 0.00012, load_inertia: 0.25, stiffness: 15791, zeta: 0.03}
+      servo: {kp_pos: 15, kv: 15.7, ki_speed: 12, torque_limit: 4.8, rated_torque: 1, speed_feedback: load}
+      filters:
+        - {type: lowpass, freq_hz: 400, q: 0.707}   # as in the archived setup
+      motor_counts_per_rev: 80000  # Hudson 4000 lines x4 x 5:1, per load revolution
+      noise: {encoder_counts: 0.5, torque: 0.0005}

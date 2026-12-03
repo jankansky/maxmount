@@ -71,6 +71,23 @@ TEST(SystemConfig, SelectAxesKeepsSystemOrder) {
     EXPECT_THROW(select_axes(s, {"ha"}), std::runtime_error);
 }
 
+TEST(SystemConfig, SimulatedAxesBesideTheBus) {
+    std::string y = kTwoAxes;
+    y.replace(y.find("    bus_position: 1\n"), 20, "    bus_position: 0\n    simulated: true\n");
+    const SystemConfig s = parse_system_config(y, kDrives);  // a simulated axis may share a position
+    EXPECT_FALSE(s.axes[0].simulated);
+    EXPECT_TRUE(s.axes[1].simulated);
+
+    std::string all = y;
+    all.replace(all.find("    bus_position: 0\n"), 20, "    bus_position: 0\n    simulated: true\n");
+    EXPECT_THROW(parse_system_config(all, kDrives), std::runtime_error);  // nothing left on the bus
+
+    std::string sim = kTwoAxes;
+    sim.replace(sim.find("backend: soem, interface: eth0"), 30, "backend: sim");
+    const SystemConfig ss = parse_system_config(sim, kDrives);
+    EXPECT_TRUE(ss.axes[0].simulated && ss.axes[1].simulated);
+}
+
 TEST(SystemConfig, RejectsMistakes) {
     auto bad = [](const std::string& yaml) {
         EXPECT_THROW(parse_system_config(yaml, kDrives), std::runtime_error) << yaml;

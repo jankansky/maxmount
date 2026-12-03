@@ -33,6 +33,7 @@
 #include "maxmount/config/system_config.hpp"
 #include "maxmount/core/controller.hpp"
 #include "maxmount/core/realtime.hpp"
+#include "maxmount/fieldbus/hybrid_fieldbus.hpp"
 #include "maxmount/sim/sim_fieldbus.hpp"
 #include "maxmount/trajectory/move_profile.hpp"
 #if defined(MAXMOUNT_HAVE_ZENOH)
@@ -327,14 +328,33 @@ private:
         SoemConfig sc;
         sc.interface = sys_.interface;
         sc.cycle = sys_.cycle;
-        for (const auto& a : sys_.axes) sc.drives.push_back({a.bus_position, a.descriptor});
+        std::vector<bool> simulated;
+        std::size_t nsim = 0;
+        for (const auto& a : sys_.axes) {
+            simulated.push_back(a.simulated);
+            if (a.simulated) ++nsim;
+            else sc.drives.push_back({a.bus_position, a.descriptor});
+        }
         auto soem = std::make_unique<SoemFieldbus>(sc);
         if (!soem->start()) {
             std::fprintf(stderr, "EtherCAT start failed: %s\n", soem->last_error().c_str());
             return false;
         }
         std::printf("EtherCAT bus is OP on %s with %zu drive(s)\n", sc.interface.c_str(), sc.drives.size());
-        bus_ = std::move(soem);
+        if (nsim == 0) {
+            bus_ = std::move(soem);
+            return true;
+        }
+        // Bench: the simulated axes run beside the real bus (axes[].simulated).
+        auto simbus = std::make_unique<sim::SimFieldbus>(nsim, dt());
+        for (std::size_t i = 0, k = 0; i < sys_.axes.size(); ++i) {
+            if (!sys_.axes[i].simulated) continue;
+            if (sys_.axes[i].has_sim) simbus->set_plant(k, sys_.axes[i].sim);
+            std::printf("axis '%s' is simulated\n", sys_.axes[i].axis.name.c_str());
+            ++k;
+        }
+        simbus->start();
+        bus_ = std::make_unique<HybridFieldbus>(std::move(soem), std::move(simbus), simulated);
         return true;
 #else
         std::fprintf(stderr, "built without SOEM support (configure with -DMAXMOUNT_WITH_SOEM=ON on Linux)\n");
@@ -393,13 +413,21 @@ private:
             }
             return {};
         };
-        if (!hardware()) {
+        if (!hardware() ||
+            std::any_of(sys_.axes.begin(), sys_.axes.end(), [](const config::AxisEntry& a) { return a.simulated; })) {
             // Zenoh thread: the plant takes the update up on its next cycle (lock-free).
             o.sim_servo = [this](int axis, const sim::SimServoUpdate& u) -> std::string {
-                auto* simbus = dynamic_cast<sim::SimFieldbus*>(bus_.get());
-                if (!simbus || axis < 0 || static_cast<std::size_t>(axis) >= sys_.axes.size()) return "no such simulated axis";
-                if (!sys_.axes[axis].has_sim) return "axis '" + sys_.axes[axis].axis.name + "' has no sim plant";
-                return simbus->request_servo(static_cast<std::size_t>(axis), u) ? "" : "previous update still pending";
+                if (axis < 0 || static_cast<std::size_t>(axis) >= sys_.axes.size()) return "no such simulated axis";
+                const auto i = static_cast<std::size_t>(axis);
+                sim::SimFieldbus* simbus = dynamic_cast<sim::SimFieldbus*>(bus_.get());
+                std::optional<std::size_t> k = i;
+                if (auto* hybrid = dynamic_cast<HybridFieldbus*>(bus_.get())) {
+                    simbus = &hybrid->sim();
+                    k = hybrid->sim_index(i);
+                }
+                if (!simbus || !k) return "axis '" + sys_.axes[i].axis.name + "' is not simulated";
+                if (!sys_.axes[i].has_sim) return "axis '" + sys_.axes[i].axis.name + "' has no sim plant";
+                return simbus->request_servo(*k, u) ? "" : "previous update still pending";
             };
         }
         // Zenoh thread: service SDO access, limited to what the axis's descriptor lists.

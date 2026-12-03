@@ -17,6 +17,9 @@ struct AxisEntry {
     AxisConfig axis;              // scaling (counts per radian, sign = direction) and limits
     std::string drive;            // descriptor name, config/drives/<drive>.yaml
     int bus_position = 0;         // 0-based position on the EtherCAT segment
+    // `simulated: true` (soem backend): the axis runs on a simulated drive while the others are
+    // on the bus, e.g. a bench with one drive connected. Always true with the sim backend.
+    bool simulated = false;
     DriveDescriptor descriptor;
     bool scaled = false;          // false while counts_per_rev is unknown (axis not commissioned)
     double counts_per_rev = 0.0;  // as configured (unsigned); 0 when unknown

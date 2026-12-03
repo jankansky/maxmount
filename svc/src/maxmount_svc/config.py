@@ -469,6 +469,7 @@ def _limits(axis: dict, name: str) -> AxisLimits:
 
 
 def _axes_info(doc: dict, drives_dir: Path) -> list[dict]:
+    backend = str((doc.get("fieldbus") or {}).get("backend", "sim"))
     out = []
     for a in doc.get("axes") or []:
         lim = a.get("limits") or {}
@@ -476,6 +477,8 @@ def _axes_info(doc: dict, drives_dir: Path) -> list[dict]:
             "name": a.get("name"),
             "drive": a.get("drive", ""),
             "bus_position": a.get("bus_position"),
+            # On a simulated drive: the sim backend, or axes[].simulated on a bench system.
+            "simulated": backend == "sim" or bool(a.get("simulated")),
             "mechanics": a.get("mechanics", ""),
             "counts_per_rev": a.get("counts_per_rev"),
             "commissioned": a.get("counts_per_rev") is not None,
