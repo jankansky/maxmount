@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Bench system: the az iPOS4808 BX-CAT alone on the EtherCAT bus, for drive commissioning
+# (reading its drive memory to verify the memory map, hardware/commissioning.md). mount-rt only:
+# the Python services need both axes and do not run with this file.
+#
+#   SYS=config/systems/bench-az/system.yaml tools/mm start rt
+#
+# The axis cannot be enabled: it has no counts_per_rev and no max_following_error_deg, and
+# mount-rt refuses enable for either (the drive may still hold its factory setup). Reading the
+# drive memory works; the tuning service writes nothing there while the descriptor's memory map
+# is not verified.
+system: bench-az
+kinematics: altaz_over_the_top
+
+fieldbus:
+  backend: soem
+  interface: eth0
+  cycle_us: 1000
+
+realtime:
+  cpu: 3
+  priority: 80
+  command_lead_us: 1000
+
+zenoh:
+  site: lab
+  mode: peer
+  connect: []
+  listen: []
+  multicast_scouting: true
+  publish_raw: false
+
+axes:
+  - name: az
+    drive: technosoft_ipos4808_bx_cat
+    bus_position: 0
+    mechanics: Aerotech ADRT-150-115 direct drive (bench, not commissioned)
+    counts_per_rev: null
+    invert: false
+    offset_deg: 0
+    limits:
+      min_deg: -270
+      max_deg: 270
+      max_vel_deg_s: 1
+      max_acc_deg_s2: 1
