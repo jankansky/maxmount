@@ -492,6 +492,8 @@ def _axes_info(doc: dict, drives_dir: Path) -> list[dict]:
             "sim": a.get("sim"),
             # Homing to a flag (mount-rt, axes[].homing): the GUI offers Home when set.
             "homing": a.get("homing") if isinstance(a.get("homing"), dict) else None,
+            # Holding brake (mount-rt axes[].brake): the GUI offers Release / Engage when set.
+            "brake": a.get("brake") if isinstance(a.get("brake"), dict) else None,
             "vendor": "", "model": "", "error_register": None, "memory": None, "service_sdo": False,
         }
         try:

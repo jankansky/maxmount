@@ -202,6 +202,7 @@ if (MAXMOUNT_BUILD_TESTS)
             tests/test_spsc_ring.cpp
             tests/test_controller.cpp
             tests/test_homing.cpp
+            tests/test_brake.cpp
             tests/test_position_store.cpp
             tests/test_drive_descriptor.cpp
             tests/test_cyclic_loop.cpp

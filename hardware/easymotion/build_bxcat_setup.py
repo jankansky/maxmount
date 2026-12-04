@@ -52,7 +52,7 @@ OEM = {
     0x0948: "EtherCAT synchronization", 0x0823: "limit-switch inputs", 0x0802: "stepper only",
     0x084A: "stepper only", 0x088A: "software limits off", 0x088C: "software limits off",
     0x0928: "firmware table address", 0x0913: "firmware table address",
-    0x09F9: "brake: off", 0x09FA: "brake: off", 0x02FB: "flag the firmware updates",
+0x02FB: "flag the firmware updates",
     **{a: "CoE factor group: positions in counts (1/1), as mount-rt uses them" for a in range(0x0386, 0x0396, 2)},
     **{a: "I/O configuration: the drive's is the F515K factory one" for a in range(0x09CA, 0x09DA, 2)},
 }
@@ -66,7 +66,8 @@ RULES = {
                      "no automatic start after power on; ENABLE input does not run AXISON"),
     0x0201: (0x0102, "ASR (CAN): not in the register manual. CHECK"),
     0x0302: (0x6086, "OSR (CAN = F515K factory): PWM with dead-time, Vdc compensation and third harmonic; PMSM start "
-                     "a/b voltage mode (moves the motor at the first enable); current offset detection with PWM; brake command off"),
+                     "a/b voltage mode (moves the motor at the first enable); current offset detection with PWM. Bit 9 "
+                     "BKCMD ('brake command', effect undocumented) clear, as in the CAN setup, whose brake used BRAKECFG"),
     0x0303: (0x00BB, "PCR (CAN = F515K factory): drive i2t, under/over-voltage, drive over-temperature, motor i2t and "
                      "over-current protections on; motor temperature (no sensor) off. The drive's 0x00B8 had motor i2t and over-current off"),
     0x0304: (0x001F, "ICR: TML interrupts for enable input, short-circuit, software protection, control and communication "
@@ -79,7 +80,15 @@ RULES = {
     0x0808: (2, "FINAL_POS (CAN): a/b initial positioning"),
     0x0801: (11840, "ENCRES: encoder lines (No_encoder_lines 11840; MECRESL 47360 = 4 x 11840). CHECK"),
     0x084C: (11840, "ENCRESLONG: as ENCRES. CHECK"),
-    0x0286: (0x1600, "BRAKECFG: brake off (the CAN setup had it on, 0x1601): wire and enable it with the motor"),
+    # Holding brake as the CAN setup had it: EasyMotion's MotorBrake_output 0 (OUT0), polarity
+    # 0, giving BRAKECFG 0x1601 (the factory 0x1600 is the same with the brake off). BRAKECFG's
+    # bits are not documented; this is the value EasyMotion wrote for exactly this choice.
+    0x0286: (0x1601, "BRAKECFG (CAN): brake on, output OUT0, polarity 0"),
+    # The delays: EasyMotion shows them in ms (MotorBrake_applytime / _releasetime) and the CAN
+    # setup had 0; 0 lets the power stage switch off before the brake has engaged. Units are
+    # not documented: CHECK on the drive (time 0x2102 against the statusword).
+    0x09F9: (100, "BRAKEAPPLYDELAY 100 (ms?): keep holding torque until the brake has engaged. CHECK units"),
+    0x09FA: (100, "BRAKERELEASEDELAY 100 (ms?): wait for the brake to open before motion. CHECK units"),
     0x0246: (0x0005, "AD2OFF: F515K factory (the drive's 0x7FF8 is the previous owner's)"),
     0x02A2: (0x00010000, "CACC: F515K factory (TML profiles only; mount-rt uses CSP)"),
     0x02A0: (0x00640000, "CSPD: F515K factory (TML profiles only; the CAN setup had the maximum)"),

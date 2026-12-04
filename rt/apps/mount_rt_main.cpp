@@ -340,6 +340,7 @@ private:
             for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
                 if (sys_.axes[i].has_sim) simbus->set_plant(i, sys_.axes[i].sim);
                 simbus->set_sensors(i, sys_.axes[i].sim_sensors);
+                if (sys_.axes[i].axis.brake.configured) simbus->set_brake(i, sys_.axes[i].axis.brake.release_s);
             }
             bus_ = std::move(simbus);
             bus_->start();
@@ -372,6 +373,7 @@ private:
             if (!sys_.axes[i].simulated) continue;
             if (sys_.axes[i].has_sim) simbus->set_plant(k, sys_.axes[i].sim);
             simbus->set_sensors(k, sys_.axes[i].sim_sensors);
+            if (sys_.axes[i].axis.brake.configured) simbus->set_brake(k, sys_.axes[i].axis.brake.release_s);
             std::printf("axis '%s' is simulated\n", sys_.axes[i].axis.name.c_str());
             ++k;
         }
@@ -437,6 +439,19 @@ private:
                            "' has no saved position: give its approximate position (within " +
                            std::to_string(static_cast<int>(h.hint_tolerance / kDeg)) + " deg)";
                 }
+            } else if (c.type == CommandType::ReleaseBrake) {
+                if (c.axis >= sys_.axes.size()) return "ReleaseBrake: no such axis";
+                const std::string& nm = sys_.axes[c.axis].axis.name;
+                if (!sys_.axes[c.axis].axis.brake.configured) return "axis '" + nm + "' has no brake section";
+                if (last.tripped) return "following-error trip latched; send FaultReset first";
+                const cia402::State st = last.axes[c.axis].state;
+                if (st == cia402::State::OperationEnabled || (last.axes[c.axis].flags & axis_flags::Homing)) {
+                    return "axis '" + nm + "' is enabled: disable it first";
+                }
+                if (st == cia402::State::Fault || st == cia402::State::FaultReactionActive) {
+                    return "axis '" + nm + "' is in Fault; send FaultReset first";
+                }
+                return {};
             } else if (c.type != CommandType::Enable) {
                 return {};
             }

@@ -59,3 +59,17 @@ TEST(Cia402, QuickStop) {
     // Releasing quick stop goes through Switch On Disabled and re-enables.
     EXPECT_EQ(run(m, d, 20, true, false), State::OperationEnabled);
 }
+
+TEST(Cia402, MasterHoldsSwitchedOn) {
+    // Switched On without Operation Enabled: on Technosoft drives the brake opens, no torque.
+    cia402::Master m;
+    using T = cia402::Master::Target;
+    namespace cw = cia402::cw;
+    EXPECT_EQ(m.update(encode(State::SwitchOnDisabled), T::SwitchedOn, false), cw::Shutdown);
+    EXPECT_EQ(m.update(encode(State::ReadyToSwitchOn), T::SwitchedOn, false), cw::SwitchOn);
+    EXPECT_EQ(m.update(encode(State::SwitchedOn), T::SwitchedOn, false), cw::SwitchOn);  // stays
+    EXPECT_EQ(m.update(encode(State::SwitchedOn), T::Enabled, false), cw::EnableOperation);
+    EXPECT_EQ(m.update(encode(State::OperationEnabled), T::SwitchedOn, false), cw::DisableOperation);
+    EXPECT_EQ(m.update(encode(State::SwitchedOn), T::Off, false), cw::DisableVoltage);
+    EXPECT_EQ(m.update(encode(State::SwitchedOn), T::SwitchedOn, true), cw::QuickStop);  // quick stop wins
+}

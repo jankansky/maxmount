@@ -344,6 +344,10 @@ axes:
       max_vel_deg_s: 30
       max_acc_deg_s2: 20
       max_following_error_deg: 1.0
+    # Holding brake, operated by the drive (setup: OUT0, 100 ms apply/release delays): released
+    # from Switch On, applied when the power stage turns off. mount-rt waits release_ms after
+    # Operation Enabled before moving; Drives -> Brake releases it with the motor unpowered.
+    brake: {release_ms: 100}
 
   - name: el
     drive: technosoft_ipos4808_bx_cat

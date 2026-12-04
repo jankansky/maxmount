@@ -303,6 +303,16 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
         e.axis.limits = parse_limits(n["limits"], nm);
         e.axis.vel_units_per_rad_s = 0.0;  // velocity feedforward is not configured yet
         if (const YAML::Node h = n["homing"]; h && !h.IsNull()) e.axis.homing = parse_homing(h, nm);
+        if (const YAML::Node b = n["brake"]; b && !b.IsNull()) {
+            // The drive operates the brake (its setup assigns the output and delays); mount-rt
+            // waits release_ms after Operation Enabled before moving, and can release it alone.
+            if (!b.IsMap()) fail("axis '" + nm + "' brake must be a mapping (release_ms)");
+            e.axis.brake.configured = true;
+            if (b["release_ms"]) e.axis.brake.release_s = to_double(b["release_ms"], "axis '" + nm + "' brake.release_ms") / 1000.0;
+            if (!(e.axis.brake.release_s >= 0) || e.axis.brake.release_s > 5.0) {
+                fail("axis '" + nm + "' brake.release_ms must be 0..5000");
+            }
+        }
         if (const YAML::Node s = n["sim"]; s && !s.IsNull()) {
             e.sim = parse_sim(s, nm, e, sys.cycle);
             e.has_sim = true;
@@ -332,6 +342,9 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
 
         const std::string path = (std::filesystem::path(drives_dir) / (e.drive + ".yaml")).string();
         e.descriptor = load_drive_descriptor(path);
+        // The drive's own brake report (0x2102) if it is in the PDOs; the simulator has it.
+        e.axis.brake.status_mapped = e.axis.brake.configured &&
+                                     (e.simulated || maps(e.descriptor.tx_pdo, PdoField::BrakeStatus));
         // Homing reads the flag from 0x60FD and, with touch probes, 0x60B8-0x60BC: a drive whose
         // PDOs are configured must map them (the simulator exchanges every object).
         if (e.axis.homing.configured && !e.simulated) {

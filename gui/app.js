@@ -154,7 +154,7 @@ function MountPanel({ tel, act }) {
       <span class=${'led ' + (tel?.enabled ? 'on' : '')}><i></i>enabled</span>
       <span class=${'led ' + (tel?.tripped ? 'fault' : '')}><i></i>${tel?.tripped ? 'TRIPPED' : 'no trip'}</span>
     </div>
-    <button class="btn stop" onClick=${() => act('stop')}>STOP</button>
+    <button class="btn stop" onClick=${() => act('stop')} title="decelerate every axis to rest, apply the brakes and disable">STOP</button>
     <div class="grid2">
       <button class="btn" onClick=${() => act('hold')}>Hold</button>
       <button class="btn" onClick=${() => act('park')}>Park</button>

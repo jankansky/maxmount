@@ -60,11 +60,13 @@ void Controller::apply(const Command& c) noexcept {
                 if (c.axis == kAllAxes || c.axis == i) {
                     axes_[i].enabled = true;
                     axes_[i].stopping = false;
+                    axes_[i].free = false;
                 }
             }
             break;
         case CommandType::Disable:
             for (std::size_t i = 0; i < axes_.size(); ++i) {
+                if (c.axis == kAllAxes || c.axis == i) axes_[i].free = false;
                 if ((c.axis == kAllAxes || c.axis == i) && axes_[i].enabled) {
                     axes_[i].stopping = true;
                     AxisRuntime& ax = axes_[i];
@@ -83,6 +85,7 @@ void Controller::apply(const Command& c) noexcept {
             for (auto& ax : axes_) {
                 ax.enabled = false;
                 ax.stopping = false;
+                ax.free = false;
                 abort_homing(ax);
             }
             break;
@@ -126,6 +129,7 @@ void Controller::apply(const Command& c) noexcept {
             quick_stop_ = false;
             ax.enabled = true;
             ax.stopping = false;
+            ax.free = false;
             ax.traj.clear();
             ax.excitation.stop();
             ax.excite_pending = false;
@@ -138,7 +142,32 @@ void Controller::apply(const Command& c) noexcept {
         case CommandType::SetHomeHint:
             if (c.axis < axes_.size()) axes_[c.axis].hint_saved = c.hint_rad;
             break;
+        case CommandType::ReleaseBrake:
+            // Only a disabled axis with a brake, and not after a trip or quick stop.
+            if (c.axis < axes_.size() && axes_[c.axis].cfg.brake.configured && !axes_[c.axis].enabled &&
+                !trip_latched_ && !quick_stop_) {
+                axes_[c.axis].free = true;
+            }
+            break;
+        case CommandType::EngageBrake:
+            for (std::size_t i = 0; i < axes_.size(); ++i) {
+                if (c.axis == kAllAxes || c.axis == i) axes_[i].free = false;
+            }
+            break;
     }
+}
+
+// The brake as the drive operates it: its own report if mapped, else from the state (released
+// from Switch On, after the release time).
+BrakeState Controller::brake_state(const AxisRuntime& ax, const Cia402Inputs& in, double dt) noexcept {
+    const BrakeConfig& b = ax.cfg.brake;
+    if (!b.configured) return BrakeState::None;
+    if (b.status_mapped) {
+        if (in.brake_status == 0) return BrakeState::Released;
+        return ax.on_cycles > 0 ? BrakeState::Releasing : BrakeState::Applied;
+    }
+    if (ax.on_cycles == 0) return BrakeState::Applied;
+    return ax.on_cycles * dt >= b.release_s ? BrakeState::Released : BrakeState::Releasing;
 }
 
 // Mark-only homing, first cycle: pick the mark from the hint and plan the search.
@@ -405,7 +434,18 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             }
         }
 
-        const std::uint16_t controlword = ax.master.update(in.statusword, ax.enabled, quick_stop_);
+        // A trip or quick stop also ends a manual brake release.
+        if (quick_stop_ || trip_latched_ || ax.master.state() == cia402::State::Fault) ax.free = false;
+        const auto target = ax.enabled ? cia402::Master::Target::Enabled
+                            : ax.free  ? cia402::Master::Target::SwitchedOn
+                                       : cia402::Master::Target::Off;
+        const std::uint16_t controlword = ax.master.update(in.statusword, target, quick_stop_);
+        const cia402::State st_now = ax.master.state();
+        ax.on_cycles = (st_now == cia402::State::SwitchedOn || st_now == cia402::State::OperationEnabled)
+                           ? std::min(ax.on_cycles + 1, 1 << 30)
+                           : 0;
+        const BrakeState brake = brake_state(ax, in, dt);
+        const bool brake_ok = brake == BrakeState::None || brake == BrakeState::Released;
 
         LimiterOutput o{};
         std::uint8_t flags = ax.tripped ? axis_flags::FollowingErrorTrip : 0;
@@ -422,6 +462,11 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
                  st == cia402::State::Fault || st == cia402::State::FaultReactionActive)) {
                 abort_homing(ax);
             }
+        } else if (!brake_ok && !ax.stopping) {
+            // Operation Enabled, but the brake is still releasing: hold where it is.
+            ax.limiter.reset(act);
+            o.pos = act;
+            flags |= axis_flags::Holding;
         } else if (ax.homing != HomingState::Idle) {
             o = home_cycle(ax, in, counts, act, dt);
             o.limited = false;
@@ -457,7 +502,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
 
         // Excitation rides on the command only while the axis is following under position
         // control; anything else (disable, stop, trip, fault) ends it.
-        const bool can_excite = ax.enabled && !ax.stopping && !ax.tripped && ax.homing == HomingState::Idle &&
+        const bool can_excite = ax.enabled && !ax.stopping && !ax.tripped && ax.homing == HomingState::Idle && brake_ok &&
                                 ax.master.state() == cia402::State::OperationEnabled;
         if (ax.excite_pending) {
             ax.excite_pending = false;
@@ -502,6 +547,8 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         at.homing_result = ax.homing_result;
         at.home_offset = ax.home_offset;
         at.home_hint = ax.hint_saved;
+        at.brake = brake;
+        at.brake_free = ax.free;
         at.state = ax.master.state();
         at.flags = flags;
         at.buffered = static_cast<std::uint32_t>(ax.traj.size());

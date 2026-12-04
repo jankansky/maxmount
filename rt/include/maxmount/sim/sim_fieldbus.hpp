@@ -49,6 +49,13 @@ public:
 
     void set_plant(const SimPlantParams& plant, double dt_s);
     void set_sensors(const SimSensorParams& s) noexcept { sensors_ = s; }
+    // A holding brake released from Switch On after release_s (reported in 0x2102); while it
+    // is applied the axis does not move.
+    void set_brake(double release_s) noexcept {
+        has_brake_ = true;
+        brake_release_s_ = release_s;
+    }
+    bool brake_applied() const noexcept { return in_.brake_status != 0; }
     const SimPlant* plant() const noexcept { return plant_.get(); }
     bool request_servo(const SimServoUpdate& u) noexcept { return plant_ && plant_->request_servo(u); }
 
@@ -80,6 +87,9 @@ private:
     std::unique_ptr<SimPlant> plant_;
     SimSensorParams sensors_{};
     std::uint16_t prev_probe_ = 0;
+    bool has_brake_ = false;
+    double brake_release_s_ = 0.0;
+    double on_s_ = 0.0;  // time in Switched On / Operation Enabled
 };
 
 class SimFieldbus final : public Fieldbus {
@@ -106,6 +116,7 @@ public:
     SimCia402Drive& drive(std::size_t i) { return drives_[i]; }
     void set_plant(std::size_t i, const SimPlantParams& plant);
     void set_sensors(std::size_t i, const SimSensorParams& s) { drives_.at(i).set_sensors(s); }
+    void set_brake(std::size_t i, double release_s) { drives_.at(i).set_brake(release_s); }
     // Any thread: new servo settings for drive i's plant (false: no plant, or one is pending).
     bool request_servo(std::size_t i, const SimServoUpdate& u);
 

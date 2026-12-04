@@ -38,6 +38,7 @@ message MountCommand {
     SimServo sim_servo = 8;
     Sdo sdo = 9;
     Home home = 10;
+    Brake brake = 11;
   }
 }
 
@@ -120,6 +121,16 @@ message Home {
   double hint_rad = 3;  // the axis's approximate position now (mark only)
 }
 
+// Release or engage an axis's holding brake (system.yaml axes[].brake) without enabling it:
+// release brings the drive to Switched On, where the drive releases the brake but applies no
+// torque, so the axis turns freely (e.g. by hand, to check the encoder). Only while the axis
+// is disabled; Enable, Home, Disable, quick stop, a fault or a trip end it. Engage with an
+// empty axis engages all.
+message Brake {
+  string axis = 1;
+  bool release = 2;  // false: engage
+}
+
 message BiquadCoeffs {
   double b0 = 1;
   double b1 = 2;
@@ -184,6 +195,11 @@ message AxisTelemetry {
   double home_offset_rad = 19;
   bool has_home_hint = 20;
   double home_hint_rad = 21;
+  // Holding brake: 0 none configured, 1 applied, 2 releasing (motion waits), 3 released;
+  // from the drive's 0x2102 when mapped, else from the drive state and brake.release_ms.
+  // brake_free: released by a Brake command, axis without torque.
+  uint32 brake_state = 22;
+  bool brake_free = 23;
 }
 
 message LoopStats {

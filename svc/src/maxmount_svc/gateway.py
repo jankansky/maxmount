@@ -157,6 +157,7 @@ def _merge_docked(rows: list[dict]) -> list[dict]:
 
 
 # AxisTelemetry.homing_state / homing_result (schemas/maxmount/v1/mount.proto).
+BRAKE_STATES = ("", "applied", "releasing", "released")
 HOMING_STATES = ("idle", "starting", "seek", "back off", "approach", "seek reference mark", "stopping")
 HOMING_RESULTS = ("", "homed", "aborted", "flag not found", "reference mark not found", "no homing section",
                   "no position hint", "reference mark not where expected (axis moved?)")
@@ -632,6 +633,8 @@ class Gateway:
                                   else str(a.homing_result)),
                 "home_offset_deg": math.degrees(a.home_offset_rad),
                 "home_hint_deg": math.degrees(a.home_hint_rad) if a.has_home_hint else None,
+                "brake": BRAKE_STATES[a.brake_state] if a.brake_state < len(BRAKE_STATES) else str(a.brake_state),
+                "brake_free": a.brake_free,
             })
         msg = {
             "type": "telemetry",
@@ -824,14 +827,25 @@ class Gateway:
             cmd = json_format.ParseDict(args, mpb.TargetCommand())
             return self._target(cmd)
         if op == "stop":
-            # STOP goes straight to mount-rt (quick stop), then clears mount-svc's target.
+            # STOP goes straight to mount-rt: every axis decelerates to rest at its limits and is
+            # then disabled, so the drive applies the brake before its power stage turns off
+            # (the setup's brake apply delay). Should that command fail, a drive quick stop.
+            # Then mount-svc's target is cleared.
             notes = []
             try:
-                ok, msg = self.client.quick_stop()
-                notes.append(f"mount-rt: {msg}")
+                ok, msg = self.client.disable("")
+                notes.append(f"mount-rt: stop and disable: {msg}")
+                if not ok:
+                    ok, msg = self.client.quick_stop()
+                    notes.append(f"mount-rt: quick stop: {msg}")
             except MountError as e:
                 ok = False
                 notes.append(f"mount-rt: {e}")
+                try:
+                    ok, msg = self.client.quick_stop()
+                    notes.append(f"mount-rt: quick stop: {msg}")
+                except MountError as e2:
+                    notes.append(f"mount-rt: quick stop: {e2}")
             svc_ok, svc_msg, _ = self._target(mpb.TargetCommand(stop=mpb.Stop()))
             notes.append(f"mount-svc: {svc_msg}")
             return ok, "; ".join(notes), None
@@ -843,6 +857,11 @@ class Gateway:
             axis = str(args.get("axis", ""))
             ok, msg = getattr(self.client, op)(axis)
             return ok, f"{op} {axis or 'all axes'}: {msg}", None
+        if op == "brake":
+            axis = str(args.get("axis", ""))
+            release = bool(args.get("release", False))
+            ok, msg = self.client.brake(axis, release)
+            return ok, f"brake {axis or 'all axes'} {'release' if release else 'engage'}: {msg}", None
         if op == "home":
             axis = str(args.get("axis", ""))
             hint = args.get("hint_deg")

@@ -173,6 +173,10 @@ axes:
     bus_position: 0
     counts_per_rev: 16777216
     limits: {min_deg: -270, max_deg: 270, max_vel_deg_s: 30, max_acc_deg_s2: 20, max_following_error_deg: 1.0}
+    # Holding brake, operated by the drive (setup: OUT0, 100 ms apply/release delays): released
+    # from Switch On, applied when the power stage turns off. mount-rt waits release_ms after
+    # Operation Enabled before moving; Drives -> Brake releases it with the motor unpowered.
+    brake: {release_ms: 100}
     # Homing (mount-rt, CSP) on the encoder ring's reference mark alone, as on the real az (no
     # flag, no limit switches). The mark repeats every turn and the cable wrap spans 540 deg, so
     # the turn comes from the position mount-rt saved while az was last homed (the brake holds it

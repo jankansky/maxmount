@@ -91,8 +91,12 @@ void SimCia402Drive::step(const Cia402Outputs& out, double dt_s) noexcept {
     }
 
     const bool csp = out.mode == static_cast<std::int8_t>(cia402::Mode::CyclicSyncPosition);
+    // The brake: released from Switch On after the release time, applied otherwise.
+    on_s_ = (state_ == State::SwitchedOn || state_ == State::OperationEnabled) ? on_s_ + dt_s : 0.0;
+    const bool braked = has_brake_ && !(on_s_ > 0.0 && on_s_ >= brake_release_s_);
+    in_.brake_status = braked ? 1 : 0;
     if (plant_) {
-        if (state_ == State::OperationEnabled && csp) {
+        if (state_ == State::OperationEnabled && csp && !braked) {
             const double target = static_cast<double>(out.target_position);
             plant_->servo(target);
             pos_ = plant_->load_counts();
@@ -110,7 +114,10 @@ void SimCia402Drive::step(const Cia402Outputs& out, double dt_s) noexcept {
         publish(out.mode);
         return;
     }
-    if (state_ == State::OperationEnabled && csp) {
+    if (state_ == State::OperationEnabled && csp && braked) {
+        vel_ = 0.0;  // held by the brake
+        prev_target_ = pos_;
+    } else if (state_ == State::OperationEnabled && csp) {
         // Like a real CSP drive, interpolate from the previous target to the new one over the
         // cycle and run the servo loops at a faster internal rate.
         const double target = static_cast<double>(out.target_position);

@@ -76,7 +76,14 @@ const char* to_string(State state) noexcept;
 // request_fault_reset() explicitly.
 class Master {
 public:
-    std::uint16_t update(std::uint16_t statusword, bool want_enabled, bool quick_stop) noexcept;
+    // How far to bring the drive. SwitchedOn: power stage ready but no torque; on Technosoft
+    // drives with a brake configured, the brake is released from the Switch On command on.
+    enum class Target : std::uint8_t { Off, SwitchedOn, Enabled };
+
+    std::uint16_t update(std::uint16_t statusword, Target target, bool quick_stop) noexcept;
+    std::uint16_t update(std::uint16_t statusword, bool want_enabled, bool quick_stop) noexcept {
+        return update(statusword, want_enabled ? Target::Enabled : Target::Off, quick_stop);
+    }
     void request_fault_reset() noexcept { reset_requested_ = true; }
     State state() const noexcept { return state_; }
 

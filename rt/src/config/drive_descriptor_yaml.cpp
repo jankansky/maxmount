@@ -69,6 +69,7 @@ PdoField to_field(const YAML::Node& n) {
     if (s == "touch_probe_status") return PdoField::TouchProbeStatus;
     if (s == "touch_probe_1") return PdoField::TouchProbe1;
     if (s == "touch_probe_2") return PdoField::TouchProbe2;
+    if (s == "brake_status") return PdoField::BrakeStatus;
     fail("unknown PDO field '" + s + "'");
 }
 

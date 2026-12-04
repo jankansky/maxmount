@@ -216,7 +216,17 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
           <button class="btn primary" disabled=${!a || enabled || !cfg.commissioned} onClick=${() => send('enable', { axis: cfg.name })} title=${!cfg.commissioned ? 'not commissioned' : ''}>Enable</button>
           <button class="btn" disabled=${!a || !enabled} onClick=${() => send('disable', { axis: cfg.name })}>Disable</button>
         </div>
-        <span class="small">Enable holds the current position. Disable decelerates to rest first.</span>
+        <span class="small">Enable holds the current position. Disable decelerates to rest first${cfg.brake ? ', then the drive applies the brake' : ''}.</span>
+        ${cfg.brake && html`
+          <h3>Brake <span class=${`badge ${a?.brake === 'released' ? 'warn' : ''}`}>${a?.brake || '—'}${a?.brake_free ? ' · free' : ''}</span></h3>
+          <div class="grid2">
+            <button class="btn" disabled=${!a || enabled || a.brake_free}
+              onClick=${() => send('brake', { axis: cfg.name, release: true })}
+              title="release the brake without enabling the motor: the axis turns freely (e.g. to check the encoder by hand)">Release</button>
+            <button class="btn" disabled=${!a || !a.brake_free}
+              onClick=${() => send('brake', { axis: cfg.name, release: false })}>Engage</button>
+          </div>
+          ${a?.brake_free && html`<span class="small warn">${cfg.name} is unbraked and unpowered: it turns freely. Engage before leaving it.</span>`}`}
         ${cfg.homing && html`
           <h3>Homing</h3>
           <div class="grid2">

@@ -222,3 +222,20 @@ TEST(SystemConfig, HomingMistakes) {
                                      kDrives),
                  std::runtime_error);
 }
+
+TEST(SystemConfig, Brake) {
+    const SystemConfig s = load_system_config(MAXMOUNT_CONFIG_DIR "/systems/sim-altaz/system.yaml");
+    const BrakeConfig& b = s.find_axis("az")->axis.brake;
+    EXPECT_TRUE(b.configured);
+    EXPECT_NEAR(b.release_s, 0.1, 1e-12);
+    EXPECT_TRUE(b.status_mapped);  // the simulator reports it
+    EXPECT_FALSE(s.find_axis("el")->axis.brake.configured);
+    // The BX-CAT descriptor does not map 0x2102 (yet): the state is derived.
+    const SystemConfig bench = load_system_config(MAXMOUNT_CONFIG_DIR "/systems/bench-az/system.yaml");
+    EXPECT_TRUE(bench.find_axis("az")->axis.brake.configured);
+    EXPECT_FALSE(bench.find_axis("az")->axis.brake.status_mapped);
+    const std::string bad =
+        "fieldbus: {backend: sim}\naxes:\n  - name: az\n    drive: sim_cia402\n    bus_position: 0\n"
+        "    limits: {min_deg: -1, max_deg: 1, max_vel_deg_s: 1, max_acc_deg_s2: 1}\n    brake: {release_ms: -5}\n";
+    EXPECT_THROW(parse_system_config(bad, kDrives), std::runtime_error);
+}

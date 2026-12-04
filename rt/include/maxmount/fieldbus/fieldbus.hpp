@@ -41,6 +41,7 @@ struct Cia402Inputs {
     std::uint16_t touch_probe_status = 0;  // 0x60B9
     std::int32_t touch_probe_1 = 0;     // 0x60BA: position at touch probe 1's positive edge
     std::int32_t touch_probe_2 = 0;     // 0x60BC: position at touch probe 2's positive edge
+    std::uint8_t brake_status = 0;      // 0x2102 (Technosoft): nonzero = brake output active (applied)
 };
 
 // Touch probe (CiA 402 0x60B8 / 0x60B9; Technosoft: probe 1's input is LSP, probe 2's LSN,

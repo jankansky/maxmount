@@ -54,12 +54,14 @@ const char* to_string(State state) noexcept {
     return "Unknown";
 }
 
-std::uint16_t Master::update(std::uint16_t statusword, bool want_enabled, bool quick_stop) noexcept {
+std::uint16_t Master::update(std::uint16_t statusword, Target target, bool quick_stop) noexcept {
     state_ = decode(statusword);
     if (state_ != State::Fault) {
         reset_requested_ = false;  // a reset request only applies to the current fault
     }
-    const bool enable = want_enabled && !quick_stop;
+    if (quick_stop) target = Target::Off;
+    const bool enable = target == Target::Enabled;
+    const bool on = target != Target::Off;  // at least Switched On
 
     switch (state_) {
         case State::Fault:
@@ -70,13 +72,13 @@ std::uint16_t Master::update(std::uint16_t statusword, bool want_enabled, bool q
             }
             return cw::DisableVoltage;
         case State::SwitchOnDisabled:
-            return enable ? cw::Shutdown : cw::DisableVoltage;
+            return on ? cw::Shutdown : cw::DisableVoltage;
         case State::ReadyToSwitchOn:
             if (quick_stop) return cw::QuickStop;
-            return enable ? cw::SwitchOn : cw::DisableVoltage;
+            return on ? cw::SwitchOn : cw::DisableVoltage;
         case State::SwitchedOn:
             if (quick_stop) return cw::QuickStop;
-            return enable ? cw::EnableOperation : cw::DisableVoltage;
+            return enable ? cw::EnableOperation : on ? cw::SwitchOn : cw::DisableVoltage;
         case State::OperationEnabled:
             if (quick_stop) return cw::QuickStop;
             return enable ? cw::EnableOperation : cw::DisableOperation;

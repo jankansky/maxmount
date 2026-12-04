@@ -1,4 +1,4 @@
-# Commissioning the iPOS4808 BX-CAT drives
+  # Commissioning the iPOS4808 BX-CAT drives
 
 This sheet sets up each axis's drive with EasyMotion Studio II (or EasySetUp, its free setup-only
 part). After that, `mount-rt` runs the drives over EtherCAT, and the Drives screen's
@@ -263,8 +263,30 @@ Notes:
 - The simulator models a flag and the reference mark (`sim.home_flag_deg`,
   `sim.index_every_deg`, `sim.index_phase_deg`). `config/systems/sim-altaz` homes az on the
   mark alone, as on the real mount.
-- The az setup (`hardware/easymotion/build_bxcat_setup.py`) still has the brake off: wire it
-  and enable it (OSR bit 9 and BRAKECFG) before relying on the saved position.
+- The saved position relies on the brake holding az while it is off (see Brake below).
+
+**Brake (az).** The drive operates the ADRT's holding brake. The setup
+(`build_bxcat_setup.py`) uses what the CAN setup had: BRAKECFG 0x1601, the brake on OUT0 with
+polarity 0. It adds 100 ms brake apply and release delays (BRAKEAPPLYDELAY / BRAKERELEASEDELAY;
+the CAN setup had 0). The drive releases the brake from the CiA 402 Switch On command, and
+applies it when the power stage turns off, after the apply delay, so az is still held while the
+brake closes. mount-rt (`axes[].brake: {release_ms: 100}`) waits that long after Operation
+Enabled before moving.
+- **Wiring:** OUT0 is a 0.5 A sinking (NPN) output, 5–36 V. Check the ADRT brake coil's
+  current on its label: above 0.5 A, switch it through a relay. Fit a flyback diode across the
+  coil. The brake must be released with the coil energised (fail-safe), so the brake holds when
+  the drive or its 24 V is off.
+- **Check on the drive first:** BRAKECFG's bits and the delays' units are not documented (the
+  values are EasyMotion's for the CAN setup, and the delays are assumed in ms). With the motor
+  disconnected, use Drives → Brake → Release / Engage and listen for the brake. Then time the
+  release against Operation Enabled. Map 0x2102 (brake status) into the PDOs if F6CBI allows
+  it (`slaveinfo -sdo`); mount-rt then uses the drive's report instead of the timing.
+- **Release for the encoder test:** Drives → Brake → Release brings the drive to Switched On,
+  where the brake opens and the motor has no torque, so az turns by hand. mount-rt allows it
+  only with the axis disabled. Engage, Enable, Home, Disable, STOP, a fault or a trip end it.
+- **STOP** (GUI) decelerates every axis to rest at its limits, then disables it; the drive
+  applies the brake before its power stage turns off. A quick stop is used only if that
+  command fails.
 
 **4. Measure each axis** (Drives → Frequency response). The inertia should come out near the
 values above (az 0.544 kg·m² with the old payload). Then use **Design**.

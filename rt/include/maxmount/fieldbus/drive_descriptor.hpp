@@ -41,6 +41,7 @@ enum class PdoField : std::uint8_t {
     TouchProbeStatus,  // 0x60B9
     TouchProbe1,       // 0x60BA
     TouchProbe2,       // 0x60BC
+    BrakeStatus,       // 0x2102 (Technosoft)
 };
 
 bool is_output_field(PdoField f) noexcept;

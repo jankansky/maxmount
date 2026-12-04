@@ -68,6 +68,8 @@ void fill(pb::MountTelemetry& m, const TelemetrySample& s, const std::vector<std
         p->set_homing_state(static_cast<std::uint32_t>(a.homing));
         p->set_homing_result(static_cast<std::uint32_t>(a.homing_result));
         p->set_home_offset_rad(a.home_offset);
+        p->set_brake_state(static_cast<std::uint32_t>(a.brake));
+        p->set_brake_free(a.brake_free);
         p->set_has_home_hint(std::isfinite(a.home_hint));
         if (std::isfinite(a.home_hint)) p->set_home_hint_rad(a.home_hint);
     }
@@ -229,6 +231,14 @@ Decoded decode_command(std::string_view bytes, const std::vector<std::string>& a
         case pb::MountCommand::kStopExcitation:
             c.type = CommandType::StopExcitation;
             axis = m.stop_excitation().axis();
+            break;
+        case pb::MountCommand::kBrake:
+            c.type = m.brake().release() ? CommandType::ReleaseBrake : CommandType::EngageBrake;
+            axis = m.brake().axis();
+            if (axis.empty() && m.brake().release()) {
+                d.error = "Brake: releasing needs an axis";
+                return d;
+            }
             break;
         case pb::MountCommand::kHome:
             c.type = CommandType::Home;

@@ -34,6 +34,15 @@ enum class CommandType : std::uint8_t {
     StopExcitation,   // axis = index or kAllAxes
     Home,             // axis = index: enable it and home it (axes[].homing); hint_rad optional
     SetHomeHint,      // axis = index: the axis position before homing, e.g. saved at the last run
+    ReleaseBrake,     // axis = index, not enabled: Switched On, brake released, no torque
+    EngageBrake,      // axis = index or kAllAxes: end ReleaseBrake (the drive applies the brake)
+};
+
+enum class BrakeState : std::uint8_t {
+    None,       // no brake configured
+    Applied,
+    Releasing,  // the drive is releasing it; motion waits
+    Released,
 };
 
 // Homing progress (AxisTelemetry.homing).
@@ -92,6 +101,8 @@ struct AxisTelemetry {
     std::int16_t torque_actual = 0;    // raw 0x6077, if mapped
     HomingState homing = HomingState::Idle;
     HomingResult homing_result = HomingResult::None;
+    BrakeState brake = BrakeState::None;
+    bool brake_free = false;           // released by ReleaseBrake: the axis turns freely
     double home_offset = 0.0;          // rad added to the configured frame by homing
     double home_hint = std::numeric_limits<double>::quiet_NaN();  // saved hint (mark-only homing)
     cia402::State state = cia402::State::Unknown;
@@ -160,6 +171,8 @@ private:
         double hint_saved = std::numeric_limits<double>::quiet_NaN();
         double hint_cmd = std::numeric_limits<double>::quiet_NaN();
         bool homed = false;          // home_offset comes from a successful homing
+        bool free = false;           // ReleaseBrake: Switched On without torque
+        int on_cycles = 0;           // cycles in Switched On / Operation Enabled (brake release)
         std::uint16_t probe = 0;     // 0x60B8 probe bits sent this cycle
         bool probe_ready = false;    // the probe was seen switched off, so it can be armed afresh
     };
@@ -170,6 +183,7 @@ private:
                              double dt) noexcept;
     void abort_homing(AxisRuntime& ax) noexcept;
     LimiterOutput start_mark_only(AxisRuntime& ax, double act, double dt) noexcept;
+    static BrakeState brake_state(const AxisRuntime& ax, const Cia402Inputs& in, double dt) noexcept;
     static double to_axis(const AxisRuntime& ax, std::int64_t counts) noexcept;
     static std::int32_t to_counts(const AxisRuntime& ax, double rad) noexcept;
     static std::int32_t to_velocity_units(const AxisRuntime& ax, double rad_s) noexcept;

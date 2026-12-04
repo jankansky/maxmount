@@ -50,6 +50,15 @@ struct HomingConfig {
                                     // modulo a revolution)
 };
 
+// A holding brake the drive operates (system.yaml axes[].brake; the drive setup assigns its
+// output and delays). Technosoft: released from the Switch On command, applied when the power
+// stage turns off after the setup's apply delay.
+struct BrakeConfig {
+    bool configured = false;
+    double release_s = 0.1;      // wait after Operation Enabled before moving
+    bool status_mapped = false;  // the drive reports it (0x2102 in the PDOs); else from the state
+};
+
 struct AxisConfig {
     std::string name;
     double counts_per_rad = 1.0;       // drive position units per axis radian (sign = direction)
@@ -57,6 +66,7 @@ struct AxisConfig {
     double vel_units_per_rad_s = 0.0;  // velocity-offset units per rad/s; 0 disables feedforward
     AxisLimits limits{};
     HomingConfig homing{};
+    BrakeConfig brake{};
 };
 
 // Extends the drive's 32-bit position to 64 bits across wrap-arounds.

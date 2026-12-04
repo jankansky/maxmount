@@ -43,7 +43,8 @@ bool is_input_field(PdoField f) noexcept {
         case PdoField::DigitalInputs:
         case PdoField::TouchProbeStatus:
         case PdoField::TouchProbe1:
-        case PdoField::TouchProbe2: return true;
+        case PdoField::TouchProbe2:
+        case PdoField::BrakeStatus: return true;
         default: return false;
     }
 }
@@ -228,6 +229,7 @@ void PdoCodec::decode(const std::uint8_t* src, Cia402Inputs& in) const noexcept 
             case PdoField::TouchProbeStatus: in.touch_probe_status = static_cast<std::uint16_t>(v); break;
             case PdoField::TouchProbe1: in.touch_probe_1 = static_cast<std::int32_t>(v); break;
             case PdoField::TouchProbe2: in.touch_probe_2 = static_cast<std::int32_t>(v); break;
+            case PdoField::BrakeStatus: in.brake_status = static_cast<std::uint8_t>(v); break;
             default: break;
         }
     }
