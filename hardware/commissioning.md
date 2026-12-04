@@ -1,14 +1,17 @@
-  # Commissioning the iPOS4808 BX-CAT drives
+# Commissioning the iPOS4808 BX-CAT drives
 
-This sheet sets up each axis's drive with EasyMotion Studio II (or EasySetUp, its free setup-only
-part). After that, `mount-rt` runs the drives over EtherCAT, and the Drives screen's
-**Frequency response → Design** tunes them.
+This sheet sets up each axis's drive, then hands it to `mount-rt`, which runs it over EtherCAT
+(the Drives screen's **Frequency response → Design** tunes it).
 
-**Why EasyMotion is needed.** Its setup table is specific to the drive model and firmware: the
-BX-CAT manual says each part number has its own template. The Hall, phasing and current-loop
-tests are programs that EasyMotion runs inside the drive. The archived CAN projects
-(`easymotion/can-f514i/`, iPOS4808 MY-CAN, F514I) cannot be loaded into a BX-CAT. They hold
-the values to enter, and this sheet collects them.
+**These drives cannot be set up with EasyMotion.** Both BX-CATs were bought second-hand. The
+one read so far (ZR3466) carries a custom firmware, **F6CBI**, built for a machine maker
+(application ID `_V303_1079605E_MSM_RotFinger`); EasyMotion Studio II reports "setup
+incompatible" for it, even for a new project, and will not update its firmware. Expect the
+other drive to be the same, and read it before use. They are set up instead with maxmount's
+own RS-232 tools, which speak the drive's binary protocol as EasyMotion does (decoded from a
+captured session) and read and write the drive's EEPROM setup table directly. See *Setting up
+without EasyMotion* below. The old CAN setups (`easymotion/can-f514i/`, iPOS4808 MY-CAN,
+F514I) are the source of the motor, loop and protection values.
 
 **Sources:**
 - archived setups: `maxmount_az_notched`, `maxmount_el_celestron`;
@@ -18,28 +21,93 @@ the values to enter, and this sheet collects them.
   Hall signalling p. 17, part-number key p. 22, NEMA 23 table p. 23;
 - iPOS4808 BX-CAT/-STO Technical Reference (P091.027 BX-CAT, `vendor/technosoft/`): connectors
   J2, J3, J4 and J8;
-- iPOS CoE Programming (P091.064): drive-memory objects 0x2064 to 0x2067, EoE.
+- iPOS CoE Programming (P091.064): drive-memory objects 0x2064 to 0x2067, touch probe (§15),
+  brake status 0x2102, homing (§6);
+- the F515K variable table copied from EasyMotion Studio II (`vendor/technosoft/F515K/`,
+  `FirmwareVars.xml`) and the TML register pages of the EasyMotion manual
+  (technosoftmotion.com/ESM-um-html/tml_registers.htm: SCR, ACR, OSR, PCR, ICR, UPGRADE).
 
-**Before you start:**
-- **Drive revision:** the drives report themselves as "iPOS4808 BX-CAT v10" (hardware v10,
-  p/n P027.214.E221). In EasyMotion use *New → iPOS Drives → iPOS4808 → iPOS4808 BX-CAT → v10*.
-- **Configuration link:** EasyMotion talks to the drive over RS-232 while EtherCAT is idle
-  (mount-rt stopped: `tools/mm stop rt`). Each drive has its own port, **J8**: a 2×2 Molex
-  Micro-Fit (housing 43025-0400, crimp pins 43030-0007). BX-CAT manual, Figure 3.26 and §3.6.18:
+## The drives
 
-  | J8 pin | Signal | PC DB-9 |
-  |---|---|---|
-  | 1 | 232Tx (drive transmits) | 2 (RxD) |
-  | 3 | 232Rx (drive receives) | 3 (TxD) |
-  | 2, 4 | GND | 5 |
+| | Drive ZR3466 (az) | Second drive (el) |
+|---|---|---|
+| Product | P027.214.E221, "iPOS4808 BX-CAT v10" | same model; not read yet |
+| Firmware | F6CBI (custom); its setup format is F515E | back it up and check |
+| EtherCAT identity | vendor 0x1A3, product 0x019F418D: the standard BX-CAT's | |
+| RS-232 | axis 255 (SW1 = SW2 = 0), 9600 baud after power-up | |
+| Backup | `vendor/technosoft/bxcat_ZR3466_full.json` (whole EEPROM, as bought) | to do |
 
-  The levels are true RS-232 (TIA/EIA-232-C, 9600 to 115200 baud), so use a USB-to-RS-232
-  adapter, not a TTL one. Use a 3-wire shielded cable with the shield at both ends and GND as
-  its own wire. Power the drive off before plugging or unplugging J8, and earth the drive
-  separately from the PC. EasyMotion can also connect over EtherCAT (EoE, P091.064 §16.5), but
-  only through a master that routes it, such as TwinCAT; mount-rt's SOEM master doesn't.
-- **After a successful setup:** save the project into `hardware/easymotion/bx-cat-f515/<axis>/`
-  so it is versioned like the old ones.
+What the previous owner left in ZR3466 (all in the backup): a setup for a **stepper with an
+800-line encoder** (SCR 0xC138), 40 kHz PWM, motor i²t and over-current protections off, and a
+176-word TML program at EEPROM 0x4000–0x40AF with motion commands. Automatic start is off
+(ACR), and on EtherCAT the drive stays in Switch On Disabled. Erase the program before the first
+motor enable.
+
+**F6CBI against the F515K variable table.** Every firmware address in the drive's own setup
+table names an F515K variable of the same type, and the values match what reads back over
+EtherCAT (PWMPER 1125, DBT 2827, ERRMAX 16 ...). The core memory map is therefore F515's. Nine
+addresses in the setup are not in F515K: eight are the CoE unit notation/dimension indices
+(0x0380–0x0381, 0x0396–0x039B, named in the F514 setups), one (0x0120) is unknown. Open
+questions: whether F6CBI has the BiQuad filters (their addresses read zero with the old setup,
+which does not use them; a test needs a running motor), and what UPGRADE bit 14 (clear on this
+drive, set by F515K; documented as reserved) does.
+
+## Setting up without EasyMotion
+
+**Configuration link:** RS-232 on **J8**, a 2×2 Molex Micro-Fit (housing 43025-0400, crimp
+pins 43030-0007). BX-CAT manual, Figure 3.26 and §3.6.18:
+
+| J8 pin | Signal | PC DB-9 |
+|---|---|---|
+| 1 | 232Tx (drive transmits) | 2 (RxD) |
+| 3 | 232Rx (drive receives) | 3 (TxD) |
+| 2, 4 | GND | 5 |
+
+The levels are true RS-232, so use a USB-to-RS-232 adapter (the bench uses an FTDI one on the
+Pi, `/dev/ttyUSB0`), not a TTL one. Use a 3-wire shielded cable with the shield at both ends and
+GND as its own wire. Power the drive off before plugging or unplugging J8. The serial link works
+while mount-rt runs the drive over EtherCAT; only one program can use the port.
+
+**Tools** (Python, standard library; run on the Pi):
+
+| Tool | Does |
+|---|---|
+| `tools/tml_serial_read.py PORT OUT.json [--full]` | Read only: baud scan, axis, firmware ID, ID block, setup table; `--full` the whole EEPROM (0x4000–0x7FFF, about 2½ min). **Back up every drive with `--full` before writing anything.** |
+| `tools/tml_eeprom_write.py PORT pointer-test BACKUP` | Writes one unused EEPROM word, reads it back, restores it: checks the write path |
+| `tools/tml_eeprom_write.py PORT write-setup BACKUP [--table T] [--set ADDR=V] [--yes]` | Writes a setup table (default: the backup's own) and reads every word back; dry run without `--yes`. `--set` changes a 16-bit entry and the checksum |
+| `tools/tml_eeprom_write.py PORT verify BACKUP [--table T]` | After a power cycle: the table in EEPROM, every 16-bit entry against RAM, and the error register (MER) |
+| `hardware/easymotion/build_bxcat_setup.py BACKUP CAN_SETUP_DIR OUT.json` | Builds a setup table from a CAN setup on the drive's own table; writes OUT.md listing every entry, its old and new value and why |
+
+The writer refuses a drive whose serial number or setup pointer differs from the backup, and a
+table that would end at 0x7FBB or above. Keep tables and backups in `hardware/vendor/` (not in
+git): they carry the serial number.
+
+**The setup table** (EEPROM; its start is at word 0x7FFF, 0x7D55 on ZR3466):
+`[0x649C][?][n16][n32][ngui]`, then n16 words of (RAM address, value), n32 words of
+(address, low, high), ngui words of EasyMotion's own GUI data, and a checksum equal to the
+16-bit sum of all the words before it. At boot the firmware copies each value into RAM. The
+protocol and the decoded EasyMotion session are in `vendor/technosoft/decoded/`.
+
+What has been verified on ZR3466 (each with a power cycle, MER 0 and every entry in RAM):
+1. writing one word (pointer test);
+2. writing the drive's own table back (round trip; the whole EEPROM then compared unchanged);
+3. an edited value with its checksum;
+4. a longer table with entries the F515E format lacks (they loaded: the firmware uses F515K's
+   sin/cos addresses);
+5. a table without the GUI words (the firmware does not need them; maxmount leaves them out,
+   which frees room);
+6. the az setup (with nothing connected).
+
+Limits found:
+- **The firmware rewrites EEPROM 0x7FBB–0x7FBE at boot**, just below the ID block (0x7FBF): a
+  table must end below 0x7FBB.
+- Two 16-bit entries differ in RAM after boot by design: ICR gains bit 15 (interrupts on) and
+  FLAGUV is cleared.
+- **The firmware image cannot be changed:** an update goes through the drive's serial
+  bootloader with an encrypted Technosoft file. maxmount does not attempt it.
+
+Writing to RAM over serial also works (EasyMotion's command 0x9004): useful for trials, lost at
+the next power cycle.
 
 ## Wiring (both axes)
 
@@ -59,7 +127,8 @@ the values to enter, and this sheet collects them.
     readhead and REE2000 interpolator from a separate 5 V supply, with its ground tied to the
     drive's GND.
 - **Hall naming:** Aerotech's and Technosoft's names for phases and Halls differ. Do not try to
-  match them by hand: the Hall configuration test finds the mapping.
+  match them by hand: find the mapping from the Hall states against the encoder (HALLCASE, see
+  az's commutation).
 
 ## az: Aerotech ADRT150-115 (direct drive)
 
@@ -74,23 +143,59 @@ the values to enter, and this sheet collects them.
 | Continuous / peak current | 3.8 A / 15.2 A (peak values) | ADRT manual; archive `In` / `ImaxM` |
 | **Usable peak at 48 V** | **about 9.4 A (≈ 7 N·m)**: the bus, not the motor, limits it | √3 × 2.8 Ω × I ≤ ~46 V; less with hot windings |
 | Speed at 48 V | about 500 rpm with no load (back-EMF 90.7 V per 1000 rpm, line-line); torque falls linearly to it | ADRT manual |
-| Current limit | 3.8 A, as the archive's `MAX_CURRENT` | raise later as far as ~9.5 A with the I²t protection set; more buys nothing at 48 V |
+| Current limit | 3.8 A continuous; the setup keeps the CAN setup's 11.4 A over-current trip and motor i²t | as far as ~9.5 A peak is usable at 48 V; more buys nothing |
 | Feedback #1 (motor = load) | analog sin/cos, 1 Vpp | ADRT encoder; archive used 11,840 lines (check the stage label) |
 | Halls | digital Halls on J2 (open collector, 5 V) | ADRT manual, Table 3-4 |
 | Motor temperature | J3 Temp Mot | ADRT thermistor is a switch (0 = OK, 1 = over-temperature): set it up as a PTC/switch |
 | Total inertia (for tuning) | 0.544 kg·m² | archive `Jt`, measured with the old payload |
 
-**Commutation:** sinusoidal, **start with Halls**. At power-up the drive commutates from the
-Hall sector (±30° electrical), with no motion, and switches to the encoder angle at the first
-Hall transition. This replaces the motion-based phasing that was unreliable without Halls.
+**The az setup** (`build_bxcat_setup.py` from `maxmount_az_notched`; table
+`vendor/technosoft/az_setup_ZR3466.json`, review in its `.md`, 425 words):
+- **Loop timing back to the factory's:** PWM 20 kHz, current loop 10 kHz, slow loop 1 ms
+  (PWMPER 2250, CLPER 2, SLPER 20). It equals the CAN setup's, so the tuned current, speed and
+  position gains carry over unchanged. The previous owner had 40 kHz.
+- **Motor, encoder and protections from the CAN setup:** MECRESL 47,360 (11,840 lines × 4),
+  ENC2THL for 9 pole pairs, ENCRES 11,840, sin/cos interpolation SINCOS_FRACT 8 (about
+  12,124,160 counts per revolution: check), over-current 11.4 A, the motor i²t, ERRMAX and
+  SERRMAX.
+- **Registers** (decoded from the TML register manual): SCR 0xA102 (PMSM, sin/cos, drive
+  temperature sensor); ACR 0x0700 (position, speed and torque control; no automatic start); OSR
+  0x6086 (third-harmonic PWM with dead-time and Vdc compensation, a/b start, current offset
+  detection); PCR 0x00BB (drive and motor i²t, over/under-voltage, drive temperature and
+  over-current protections). ASR 0x0102 is from the CAN setup and not in the manual.
+- **Sin/cos calibration** at the factory values (offsets 0x7FF0, gains 0xFFFF): measure this
+  drive's.
+- **Brake on** (see *Brake* below).
+- The drive's own values for its hardware: voltage and temperature limits, dead time, analog
+  inputs, I/O map (the factory one), CoE units (positions in counts).
 
-**Tests, in order:**
-1. motor phase connection;
-2. Hall configuration detection (the archive found Hall case 8 with the CAN wiring; expect a new
-   value);
-3. encoder resolution and direction (or sin/cos gain and offset detection);
-4. current controller tuning;
-5. inertia identification, with the C8 mounted.
+**Commutation: a/b start for now, Halls later.** The setup starts with the a/b method (OSR
+PMSMST 001; MAX_CURRENT 3.8 A, REF_INC 0.61 A/s, TIME_LIMIT 3.5 s from the CAN setup): at the
+first enable after power-up it **moves az up to about 20°** (half an electrical turn) to find
+the rotor angle. Keep the axis clear then. The Halls are not wired yet. To start on them
+instead (no motion), wire them to J2 and then:
+- set OSR to 0x608A (PMSMST 010);
+- find HALLCASE (0x0259): turn az by hand with the brake released and log the Hall state
+  (HALL, 0x0227) against the encoder; try candidates in RAM until the drive's Hall angle
+  (POS_HALL, 0xB929) tracks the encoder the right way;
+- measure Pos_Hall_Offset (0xAF2E) once with a low, fixed current that aligns the rotor;
+- add both to the table (they are not in the F515E format; there is room).
+
+**Order of work on the bench (az):**
+1. Write the az setup, power-cycle, `verify`.
+2. **Brake** (motor phases disconnected): Drives → Brake → Release / Engage, and listen.
+3. **Encoder only** (no motor phases): release the brake, turn az by hand, and check the counts
+   per revolution, the direction, and the reference mark on Z1±; record the raw sin/cos levels
+   (CoE 0x208B / 0x208C; list them in the descriptor's `service_sdo` to read them through
+   mount-rt) to set this drive's sin/cos offsets and gains.
+4. `slaveinfo eth0 -sdo`: are the touch probe objects (0x60B8–0x60BC) and 0x2102 there? Add
+   them to the BX-CAT descriptor's PDOs.
+5. Erase the previous owner's TML program (0x4000–0x40AF).
+6. **Motor connected, reduced limits first** (`--set` on IMAXS / IMAXP): the a/b start, then
+   the current loop and small moves; then the tuned limits.
+7. Set `counts_per_rev`, home az (give an approximate az the first time), then inertia
+   identification with the C8 mounted and **Frequency response → Design**, which also tests
+   the BiQuad notches.
 
 **Control (starting point):**
 - speed loop and position loop, at the 1 ms slow loop;
@@ -116,7 +221,7 @@ whose mode hides under it.
 | Inductance, phase-phase | 0.92 mH (identified 0.75 mH) | Hudson manual; archive `L_line` |
 | Rotor inertia | 4.8e-6 kg·m² | archive `Jm` (not in the manual) |
 | Peak current | 10 A, as in the archive's `ImaxM` | archive. At 48 V the bus is no limit: 0.62 Ω, about 3900 rpm with no load (11.65 V peak per 1000 rpm), about 790 rpm at the load |
-| Current limit | 4 A, as the archive's `MAX_CURRENT` | |
+| Start current | 4 A, as the archive's `MAX_CURRENT` (a/b initial positioning, if used) | |
 | Connector limit | the Molex Mini-Fit Jr limits continuous current to 10 A rms | Hudson manual |
 | Transmission | 5 motor revolutions : 1 load revolution | archive |
 | Motor encoder | 4000 lines (16,000 counts), differential A/B; index single-ended | Hudson manual (ENC I comes from a 74HC14) |
@@ -127,8 +232,8 @@ Hudson pigtail (Molex Mini-Fit Jr, 16 positions) → iPOS:
 
 | Pin | Hudson signal | iPOS |
 |---|---|---|
-| 9, 10, 11 | PHASE R, PHASE S, PHASE T | J2 A, B, C. Order: the phase connection and Hall tests check it |
-| 3 / 4 / 5 | COMM S-T / R-S / T-R | J2 Hall 1–3, any order: the Hall configuration test finds it |
+| 9, 10, 11 | PHASE R, PHASE S, PHASE T | J2 A, B, C. Order: checked when the Hall case is found (the Hall sequence against the encoder) |
+| 3 / 4 / 5 | COMM S-T / R-S / T-R | J2 Hall 1–3, any order: HALLCASE takes care of it |
 | 12 / 7 | +5 V IN / GND | J2 or J3 +5 V and GND (180 mA) |
 | 15, 8 / 14, 16 / 13 | ENC A, A~ / ENC B, B~ / ENC I | J3 A1±, B1±, Z1+. The index is single-ended: with differential A/B, check how the drive wants Z1−, or leave the index unused |
 | 1, 6 | phase and logic cable drains | shield / PE, as in the iPOS manual |
@@ -142,14 +247,19 @@ other way, swap A and A~.
 - load encoder on **J4 (Feedback #2)**;
 - dual loop: the motor encoder for commutation, position on the load.
 
-This keeps the commutation sensors together. It is the reverse of the CAN setup, so confirm in
-EasyMotion that a Hall start works with the motor encoder on the feedback you choose.
+This keeps the commutation sensors together. It is the reverse of the CAN setup, so check that
+a Hall start works with the motor encoder on the feedback you choose.
 
-**Commutation:** sinusoidal, **start with Halls**, as for az. The Hudson has Halls, so no
-motion-based phasing is needed. Six-step (Hall-only) commutation also works with a Hudson, but
+**Setup:** as for az, without EasyMotion: back up the second drive (`--full`), build its table
+from `maxmount_el_celestron` with `build_bxcat_setup.py` (its rules are written for az: review
+the feedback, dual-loop and register entries for el first), then the same tests. The Hall start
+needs HALLCASE and Pos_Hall_Offset as described for az.
+
+**Commutation:** sinusoidal, **start with Halls**. The Hudson has Halls, so no motion-based
+phasing is needed. Six-step (Hall-only) commutation also works with a Hudson, but
 gives more torque ripple; use the encoder-based sinusoidal mode.
 
-**Tests:** as for az, plus the load encoder's resolution and direction (the transmission sign
+**Checks:** as for az, plus the load encoder's resolution and direction (the transmission sign
 must make motor and load agree).
 
 **Control: the inertia ratio decides the structure.**
@@ -176,13 +286,18 @@ them. The CoE manual does not list the variables' addresses: they depend on the 
 descriptor `config/drives/technosoft_ipos4808_bx_cat*.yaml` (`memory:`) carries the addresses
 of the BX-CAT firmware F515K, taken from its variable table
 (`hardware/easymotion/bx-cat-f515k/`, from an EasyMotion Studio II project of a factory-set
-drive), with `verified: false`, which allows reading only. To verify them on the drive:
+drive), with `verified: false`, which allows reading only. On F6CBI the gain addresses are
+confirmed by the drive's own setup table (above); the BiQuad addresses are not, and the filters
+themselves may be missing from this firmware. To verify them on the drive:
 - With mount-rt running, use **Drives → Frequency response → Read drive filters** for each axis.
   A drive with its factory setup shows one speed-reference filter (BQ1, a 400 Hz low-pass,
   Q 0.707), no current-reference filters, and gains KPP 24046, KIP 19237, KPS 26717, KIS 32061
   (0x5DEE, 0x4B25, 0x685D, 0x7D3D). A configured drive shows its setup's filters and gains
-  instead (compare with EasyMotion). Garbage, unstable filters or an implausible count mean the
-  addresses differ.
+  instead (compare with the setup's review file). Garbage, unstable filters or an implausible
+  count mean the addresses differ. The az setup has no BiQuads (the F515E format has none):
+  its filters read zero until mount-rt writes some.
+- Then load a notch and measure (Frequency response): a dip at the notch shows the filters run.
+  If they do not, the notches go in mount-rt's command path instead.
 - If it agrees, set `verified: true` in both BX-CAT descriptors.
 
 The BiQuads BQ1..BQ10 are shared: `SPDREF_BQ_INI` (0x080C) of them filter the speed reference,
