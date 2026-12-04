@@ -24,6 +24,7 @@ struct Cia402Outputs {
     std::int32_t target_position = 0;   // 0x607A, drive position units
     std::int32_t velocity_offset = 0;   // 0x60B1, drive velocity units (feedforward)
     std::int16_t torque_offset = 0;     // 0x60B2, per mille of rated torque (feedforward)
+    std::uint16_t touch_probe_function = 0;  // 0x60B8 (bit 6, Technosoft: limit switches off)
 };
 
 // Drive -> master (TxPDO).
@@ -37,7 +38,25 @@ struct Cia402Inputs {
     std::uint16_t error_code = 0;       // 0x603F
     std::int32_t following_error = 0;   // 0x60F4
     std::uint32_t digital_inputs = 0;   // 0x60FD (limit and home switches in bits 0-2)
+    std::uint16_t touch_probe_status = 0;  // 0x60B9
+    std::int32_t touch_probe_1 = 0;     // 0x60BA: position at touch probe 1's positive edge
+    std::int32_t touch_probe_2 = 0;     // 0x60BC: position at touch probe 2's positive edge
 };
+
+// Touch probe (CiA 402 0x60B8 / 0x60B9; Technosoft: probe 1's input is LSP, probe 2's LSN,
+// either may use the encoder's zero impulse instead; the first event is latched).
+namespace touch_probe {
+inline constexpr std::uint16_t kEnable1 = 1u << 0;
+inline constexpr std::uint16_t kZeroImpulse1 = 1u << 2;     // source: zero impulse (else LSP)
+inline constexpr std::uint16_t kPositiveEdge1 = 1u << 4;
+inline constexpr std::uint16_t kLimitSwitchesOff = 1u << 6; // Technosoft: no quick stop on LSP/LSN
+inline constexpr std::uint16_t kEnable2 = 1u << 8;
+inline constexpr std::uint16_t kZeroImpulse2 = 1u << 10;    // source: zero impulse (else LSN)
+inline constexpr std::uint16_t kPositiveEdge2 = 1u << 12;
+// 0x60B9
+inline constexpr std::uint16_t kStored1 = 1u << 1;  // 0x60BA holds a new value
+inline constexpr std::uint16_t kStored2 = 1u << 9;  // 0x60BC holds a new value
+}  // namespace touch_probe
 
 struct FieldbusStats {
     std::uint64_t cycles = 0;

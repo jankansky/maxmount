@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "maxmount/config/drive_descriptor_yaml.hpp"
+#include "maxmount/config/position_store.hpp"
 #include "maxmount/config/system_config.hpp"
 #include "maxmount/core/controller.hpp"
 #include "maxmount/core/realtime.hpp"
@@ -68,6 +69,7 @@ struct Options {
     std::optional<double> jog_by_deg, jog_vel_deg_s, jog_acc_deg_s2;
     bool yes = false;
     bool no_zenoh = false;
+    std::string state_dir;  // homed-axis positions (PositionStore); empty = the default
     // ad-hoc EtherCAT monitor without a system file
     std::string soem_interface, descriptor_path;
     int drives = 1;
@@ -92,6 +94,7 @@ void usage() {
         "  --period-us N         override the cycle period\n"
         "  --rt-prio P           override SCHED_FIFO priority (0 = none)\n"
         "  --rt-cpu C            override the CPU the RT thread is pinned to\n"
+        "  --state-dir DIR       where homed-axis positions are kept (default ~/.local/state/maxmount)\n"
         "ad-hoc EtherCAT monitor without a system file:\n"
         "  --soem IFNAME --descriptor FILE [--drives N]");
 }
@@ -131,6 +134,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--demo") o.mode = Mode::Demo;
         else if (a == "--serve") o.mode = Mode::Serve;
         else if (a == "--no-zenoh") o.no_zenoh = true;
+        else if (a == "--state-dir") o.state_dir = next();
         else if (a == "--jog") { o.mode = Mode::Jog; o.jog_axis = next(); }
         else if (a == "--by") o.jog_by_deg = num();
         else if (a == "--vel") o.jog_vel_deg_s = num();
@@ -227,6 +231,22 @@ public:
         ControllerConfig cc;
         cc.command_lead_ns = sys_.command_lead;
         controller_ = std::make_unique<Controller>(*bus_, axes, cc);
+        // The last position of each homed axis: the hint for homing on a reference mark.
+        if (std::any_of(sys_.axes.begin(), sys_.axes.end(), [](const config::AxisEntry& a) {
+                return a.axis.homing.configured;
+            })) {
+            positions_ = std::make_unique<config::PositionStore>(opt_.state_dir, sys_.name);
+            for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
+                if (!sys_.axes[i].axis.homing.configured) continue;
+                const auto hint = positions_->load(sys_.axes[i].axis.name);
+                if (!hint) continue;
+                Command c{CommandType::SetHomeHint, static_cast<std::uint8_t>(i), {}};
+                c.hint_rad = *hint;
+                controller_->post(c);
+                std::printf("%s: last homed position %.4f deg (%s)\n", sys_.axes[i].axis.name.c_str(), *hint / kDeg,
+                            positions_->path(sys_.axes[i].axis.name).c_str());
+            }
+        }
         start_rt_thread();
         // Keep this thread, and the Zenoh threads it starts, off the real-time core.
         if (!avoid_cpu(sys_.rt_cpu)) std::printf("note: could not move non-RT threads off CPU %d\n", sys_.rt_cpu);
@@ -319,6 +339,7 @@ private:
             auto simbus = std::make_unique<sim::SimFieldbus>(sys_.axes.size(), dt());
             for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
                 if (sys_.axes[i].has_sim) simbus->set_plant(i, sys_.axes[i].sim);
+                simbus->set_sensors(i, sys_.axes[i].sim_sensors);
             }
             bus_ = std::move(simbus);
             bus_->start();
@@ -350,6 +371,7 @@ private:
         for (std::size_t i = 0, k = 0; i < sys_.axes.size(); ++i) {
             if (!sys_.axes[i].simulated) continue;
             if (sys_.axes[i].has_sim) simbus->set_plant(k, sys_.axes[i].sim);
+            simbus->set_sensors(k, sys_.axes[i].sim_sensors);
             std::printf("axis '%s' is simulated\n", sys_.axes[i].axis.name.c_str());
             ++k;
         }
@@ -402,7 +424,22 @@ private:
         o.reject_reason = "mount-rt is not in serve mode";
         // Runs on a Zenoh thread: reads only immutable configuration and the sample passed in.
         o.validate = [this](const Command& c, const TelemetrySample& last) -> std::string {
-            if (c.type != CommandType::Enable) return {};
+            if (c.type == CommandType::Home) {
+                if (c.axis >= sys_.axes.size()) return "Home: no such axis";
+                const HomingConfig& h = sys_.axes[c.axis].axis.homing;
+                if (!h.configured) {
+                    return "axis '" + sys_.axes[c.axis].axis.name + "' has no homing section";
+                }
+                if (last.axes[c.axis].homing != HomingState::Idle) return "already homing";
+                if (!h.flag && std::isnan(c.hint_rad) && !(last.axes[c.axis].flags & axis_flags::Homed) &&
+                    std::isnan(last.axes[c.axis].home_hint)) {
+                    return "axis '" + sys_.axes[c.axis].axis.name +
+                           "' has no saved position: give its approximate position (within " +
+                           std::to_string(static_cast<int>(h.hint_tolerance / kDeg)) + " deg)";
+                }
+            } else if (c.type != CommandType::Enable) {
+                return {};
+            }
             if (last.tripped) return "following-error trip latched; send FaultReset first";
             for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
                 if (c.axis != kAllAxes && c.axis != i) continue;
@@ -486,6 +523,19 @@ private:
                     max_err_[i] = std::max(max_err_[i], std::abs(s->axes[i].act_pos - prev_cmd_[i]));
                 }
                 prev_cmd_[i] = s->axes[i].cmd_pos;
+            }
+            if (positions_) {
+                for (std::size_t i = 0; i < s->n_axes; ++i) {
+                    const AxisTelemetry& a = s->axes[i];
+                    const bool moving = a.cmd_vel != 0.0 || a.state == cia402::State::OperationEnabled;
+                    if (!positions_->update(sys_.axes[i].axis.name, a.act_pos, (a.flags & axis_flags::Homed) != 0,
+                                            moving, s->t) &&
+                        !position_warned_) {
+                        position_warned_ = true;
+                        std::printf("!! could not save the homed position to %s\n",
+                                    positions_->path(sys_.axes[i].axis.name).c_str());
+                    }
+                }
             }
             last_ = *s;
             have_telemetry_ = true;
@@ -791,6 +841,8 @@ private:
 
     std::unique_ptr<Fieldbus> bus_;
     std::unique_ptr<Controller> controller_;
+    std::unique_ptr<config::PositionStore> positions_;
+    bool position_warned_ = false;
     std::unique_ptr<CyclicLoop> loop_;
     std::thread rt_thread_;
     std::atomic<bool> rt_stop_{false};

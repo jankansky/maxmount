@@ -38,6 +38,13 @@ void SimCia402Drive::decelerate(double dt_s) noexcept {
 }
 
 void SimCia402Drive::step(const Cia402Outputs& out, double dt_s) noexcept {
+    const double before = pos_;
+    struct Sense {  // runs on every exit path, after the position has moved
+        SimCia402Drive& d;
+        double before;
+        std::uint16_t probe;
+        ~Sense() { d.sense(before, d.pos_, probe); }
+    } sense_on_exit{*this, before, out.touch_probe_function};
     const bool reset_edge = (out.controlword & cia402::cw::FaultReset) != 0 &&
                             (prev_controlword_ & cia402::cw::FaultReset) == 0;
     prev_controlword_ = out.controlword;
@@ -133,6 +140,58 @@ void SimCia402Drive::step(const Cia402Outputs& out, double dt_s) noexcept {
     }
 
     publish(out.mode);
+}
+
+// Flag input and touch probes for a move from `from` to `to` (counts) during this cycle.
+void SimCia402Drive::sense(double from, double to, std::uint16_t fn) noexcept {
+    namespace tp = touch_probe;
+    const SimSensorParams& s = sensors_;
+    const auto flag_active = [&](double p) { return s.active_side >= 0 ? p >= s.flag_edge : p < s.flag_edge; };
+    const auto level = [&](double p) { return flag_active(p) == s.active_high; };  // input signal high
+    if (s.flag) {
+        const std::uint32_t bit = 1u << s.input_bit;
+        in_.digital_inputs = level(to) ? (in_.digital_inputs | bit) : (in_.digital_inputs & ~bit);
+    }
+
+    // Arming (enable 0 -> 1) clears what a probe stored; switching it off clears its status.
+    std::uint16_t st = in_.touch_probe_status;
+    const auto arm = [&](std::uint16_t en, std::uint16_t stored) {
+        if (!(fn & en)) st &= static_cast<std::uint16_t>(~(en | stored));
+        else if (!(prev_probe_ & en)) st = static_cast<std::uint16_t>((st | en) & ~stored);
+    };
+    arm(tp::kEnable1, tp::kStored1);
+    arm(tp::kEnable2, tp::kStored2);
+    prev_probe_ = fn;
+
+    // A rising edge of the probe's source between from and to: the flag edge if it is wired to
+    // LSP / LSN, or the first reference mark crossed.
+    const auto rising_at = [&](bool zero_impulse, double& at) -> bool {
+        if (from == to) return false;
+        if (zero_impulse) {
+            if (s.index_period <= 0) return false;
+            const double lo = std::min(from, to), hi = std::max(from, to);
+            const double k0 = std::ceil((lo - s.index_phase) / s.index_period);
+            const double k1 = std::floor((hi - s.index_phase) / s.index_period);
+            if (k0 > k1) return false;
+            at = s.index_phase + (to > from ? k0 : k1) * s.index_period;
+            return true;
+        }
+        if (!s.flag || !s.flag_on_lsp) return false;
+        if (level(from) || !level(to)) return false;
+        at = s.flag_edge;
+        return true;
+    };
+    const auto capture = [&](std::uint16_t en, std::uint16_t zi, std::uint16_t pos_edge, std::uint16_t stored,
+                             std::int32_t& value) {
+        double at = 0.0;
+        if ((fn & en) && (fn & pos_edge) && !(st & stored) && rising_at((fn & zi) != 0, at)) {
+            value = static_cast<std::int32_t>(static_cast<std::int64_t>(std::llround(at)) & 0xFFFFFFFF);
+            st |= stored;
+        }
+    };
+    capture(tp::kEnable1, tp::kZeroImpulse1, tp::kPositiveEdge1, tp::kStored1, in_.touch_probe_1);
+    capture(tp::kEnable2, tp::kZeroImpulse2, tp::kPositiveEdge2, tp::kStored2, in_.touch_probe_2);
+    in_.touch_probe_status = st;
 }
 
 void SimCia402Drive::publish(std::int8_t mode) noexcept {

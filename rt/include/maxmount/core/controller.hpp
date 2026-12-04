@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -31,6 +32,30 @@ enum class CommandType : std::uint8_t {
     PushPoint,        // append point to axis
     Excite,           // axis = index: add a multisine to the axis's command (system identification)
     StopExcitation,   // axis = index or kAllAxes
+    Home,             // axis = index: enable it and home it (axes[].homing); hint_rad optional
+    SetHomeHint,      // axis = index: the axis position before homing, e.g. saved at the last run
+};
+
+// Homing progress (AxisTelemetry.homing).
+enum class HomingState : std::uint8_t {
+    Idle,       // never homed, or the last homing finished (see HomingResult)
+    Starting,   // waiting for Operation Enabled
+    Seek,       // fast search for the flag edge
+    BackOff,    // to the inactive side of the edge
+    Approach,   // slowly into the flag from the inactive side
+    SeekIndex,  // slowly on to the first reference mark
+    Stopping,   // decelerating after the reference was found (or before giving up)
+};
+
+enum class HomingResult : std::uint8_t {
+    None,           // not homed yet
+    Homed,          // the axis frame is set from the home reference
+    Aborted,        // disable, quick stop, fault or trip during homing
+    FlagNotFound,   // no flag edge within max_travel (or where the search found it before)
+    IndexNotFound,  // no reference mark within index_max_travel
+    NotConfigured,  // the axis has no homing section
+    NoHint,         // mark only: no position hint (none saved, none given)
+    HintMismatch,   // mark only: the mark is not where the hint puts it (the axis moved?)
 };
 
 struct Command {
@@ -38,6 +63,7 @@ struct Command {
     std::uint8_t axis = 0;
     TrajPoint point{};
     ExcitationSpec excitation{};  // Excite
+    double hint_rad = std::numeric_limits<double>::quiet_NaN();  // Home, SetHomeHint
 };
 
 namespace axis_flags {
@@ -47,6 +73,8 @@ inline constexpr std::uint8_t Holding = 1u << 2;
 inline constexpr std::uint8_t BeforeStart = 1u << 3;
 inline constexpr std::uint8_t FollowingErrorTrip = 1u << 4;  // this axis caused the trip
 inline constexpr std::uint8_t Exciting = 1u << 5;            // a multisine is being added
+inline constexpr std::uint8_t Homing = 1u << 6;              // homing in progress
+inline constexpr std::uint8_t Homed = 1u << 7;               // the axis frame comes from homing
 }  // namespace axis_flags
 
 struct AxisTelemetry {
@@ -62,6 +90,10 @@ struct AxisTelemetry {
     std::int32_t motor_position = 0;   // raw motor encoder (0x2088), if mapped
     std::int32_t velocity_actual = 0;  // raw 0x606C, if mapped
     std::int16_t torque_actual = 0;    // raw 0x6077, if mapped
+    HomingState homing = HomingState::Idle;
+    HomingResult homing_result = HomingResult::None;
+    double home_offset = 0.0;          // rad added to the configured frame by homing
+    double home_hint = std::numeric_limits<double>::quiet_NaN();  // saved hint (mark-only homing)
     cia402::State state = cia402::State::Unknown;
     std::uint8_t flags = 0;
     std::uint32_t buffered = 0;
@@ -112,9 +144,32 @@ private:
         Multisine excitation;
         bool excite_pending = false;
         ExcitationSpec excite_spec{};
+        // Homing (see home_cycle). home_offset shifts the configured frame once homed.
+        double home_offset = 0.0;
+        HomingState homing = HomingState::Idle;
+        HomingResult homing_result = HomingResult::None;
+        HomingResult homing_pending = HomingResult::None;  // the result once Stopping ends
+        MotionLimiter home_limiter;
+        double home_start = 0.0;
+        double home_edge = 0.0;      // coarse edge (Seek), then the precise one (Approach)
+        double home_target = 0.0;    // BackOff target
+        double home_ref = 0.0;       // the home reference, in the frame before homing
+        double home_dir = 0.0;       // Seek direction (+1 / -1)
+        double home_true = 0.0;      // the reference's axis angle once homed
+        double home_expected = 0.0;  // mark only: predicted travel from the start to the mark
+        double hint_saved = std::numeric_limits<double>::quiet_NaN();
+        double hint_cmd = std::numeric_limits<double>::quiet_NaN();
+        bool homed = false;          // home_offset comes from a successful homing
+        std::uint16_t probe = 0;     // 0x60B8 probe bits sent this cycle
+        bool probe_ready = false;    // the probe was seen switched off, so it can be armed afresh
     };
 
     void apply(const Command& c) noexcept;
+    // One cycle of homing for an axis under position control; returns the command.
+    LimiterOutput home_cycle(AxisRuntime& ax, const Cia402Inputs& in, std::int64_t counts, double act,
+                             double dt) noexcept;
+    void abort_homing(AxisRuntime& ax) noexcept;
+    LimiterOutput start_mark_only(AxisRuntime& ax, double act, double dt) noexcept;
     static double to_axis(const AxisRuntime& ax, std::int64_t counts) noexcept;
     static std::int32_t to_counts(const AxisRuntime& ax, double rad) noexcept;
     static std::int32_t to_velocity_units(const AxisRuntime& ax, double rad_s) noexcept;

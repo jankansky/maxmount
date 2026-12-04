@@ -490,6 +490,8 @@ def _axes_info(doc: dict, drives_dir: Path) -> list[dict]:
             "motor_counts_per_rev": a.get("motor_counts_per_rev"),
             "torque_nm_per_unit": a.get("torque_nm_per_unit"),
             "sim": a.get("sim"),
+            # Homing to a flag (mount-rt, axes[].homing): the GUI offers Home when set.
+            "homing": a.get("homing") if isinstance(a.get("homing"), dict) else None,
             "vendor": "", "model": "", "error_register": None, "memory": None, "service_sdo": False,
         }
         try:

@@ -24,7 +24,8 @@ const SW_BITS = [
 ];
 
 // Controller flags from mount-rt.
-const FLAGS = [[0, 'limited'], [1, 'starved'], [2, 'holding'], [3, 'before start'], [4, 'FE trip'], [5, 'exciting']];
+const FLAGS = [[0, 'limited'], [1, 'starved'], [2, 'holding'], [3, 'before start'], [4, 'FE trip'], [5, 'exciting'],
+  [6, 'homing'], [7, 'homed']];
 
 // 0x60FD digital inputs: bits 0-2 are standard; 16-31 are manufacturer-specific.
 const DI_BITS = [[0, 'neg. limit'], [1, 'pos. limit'], [2, 'home']];
@@ -170,6 +171,7 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
   const badge = state === 'OPERATION_ENABLED' ? 'ok' : state === 'FAULT' || state === 'FAULT_REACTION_ACTIVE' ? 'bad' : state === 'QUICK_STOP_ACTIVE' ? 'warn' : '';
   const svcBusy = !!status && ['SERVICE_STATE_WAITING', 'SERVICE_STATE_SLEWING', 'SERVICE_STATE_TRACKING'].includes(status.state) && status.target_kind !== 'jog';
   const di = a?.di ?? 0;
+  const [hint, setHint] = useState('');
   return html`<section class="panel axis" aria-label=${`Axis ${cfg.name}`}>
     <div class="head">
       <div><span class="axisname">${cfg.name}</span> <span class="small">${cfg.vendor} ${cfg.model} · ${cfg.simulated && hello?.backend !== 'sim' ? 'simulated' : `bus ${cfg.bus_position ?? '—'}`}</span></div>
@@ -215,6 +217,26 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
           <button class="btn" disabled=${!a || !enabled} onClick=${() => send('disable', { axis: cfg.name })}>Disable</button>
         </div>
         <span class="small">Enable holds the current position. Disable decelerates to rest first.</span>
+        ${cfg.homing && html`
+          <h3>Homing</h3>
+          <div class="grid2">
+            <button class="btn" disabled=${!a || !cfg.commissioned || (a.homing && a.homing !== 'idle')}
+              onClick=${() => send('home', hint === '' ? { axis: cfg.name } : { axis: cfg.name, hint_deg: Number(hint) })}
+              title=${cfg.homing.flag === 'none'
+                ? 'enable, find the reference mark nearest the saved (or given) position, and set the axis frame'
+                : `enable, find the flag edge${cfg.homing.index ? ' and the next reference mark' : ''}, and set the axis frame`}>Home</button>
+            <span class="mono small">${!a ? '—' : a.homing !== 'idle' ? a.homing + '…' : (a.homing_result || 'not homed')}
+              ${a && bit(a.flags, 7) ? ` · offset ${f(a.home_offset_deg, 4)}°` : ''}</span>
+          </div>
+          ${cfg.homing.flag === 'none' ? html`
+            <div class="kv mono">
+              <span class="k">Saved position</span><span class="v">${a?.home_hint_deg != null ? f(a.home_hint_deg, 3) + '°' : html`<span class="warn">none</span>`}</span>
+            </div>
+            <label class="small">Approximate ${cfg.name} now (°), if no position is saved or the axis was moved:
+              <input class="mono" type="number" step="1" value=${hint} onInput=${(e) => setHint(e.target.value)} placeholder="saved" style="width:6em" /></label>
+            <span class="small">Heads for the reference mark nearest that position and fails if the mark is more than
+              ${cfg.homing.hint_tolerance_deg ?? 10}° from where expected. Disable aborts.</span>`
+          : html`<span class="small">Moves up to ${cfg.homing.max_travel_deg}° to find the flag. Disable aborts.</span>`}`}
         <h3>Configuration</h3>
         <div class="kv mono">
           <span class="k">counts/rev</span><span class="v">${cfg.counts_per_rev ?? html`<span class="warn">not set</span>`}</span>

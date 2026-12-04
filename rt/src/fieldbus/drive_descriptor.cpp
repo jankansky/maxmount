@@ -24,7 +24,8 @@ bool is_output_field(PdoField f) noexcept {
         case PdoField::Mode:
         case PdoField::TargetPosition:
         case PdoField::VelocityOffset:
-        case PdoField::TorqueOffset: return true;
+        case PdoField::TorqueOffset:
+        case PdoField::TouchProbeFunction: return true;
         default: return false;
     }
 }
@@ -39,7 +40,10 @@ bool is_input_field(PdoField f) noexcept {
         case PdoField::MotorPosition:
         case PdoField::ErrorCode:
         case PdoField::FollowingError:
-        case PdoField::DigitalInputs: return true;
+        case PdoField::DigitalInputs:
+        case PdoField::TouchProbeStatus:
+        case PdoField::TouchProbe1:
+        case PdoField::TouchProbe2: return true;
         default: return false;
     }
 }
@@ -201,6 +205,7 @@ void PdoCodec::encode(const Cia402Outputs& out, std::uint8_t* dst) const noexcep
             case PdoField::TargetPosition: v = out.target_position; break;
             case PdoField::VelocityOffset: v = out.velocity_offset; break;
             case PdoField::TorqueOffset: v = out.torque_offset; break;
+            case PdoField::TouchProbeFunction: v = out.touch_probe_function; break;
             default: v = 0; break;  // unused or padding entries are sent as zero
         }
         write_le(dst + s.offset, static_cast<std::uint64_t>(v), size_of(s.type));
@@ -220,6 +225,9 @@ void PdoCodec::decode(const std::uint8_t* src, Cia402Inputs& in) const noexcept 
             case PdoField::ErrorCode: in.error_code = static_cast<std::uint16_t>(v); break;
             case PdoField::FollowingError: in.following_error = static_cast<std::int32_t>(v); break;
             case PdoField::DigitalInputs: in.digital_inputs = static_cast<std::uint32_t>(v); break;
+            case PdoField::TouchProbeStatus: in.touch_probe_status = static_cast<std::uint16_t>(v); break;
+            case PdoField::TouchProbe1: in.touch_probe_1 = static_cast<std::int32_t>(v); break;
+            case PdoField::TouchProbe2: in.touch_probe_2 = static_cast<std::int32_t>(v); break;
             default: break;
         }
     }

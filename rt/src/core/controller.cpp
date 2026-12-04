@@ -26,11 +26,12 @@ Controller::Controller(Fieldbus& bus, std::vector<AxisConfig> axes, ControllerCo
 }
 
 double Controller::to_axis(const AxisRuntime& ax, std::int64_t counts) noexcept {
-    return static_cast<double>(counts) / ax.cfg.counts_per_rad + ax.cfg.offset_rad;
+    return static_cast<double>(counts) / ax.cfg.counts_per_rad + ax.cfg.offset_rad + ax.home_offset;
 }
 
 std::int32_t Controller::to_counts(const AxisRuntime& ax, double rad) noexcept {
-    const auto counts = static_cast<std::int64_t>(std::llround((rad - ax.cfg.offset_rad) * ax.cfg.counts_per_rad));
+    const auto counts = static_cast<std::int64_t>(
+        std::llround((rad - ax.cfg.offset_rad - ax.home_offset) * ax.cfg.counts_per_rad));
     // The drive's 32-bit position wraps modulo 2^32, consistent with PositionUnwrapper.
     return static_cast<std::int32_t>(static_cast<std::uint32_t>(counts & 0xFFFFFFFF));
 }
@@ -41,6 +42,13 @@ std::int32_t Controller::to_velocity_units(const AxisRuntime& ax, double rad_s) 
     constexpr double lo = std::numeric_limits<std::int32_t>::min();
     constexpr double hi = std::numeric_limits<std::int32_t>::max();
     return static_cast<std::int32_t>(std::llround(std::clamp(v, lo, hi)));
+}
+
+void Controller::abort_homing(AxisRuntime& ax) noexcept {
+    if (ax.homing == HomingState::Idle) return;
+    ax.homing = HomingState::Idle;
+    ax.homing_result = HomingResult::Aborted;
+    ax.probe = 0;
 }
 
 void Controller::apply(const Command& c) noexcept {
@@ -57,7 +65,17 @@ void Controller::apply(const Command& c) noexcept {
             break;
         case CommandType::Disable:
             for (std::size_t i = 0; i < axes_.size(); ++i) {
-                if ((c.axis == kAllAxes || c.axis == i) && axes_[i].enabled) axes_[i].stopping = true;
+                if ((c.axis == kAllAxes || c.axis == i) && axes_[i].enabled) {
+                    axes_[i].stopping = true;
+                    AxisRuntime& ax = axes_[i];
+                    if (ax.homing == HomingState::Starting) {
+                        abort_homing(ax);
+                    } else if (ax.homing != HomingState::Idle && ax.homing != HomingState::Stopping) {
+                        ax.homing = HomingState::Stopping;  // decelerate, then give up
+                        ax.homing_pending = HomingResult::Aborted;
+                        ax.probe = 0;
+                    }
+                }
             }
             break;
         case CommandType::QuickStop:
@@ -65,6 +83,7 @@ void Controller::apply(const Command& c) noexcept {
             for (auto& ax : axes_) {
                 ax.enabled = false;
                 ax.stopping = false;
+                abort_homing(ax);
             }
             break;
         case CommandType::FaultReset:
@@ -96,7 +115,254 @@ void Controller::apply(const Command& c) noexcept {
                 }
             }
             break;
+        case CommandType::Home: {
+            if (c.axis >= axes_.size()) break;
+            AxisRuntime& ax = axes_[c.axis];
+            if (!ax.cfg.homing.configured) {
+                ax.homing_result = HomingResult::NotConfigured;
+                break;
+            }
+            if (trip_latched_ || ax.homing != HomingState::Idle) break;
+            quick_stop_ = false;
+            ax.enabled = true;
+            ax.stopping = false;
+            ax.traj.clear();
+            ax.excitation.stop();
+            ax.excite_pending = false;
+            ax.homing = HomingState::Starting;
+            ax.homing_pending = HomingResult::None;
+            ax.hint_cmd = c.hint_rad;
+            ax.probe = 0;
+            break;
+        }
+        case CommandType::SetHomeHint:
+            if (c.axis < axes_.size()) axes_[c.axis].hint_saved = c.hint_rad;
+            break;
     }
+}
+
+// Mark-only homing, first cycle: pick the mark from the hint and plan the search.
+LimiterOutput Controller::start_mark_only(AxisRuntime& ax, double act, double dt) noexcept {
+    constexpr double kTwoPi = 6.283185307179586;
+    const HomingConfig& h = ax.cfg.homing;
+    // The best hint: the operator's, else this run's own frame once homed, else the saved one.
+    double hint = ax.hint_cmd;
+    if (hint != hint) hint = ax.homed ? act : ax.hint_saved;
+    if (hint != hint) {
+        ax.homing = HomingState::Idle;
+        ax.homing_result = HomingResult::NoHint;
+        MotionLimiter hold(ax.cfg.limits);
+        hold.reset(act);
+        return hold.stop(dt);
+    }
+    // The marks are at home_pos + k turns: the one nearest the hint that lies within the soft
+    // limits (as the hint frame has them).
+    const double k0 = std::round((hint - h.home_pos) / kTwoPi);
+    double best = std::numeric_limits<double>::quiet_NaN();
+    for (double k = k0 - 1; k <= k0 + 1; k += 1) {
+        const double m = h.home_pos + k * kTwoPi;
+        if (m < ax.cfg.limits.min_pos || m > ax.cfg.limits.max_pos) continue;
+        if (best != best || std::abs(m - hint) < std::abs(best - hint)) best = m;
+    }
+    if (best != best) {
+        ax.homing = HomingState::Idle;
+        ax.homing_result = HomingResult::IndexNotFound;
+        MotionLimiter hold(ax.cfg.limits);
+        hold.reset(act);
+        return hold.stop(dt);
+    }
+    ax.home_true = best;
+    ax.home_dir = best >= hint ? 1.0 : -1.0;
+    ax.home_expected = std::abs(best - hint);
+    // Bounds: the search window around the prediction, and the back-off past the mark.
+    AxisLimits l = ax.cfg.limits;
+    const double reach = ax.home_expected + h.hint_tolerance + 2.0 * h.backoff;
+    l.min_pos = act - reach;
+    l.max_pos = act + reach;
+    l.max_vel = std::min(l.max_vel, std::max(h.fast_vel, h.slow_vel));
+    ax.home_limiter = MotionLimiter(l);
+    ax.home_limiter.reset(act);
+    ax.home_start = act;
+    ax.home_edge = std::numeric_limits<double>::quiet_NaN();
+    ax.probe = 0;
+    ax.probe_ready = false;
+    if (ax.home_expected < h.hint_tolerance) {
+        // The mark may be just behind: first back up to the start of the search window.
+        ax.home_target = act - ax.home_dir * (h.hint_tolerance - ax.home_expected);
+        ax.home_start = ax.home_target;
+        ax.home_expected = h.hint_tolerance;
+        ax.homing = HomingState::BackOff;
+    } else {
+        ax.homing = HomingState::Seek;
+    }
+    return ax.home_limiter.stop(dt);
+}
+
+// Homing, once per cycle while the axis is under position control. All positions are in the
+// frame before this homing; the frame moves only when the axis is at rest at the end.
+LimiterOutput Controller::home_cycle(AxisRuntime& ax, const Cia402Inputs& in, std::int64_t counts, double act,
+                                     double dt) noexcept {
+    namespace tp = touch_probe;
+    const HomingConfig& h = ax.cfg.homing;
+    const double s = h.active_side >= 0 ? 1.0 : -1.0;
+    const double a = h.approach_dir >= 0 ? 1.0 : -1.0;  // mark only
+    const bool flag = (((in.digital_inputs >> h.input_bit) & 1u) != 0) == h.active_high;
+    // A touch-probe position (the drive's raw 32-bit position) in this frame.
+    const auto probe_pos = [&](std::int32_t raw) {
+        const auto delta = static_cast<std::int32_t>(static_cast<std::uint32_t>(raw) -
+                                                     static_cast<std::uint32_t>(in.position_actual));
+        return to_axis(ax, counts + delta);
+    };
+    const auto run = [&](double v) {
+        return ax.home_limiter.track(ax.home_limiter.position() + v * dt, v, dt);
+    };
+    // Arms a probe afresh: off until the drive reports it off, then on. Returns true once a
+    // position has been stored since arming.
+    const auto probe = [&](std::uint16_t bits, std::uint16_t enabled_bit, std::uint16_t stored_bit) {
+        if (!ax.probe_ready) {
+            ax.probe = 0;
+            ax.probe_ready = (in.touch_probe_status & enabled_bit) == 0;
+            return false;
+        }
+        ax.probe = bits;
+        return (in.touch_probe_status & enabled_bit) != 0 && (in.touch_probe_status & stored_bit) != 0;
+    };
+    const auto give_up = [&](HomingResult r) {
+        ax.homing = HomingState::Stopping;
+        ax.homing_pending = r;
+        ax.probe = 0;
+        return ax.home_limiter.stop(dt);
+    };
+    const double moved = ax.home_limiter.position() - ax.home_start;
+
+    switch (ax.homing) {
+        case HomingState::Idle:
+            break;
+        case HomingState::Starting: {
+            if (!h.flag) return start_mark_only(ax, act, dt);
+            AxisLimits l = ax.cfg.limits;  // the frame is not trusted yet: only travel bounds it
+            l.min_pos = act - h.max_travel;
+            l.max_pos = act + h.max_travel;
+            l.max_vel = std::min(l.max_vel, std::max(h.fast_vel, h.slow_vel));
+            ax.home_limiter = MotionLimiter(l);
+            ax.home_limiter.reset(act);
+            ax.home_start = act;
+            ax.home_dir = flag ? -s : s;  // out of the flag, or into it
+            ax.home_true = h.home_pos;
+            ax.probe = 0;
+            ax.probe_ready = false;
+            ax.homing = HomingState::Seek;
+            return ax.home_limiter.stop(dt);
+        }
+        case HomingState::Seek: {
+            if (!h.flag) {
+                // Fast to the first mark, which must be where the hint puts it.
+                if (probe(tp::kEnable2 | tp::kZeroImpulse2 | tp::kPositiveEdge2, tp::kEnable2, tp::kStored2)) {
+                    const double mark = probe_pos(in.touch_probe_2);
+                    const double d = (mark - ax.home_start) * ax.home_dir;
+                    if (std::abs(d - ax.home_expected) > h.hint_tolerance) return give_up(HomingResult::HintMismatch);
+                    ax.home_edge = mark;
+                    ax.home_target = mark - a * h.backoff;
+                    ax.homing = HomingState::BackOff;
+                    ax.probe = 0;
+                    ax.probe_ready = false;
+                    return ax.home_limiter.track(ax.home_target, 0.0, dt);
+                }
+                if ((ax.home_limiter.position() - ax.home_start) * ax.home_dir >= ax.home_expected + h.hint_tolerance) {
+                    return give_up(HomingResult::HintMismatch);
+                }
+                return run(ax.home_dir * h.fast_vel);
+            }
+            const bool found = ax.home_dir == s ? flag : !flag;
+            if (found) {
+                ax.home_edge = act;
+                ax.home_target = act - s * h.backoff;
+                ax.homing = HomingState::BackOff;
+                return ax.home_limiter.track(ax.home_target, 0.0, dt);
+            }
+            if (std::abs(moved) >= h.max_travel * (1.0 - 1e-9)) return give_up(HomingResult::FlagNotFound);
+            return run(ax.home_dir * h.fast_vel);
+        }
+        case HomingState::BackOff: {
+            LimiterOutput o = ax.home_limiter.track(ax.home_target, 0.0, dt);
+            if (std::abs(o.pos - ax.home_target) < 1e-9 && std::abs(ax.home_limiter.velocity()) < 1e-9) {
+                if (h.flag && flag) return give_up(HomingResult::FlagNotFound);  // backoff_deg too short
+                // Mark only, starting within tolerance of the prediction: this was the move to
+                // before the search window; the search follows.
+                ax.homing = !h.flag && ax.home_edge != ax.home_edge ? HomingState::Seek : HomingState::Approach;
+                ax.probe_ready = false;
+            }
+            return o;
+        }
+        case HomingState::Approach: {
+            if (!h.flag) {
+                // Slowly over the mark again, always in approach_dir, for the precise latch.
+                if (probe(tp::kEnable2 | tp::kZeroImpulse2 | tp::kPositiveEdge2, tp::kEnable2, tp::kStored2)) {
+                    ax.home_ref = probe_pos(in.touch_probe_2);
+                    return give_up(HomingResult::Homed);
+                }
+                if ((ax.home_limiter.position() - ax.home_target) * a > 2.0 * h.backoff) {
+                    return give_up(HomingResult::IndexNotFound);
+                }
+                return run(a * h.slow_vel);
+            }
+            bool found = false;
+            double edge = act;
+            if (h.capture == HomingConfig::Capture::TouchProbe) {
+                if (probe(tp::kEnable1 | tp::kPositiveEdge1, tp::kEnable1, tp::kStored1)) {
+                    found = true;
+                    edge = probe_pos(in.touch_probe_1);
+                }
+            } else {
+                found = flag;
+            }
+            if (found) {
+                ax.home_edge = edge;
+                if (!h.use_index) {
+                    ax.home_ref = edge;
+                    return give_up(HomingResult::Homed);
+                }
+                ax.homing = HomingState::SeekIndex;
+                ax.probe = 0;
+                ax.probe_ready = false;
+                return run(s * h.slow_vel);
+            }
+            // Expected within the backoff distance; allow the same again for the edge's play.
+            if ((ax.home_limiter.position() - ax.home_target) * s > 2.0 * h.backoff) {
+                return give_up(HomingResult::FlagNotFound);
+            }
+            if (std::abs(moved) >= h.max_travel * (1.0 - 1e-9)) return give_up(HomingResult::FlagNotFound);
+            return run(s * h.slow_vel);
+        }
+        case HomingState::SeekIndex: {
+            if (probe(tp::kEnable2 | tp::kZeroImpulse2 | tp::kPositiveEdge2, tp::kEnable2, tp::kStored2)) {
+                ax.home_ref = probe_pos(in.touch_probe_2);
+                return give_up(HomingResult::Homed);
+            }
+            if ((ax.home_limiter.position() - ax.home_edge) * s > h.index_max_travel ||
+                std::abs(moved) >= h.max_travel * (1.0 - 1e-9)) {
+                return give_up(HomingResult::IndexNotFound);
+            }
+            return run(s * h.slow_vel);
+        }
+        case HomingState::Stopping: {
+            LimiterOutput o = ax.home_limiter.stop(dt);
+            ax.probe = 0;
+            if (ax.home_limiter.velocity() == 0.0) {
+                if (ax.homing_pending == HomingResult::Homed) {
+                    const double delta = ax.home_true - ax.home_ref;
+                    ax.home_offset += delta;
+                    ax.homed = true;
+                    o.pos += delta;
+                }
+                ax.homing = HomingState::Idle;
+                ax.homing_result = ax.homing_pending;
+                ax.traj.clear();
+            }
+            return o;
+        }
+    }
+    return ax.home_limiter.stop(dt);
 }
 
 void Controller::cycle(nanos t_now, double dt) noexcept {
@@ -121,7 +387,8 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         const Cia402Inputs& in = bus_.inputs(i);
         Cia402Outputs& out = bus_.outputs(i);
 
-        const double act = to_axis(ax, ax.unwrap.update(in.position_actual));
+        const std::int64_t counts = ax.unwrap.update(in.position_actual);
+        const double act = to_axis(ax, counts);
 
         // Following-error trip. last_cmd was for (t - dt + lead), so the measured error also
         // contains velocity x (lead + transport delay), about v x 3 ms: keep the limit well
@@ -148,6 +415,17 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             ax.limiter.reset(act);
             o.pos = act;
             flags |= axis_flags::Holding;
+            // Homing waits for Operation Enabled; anything else ends it.
+            const cia402::State st = ax.master.state();
+            if (ax.homing != HomingState::Idle &&
+                (ax.homing != HomingState::Starting || !ax.enabled || quick_stop_ ||
+                 st == cia402::State::Fault || st == cia402::State::FaultReactionActive)) {
+                abort_homing(ax);
+            }
+        } else if (ax.homing != HomingState::Idle) {
+            o = home_cycle(ax, in, counts, act, dt);
+            o.limited = false;
+            ax.limiter.reset(o.pos);  // hand over without a jump in position
         } else if (ax.stopping) {
             o = ax.limiter.stop(dt);
             flags |= axis_flags::Holding;
@@ -179,7 +457,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
 
         // Excitation rides on the command only while the axis is following under position
         // control; anything else (disable, stop, trip, fault) ends it.
-        const bool can_excite = ax.enabled && !ax.stopping && !ax.tripped &&
+        const bool can_excite = ax.enabled && !ax.stopping && !ax.tripped && ax.homing == HomingState::Idle &&
                                 ax.master.state() == cia402::State::OperationEnabled;
         if (ax.excite_pending) {
             ax.excite_pending = false;
@@ -203,6 +481,10 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         out.target_position = to_counts(ax, o.pos);
         out.velocity_offset = to_velocity_units(ax, o.vel);
         out.torque_offset = 0;
+        out.touch_probe_function =
+            static_cast<std::uint16_t>((ax.cfg.homing.limit_switches_off ? touch_probe::kLimitSwitchesOff : 0) | ax.probe);
+        if (ax.homing != HomingState::Idle) flags |= axis_flags::Homing;
+        if (ax.homed) flags |= axis_flags::Homed;
 
         AxisTelemetry& at = ts.axes[i];
         at.cmd_pos = o.pos;
@@ -216,6 +498,10 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         at.motor_position = in.motor_position;
         at.velocity_actual = in.velocity_actual;
         at.torque_actual = in.torque_actual;
+        at.homing = ax.homing;
+        at.homing_result = ax.homing_result;
+        at.home_offset = ax.home_offset;
+        at.home_hint = ax.hint_saved;
         at.state = ax.master.state();
         at.flags = flags;
         at.buffered = static_cast<std::uint32_t>(ax.traj.size());

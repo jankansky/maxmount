@@ -65,6 +65,10 @@ PdoField to_field(const YAML::Node& n) {
     if (s == "error_code") return PdoField::ErrorCode;
     if (s == "following_error") return PdoField::FollowingError;
     if (s == "digital_inputs") return PdoField::DigitalInputs;
+    if (s == "touch_probe_function") return PdoField::TouchProbeFunction;
+    if (s == "touch_probe_status") return PdoField::TouchProbeStatus;
+    if (s == "touch_probe_1") return PdoField::TouchProbe1;
+    if (s == "touch_probe_2") return PdoField::TouchProbe2;
     fail("unknown PDO field '" + s + "'");
 }
 

@@ -24,6 +24,21 @@ struct SimDriveParams {
     int fault_reaction_cycles = 10;        // minimum cycles in Fault Reaction Active
 };
 
+// Simulated homing sensors, in drive counts (load position): a flag input active on one side
+// of an edge, and an encoder zero impulse (reference mark) every `index_period` counts. The
+// drive's touch probes latch the exact count at an edge, as a real drive's capture does to
+// within its sampling.
+struct SimSensorParams {
+    bool flag = false;
+    double flag_edge = 0.0;     // counts
+    int active_side = 1;        // +1: active above the edge (in counts)
+    int input_bit = 2;          // in 0x60FD
+    bool active_high = true;
+    bool flag_on_lsp = false;   // the flag drives LSP (touch probe 1's input)
+    double index_period = 0.0;  // counts; 0 = no reference mark
+    double index_phase = 0.0;   // counts: a mark at index_phase + k x index_period
+};
+
 // A CSP-capable servo drive with a simple position/velocity loop model, or, with a plant
 // (set_plant), the axis mechanics and drive servo of sim_plant.hpp.
 class SimCia402Drive {
@@ -33,6 +48,7 @@ public:
     SimCia402Drive& operator=(SimCia402Drive&&) noexcept = default;
 
     void set_plant(const SimPlantParams& plant, double dt_s);
+    void set_sensors(const SimSensorParams& s) noexcept { sensors_ = s; }
     const SimPlant* plant() const noexcept { return plant_.get(); }
     bool request_servo(const SimServoUpdate& u) noexcept { return plant_ && plant_->request_servo(u); }
 
@@ -49,6 +65,7 @@ private:
     void enter(cia402::State s) noexcept;
     void decelerate(double dt_s) noexcept;
     void publish(std::int8_t mode) noexcept;
+    void sense(double from, double to, std::uint16_t probe_function) noexcept;
 
     SimDriveParams p_;
     cia402::State state_ = cia402::State::NotReadyToSwitchOn;
@@ -61,6 +78,8 @@ private:
     bool following_error_ = false;
     Cia402Inputs in_{};
     std::unique_ptr<SimPlant> plant_;
+    SimSensorParams sensors_{};
+    std::uint16_t prev_probe_ = 0;
 };
 
 class SimFieldbus final : public Fieldbus {
@@ -86,6 +105,7 @@ public:
 
     SimCia402Drive& drive(std::size_t i) { return drives_[i]; }
     void set_plant(std::size_t i, const SimPlantParams& plant);
+    void set_sensors(std::size_t i, const SimSensorParams& s) { drives_.at(i).set_sensors(s); }
     // Any thread: new servo settings for drive i's plant (false: no plant, or one is pending).
     bool request_servo(std::size_t i, const SimServoUpdate& u);
 

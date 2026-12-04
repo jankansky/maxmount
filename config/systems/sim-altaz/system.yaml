@@ -173,6 +173,21 @@ axes:
     bus_position: 0
     counts_per_rev: 16777216
     limits: {min_deg: -270, max_deg: 270, max_vel_deg_s: 30, max_acc_deg_s2: 20, max_following_error_deg: 1.0}
+    # Homing (mount-rt, CSP) on the encoder ring's reference mark alone, as on the real az (no
+    # flag, no limit switches). The mark repeats every turn and the cable wrap spans 540 deg, so
+    # the turn comes from the position mount-rt saved while az was last homed (the brake holds it
+    # while off), or from an approximate position the operator gives. Homing heads for the mark
+    # nearest that position and refuses to set the frame if the mark is more than
+    # hint_tolerance_deg from where expected. The final approach is slow and positive, latched
+    # by touch probe 2 (zero impulse).
+    homing:
+      flag: none
+      approach: positive
+      hint_tolerance_deg: 10
+      fast_deg_s: 5
+      slow_deg_s: 0.5
+      backoff_deg: 3
+      home_deg: 0          # az of the mark (set from the pointing model once known)
     # Simulated mechanics and drive servo (simulator only; load-side SI units). Starting values
     # from the archived EasyMotion setup (hardware/easymotion/can-f514i/maxmount_az_notched):
     # measured inertia, the three structural modes it notched, its 10 Hz speed loop (the
@@ -193,6 +208,10 @@ axes:
         - {type: notch, freq_hz: 369, q: 0.95}
         - {type: notch, freq_hz: 422, q: 0.95}
       noise: {encoder_counts: 0.5, torque: 0.0005}  # load encoder counts, N m (sigma per cycle)
+      # The ring's reference mark, once a revolution, 4 deg from the simulator's zero: the sim
+      # starts at az -4 deg, so a first homing with "approximately 0" finds it.
+      index_every_deg: 360
+      index_phase_deg: 4
   - name: el
     drive: sim_cia402
     bus_position: 1

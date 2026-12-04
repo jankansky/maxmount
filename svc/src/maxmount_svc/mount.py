@@ -149,6 +149,16 @@ class MountClient:
     def disable(self, axis: str = "") -> tuple[bool, str]:
         return self._simple("disable", axis)
 
+    def home(self, axis: str, hint_rad: float | None = None) -> tuple[bool, str]:
+        """Enables the axis and homes it (system.yaml axes[].homing). hint_rad: the axis's
+        approximate position, for homing on a reference mark when mount-rt has none saved."""
+        m = mpb.MountCommand()
+        m.home.axis = axis
+        if hint_rad is not None:
+            m.home.has_hint = True
+            m.home.hint_rad = float(hint_rad)
+        return self.command(m)
+
     def quick_stop(self) -> tuple[bool, str]:
         return self._simple("quick_stop")
 

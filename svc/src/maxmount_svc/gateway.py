@@ -155,6 +155,12 @@ def _merge_docked(rows: list[dict]) -> list[dict]:
     return out
 
 
+
+# AxisTelemetry.homing_state / homing_result (schemas/maxmount/v1/mount.proto).
+HOMING_STATES = ("idle", "starting", "seek", "back off", "approach", "seek reference mark", "stopping")
+HOMING_RESULTS = ("", "homed", "aborted", "flag not found", "reference mark not found", "no homing section",
+                  "no position hint", "reference mark not where expected (axis moved?)")
+
 class TleCache:
     """CelesTrak element sets by group, cached on disk for offline use."""
 
@@ -621,6 +627,11 @@ class Gateway:
                 "error_code": a.error_code,
                 "vendor_error": a.vendor_error_register,
                 "buffered": a.buffered_points,
+                "homing": HOMING_STATES[a.homing_state] if a.homing_state < len(HOMING_STATES) else str(a.homing_state),
+                "homing_result": (HOMING_RESULTS[a.homing_result] if a.homing_result < len(HOMING_RESULTS)
+                                  else str(a.homing_result)),
+                "home_offset_deg": math.degrees(a.home_offset_rad),
+                "home_hint_deg": math.degrees(a.home_hint_rad) if a.has_home_hint else None,
             })
         msg = {
             "type": "telemetry",
@@ -832,6 +843,11 @@ class Gateway:
             axis = str(args.get("axis", ""))
             ok, msg = getattr(self.client, op)(axis)
             return ok, f"{op} {axis or 'all axes'}: {msg}", None
+        if op == "home":
+            axis = str(args.get("axis", ""))
+            hint = args.get("hint_deg")
+            ok, msg = self.client.home(axis, None if hint in (None, "") else math.radians(float(hint)))
+            return ok, f"home {axis}: {msg}", None
         if op == "fault_reset":
             ok, msg = self.client.fault_reset()
             return ok, f"fault reset: {msg}", None

@@ -9,6 +9,7 @@
 #include "maxmount/axis/axis.hpp"
 #include "maxmount/common/time.hpp"
 #include "maxmount/fieldbus/drive_descriptor.hpp"
+#include "maxmount/sim/sim_fieldbus.hpp"
 #include "maxmount/sim/sim_plant.hpp"
 
 namespace maxmount::config {
@@ -26,6 +27,9 @@ struct AxisEntry {
     // Optional `sim:` section: the simulated axis mechanics and drive servo (simulator only).
     bool has_sim = false;
     sim::SimPlantParams sim;
+    // From sim.home_flag_deg / sim.index_every_deg (and the homing section): the simulated
+    // flag and reference mark, in drive counts.
+    sim::SimSensorParams sim_sensors;
 };
 
 // Optional `zenoh:` section. Without it mount-rt runs without the Zenoh bridge.

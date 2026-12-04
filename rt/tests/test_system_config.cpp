@@ -140,3 +140,85 @@ TEST(SystemConfig, ParsesZenohSection) {
     EXPECT_THROW(parse_system_config("fieldbus: {backend: sim}\nzenoh: {mode: mesh}\n" + axis, kDrives),
                  std::runtime_error);
 }
+
+TEST(SystemConfig, HomingAndItsSimulatedSensors) {
+    constexpr double kDeg = kPi / 180.0;
+    const SystemConfig s = load_system_config(MAXMOUNT_CONFIG_DIR "/systems/sim-altaz/system.yaml");
+    const AxisEntry& az = *s.find_axis("az");
+    const HomingConfig& h = az.axis.homing;
+    ASSERT_TRUE(h.configured);
+    EXPECT_FALSE(h.flag);  // the reference mark alone
+    EXPECT_TRUE(h.use_index);
+    EXPECT_EQ(h.approach_dir, 1);
+    EXPECT_NEAR(h.hint_tolerance, 10 * kDeg, 1e-12);
+    EXPECT_FALSE(h.limit_switches_off);
+    EXPECT_NEAR(h.slow_vel, 0.5 * kDeg, 1e-12);
+    const double cpr = az.counts_per_rev / (2 * kPi);
+    EXPECT_FALSE(az.sim_sensors.flag);
+    EXPECT_NEAR(az.sim_sensors.index_period, az.counts_per_rev, 1e-6);
+    EXPECT_NEAR(az.sim_sensors.index_phase, 4 * kDeg * cpr, 1e-6);
+    EXPECT_FALSE(s.find_axis("el")->axis.homing.configured);
+
+    // An inverted axis: the flag's side and edge in drive counts follow the sign.
+    std::string y = R"(
+fieldbus: {backend: sim}
+axes:
+  - name: az
+    drive: sim_cia402
+    bus_position: 0
+    counts_per_rev: 3600
+    invert: true
+    offset_deg: 10
+    limits: {min_deg: -270, max_deg: 270, max_vel_deg_s: 30, max_acc_deg_s2: 20}
+    homing:
+      flag: {input_bit: 2, active_side: positive}
+      fast_deg_s: 5
+      slow_deg_s: 1
+      backoff_deg: 2
+      max_travel_deg: 300
+    sim: {home_flag_deg: 40}
+)";
+    const SystemConfig inv = parse_system_config(y, kDrives);
+    const AxisEntry& a = inv.axes[0];
+    EXPECT_EQ(a.axis.homing.capture, HomingConfig::Capture::Poll);
+    EXPECT_FALSE(a.axis.homing.limit_switches_off);
+    EXPECT_FALSE(a.axis.homing.use_index);
+    EXPECT_NEAR(a.sim_sensors.flag_edge, -300.0, 1e-9);  // (40 - 10) deg x -10 counts/deg
+    EXPECT_EQ(a.sim_sensors.active_side, -1);
+}
+
+TEST(SystemConfig, HomingMistakes) {
+    const std::string head =
+        "fieldbus: {backend: sim}\naxes:\n  - name: az\n    drive: sim_cia402\n    bus_position: 0\n"
+        "    limits: {min_deg: -1, max_deg: 1, max_vel_deg_s: 1, max_acc_deg_s2: 1}\n";
+    const std::string ok = "    homing: {flag: {input_bit: 2, active_side: negative}, fast_deg_s: 2, slow_deg_s: 1, "
+                           "backoff_deg: 1, max_travel_deg: 90}\n";
+    EXPECT_NO_THROW(parse_system_config(head + ok, kDrives));
+    auto bad = [&](const std::string& homing) {
+        EXPECT_THROW(parse_system_config(head + homing, kDrives), std::runtime_error) << homing;
+    };
+    bad("    homing: {fast_deg_s: 2, slow_deg_s: 1, backoff_deg: 1, max_travel_deg: 90}\n");  // no flag
+    bad("    homing: {flag: {input_bit: 2, active_side: up}, fast_deg_s: 2, slow_deg_s: 1, backoff_deg: 1, "
+        "max_travel_deg: 90}\n");
+    bad("    homing: {flag: {input_bit: 2, active_side: positive}, fast_deg_s: 1, slow_deg_s: 2, backoff_deg: 1, "
+        "max_travel_deg: 90}\n");  // slow > fast
+    bad("    homing: {flag: {input_bit: 2, active_side: positive, active: low, capture: touch_probe}, fast_deg_s: 2, "
+        "slow_deg_s: 1, backoff_deg: 1, max_travel_deg: 90}\n");  // the probe latches rising edges
+    bad("    sim: {home_flag_deg: 3}\n");  // a simulated flag without homing
+    bad("    homing: {flag: none, fast_deg_s: 2, slow_deg_s: 1, backoff_deg: 1, hint_tolerance_deg: 200}\n");
+    bad("    homing: {flag: none, approach: up, fast_deg_s: 2, slow_deg_s: 1, backoff_deg: 1}\n");
+    EXPECT_NO_THROW(parse_system_config(
+        head + "    homing: {flag: none, approach: negative, fast_deg_s: 2, slow_deg_s: 1, backoff_deg: 1}\n", kDrives));
+
+    // A real drive must map the objects homing uses: the BX-CAT descriptor has no touch probes
+    // (yet), so touch-probe capture is refused, polling 0x60FD is not.
+    const std::string real =
+        "fieldbus: {backend: soem, interface: eth0}\naxes:\n  - name: az\n    drive: technosoft_ipos4808_bx_cat\n"
+        "    bus_position: 0\n    limits: {min_deg: -1, max_deg: 1, max_vel_deg_s: 1, max_acc_deg_s2: 1}\n";
+    EXPECT_NO_THROW(parse_system_config(real + ok, kDrives));
+    EXPECT_THROW(parse_system_config(real + "    homing: {flag: {input_bit: 1, active_side: positive, capture: "
+                                            "touch_probe}, fast_deg_s: 2, slow_deg_s: 1, backoff_deg: 1, "
+                                            "max_travel_deg: 90}\n",
+                                     kDrives),
+                 std::runtime_error);
+}

@@ -37,6 +37,7 @@ message MountCommand {
     StopExcitation stop_excitation = 7;
     SimServo sim_servo = 8;
     Sdo sdo = 9;
+    Home home = 10;
   }
 }
 
@@ -102,6 +103,23 @@ message Sdo {
   uint32 value = 6;     // write: the value (little-endian, low `size` bytes)
 }
 
+// Enable one axis and home it (system.yaml axes[].homing), then set its frame from the home
+// reference. Progress and result in AxisTelemetry.homing_state / homing_result; Disable
+// aborts. Same conditions as Enable, plus a homing section.
+//  - To a flag: fast search for the flag edge, back off, slow approach from the flag's inactive
+//    side (edge latched by touch probe 1 when the flag is wired to LSP), then optionally on to
+//    the encoder's first reference mark (touch probe 2); the reference is at homing.home_deg.
+//  - To the reference mark alone (homing.flag: none): marks repeat every revolution, so a hint
+//    picks the turn: hint_rad if given, else the axis's own frame if already homed, else the
+//    position mount-rt saved while it was last homed (AxisTelemetry.home_hint_rad). It heads for
+//    the mark nearest the hint and fails (HintMismatch) if the mark is more than
+//    homing.hint_tolerance_deg from where the hint puts it. mount-rt refuses Home without a hint.
+message Home {
+  string axis = 1;  // required
+  bool has_hint = 2;
+  double hint_rad = 3;  // the axis's approximate position now (mark only)
+}
+
 message BiquadCoeffs {
   double b0 = 1;
   double b1 = 2;
@@ -141,7 +159,7 @@ message AxisTelemetry {
   uint32 error_code = 7;                // 0x603F; read by SDO while the drive is in Fault
                                         // when the drive cannot map it into a PDO
   // bit0 limited, bit1 starved, bit2 holding, bit3 before-start,
-  // bit4 this axis caused a following-error trip
+  // bit4 this axis caused a following-error trip, bit5 exciting, bit6 homing, bit7 homed
   uint32 flags = 8;
   uint32 buffered_points = 9;
   int32 following_error_counts = 10;  // drive-reported (0x60F4), if mapped
@@ -156,6 +174,16 @@ message AxisTelemetry {
   int32 motor_position_counts = 14;
   int32 velocity_actual = 15;
   int32 torque_actual = 16;
+  // Homing (flags bit6 = homing, bit7 = homed): state 0 idle, 1 starting, 2 seek, 3 back off,
+  // 4 approach, 5 seek reference mark, 6 stopping; result 0 none, 1 homed, 2 aborted,
+  // 3 flag not found, 4 reference mark not found, 5 no homing section, 6 no position hint,
+  // 7 the mark is not where the hint puts it. home_offset_rad is what homing added to the
+  // configured axis frame; home_hint_rad the position saved while the axis was last homed.
+  uint32 homing_state = 17;
+  uint32 homing_result = 18;
+  double home_offset_rad = 19;
+  bool has_home_hint = 20;
+  double home_hint_rad = 21;
 }
 
 message LoopStats {

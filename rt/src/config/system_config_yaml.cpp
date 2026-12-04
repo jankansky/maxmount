@@ -62,6 +62,80 @@ AxisLimits parse_limits(const YAML::Node& n, const std::string& axis) {
     return l;
 }
 
+bool maps(const std::vector<PdoEntry>& list, PdoField f) {
+    for (const auto& e : list) {
+        if (e.field == f) return true;
+    }
+    return false;
+}
+
+// axes[].homing: see HomingConfig (axis.hpp). Angles in degrees.
+HomingConfig parse_homing(const YAML::Node& n, const std::string& axis) {
+    const std::string p = "axis '" + axis + "' homing.";
+    if (!n.IsMap()) fail("axis '" + axis + "' homing must be a mapping");
+    HomingConfig h;
+    h.configured = true;
+    const YAML::Node f = n["flag"];
+    if (f && f.IsScalar() && f.Scalar() == "none") {
+        // The reference mark alone; a position hint picks the turn.
+        h.flag = false;
+        h.use_index = true;
+        const std::string dir = n["approach"] ? to_string(n["approach"], p + "approach") : "positive";
+        if (dir != "positive" && dir != "negative") fail(p + "approach must be positive or negative");
+        h.approach_dir = dir == "positive" ? 1 : -1;
+        h.hint_tolerance = n["hint_tolerance_deg"] ? to_double(n["hint_tolerance_deg"], p + "hint_tolerance_deg") * kDeg
+                                                   : 10.0 * kDeg;
+        if (!(h.hint_tolerance > 0) || !(h.hint_tolerance < 170.0 * kDeg)) {
+            fail(p + "hint_tolerance_deg must be in (0, 170): beyond, a wrong turn could pass");
+        }
+        h.fast_vel = to_double(n["fast_deg_s"], p + "fast_deg_s") * kDeg;
+        h.slow_vel = to_double(n["slow_deg_s"], p + "slow_deg_s") * kDeg;
+        h.backoff = to_double(n["backoff_deg"], p + "backoff_deg") * kDeg;
+        h.max_travel = 360.0 * kDeg;  // not used: the hint bounds the search
+        h.index_max_travel = 360.0 * kDeg;
+        h.home_pos = n["home_deg"] ? to_double(n["home_deg"], p + "home_deg") * kDeg : 0.0;
+        if (!(h.fast_vel > 0) || !(h.slow_vel > 0) || h.slow_vel > h.fast_vel) {
+            fail(p + "need 0 < slow_deg_s <= fast_deg_s");
+        }
+        if (!(h.backoff > 0)) fail(p + "need backoff_deg > 0");
+        return h;
+    }
+    if (!f || !f.IsMap()) fail(p + "flag must be none or a mapping (input_bit, active, active_side, capture)");
+    h.input_bit = static_cast<int>(to_int(f["input_bit"], p + "flag.input_bit"));
+    if (h.input_bit < 0 || h.input_bit > 31) fail(p + "flag.input_bit must be 0..31");
+    const std::string active = f["active"] ? to_string(f["active"], p + "flag.active") : "high";
+    if (active != "high" && active != "low") fail(p + "flag.active must be high or low");
+    h.active_high = active == "high";
+    const std::string side = to_string(f["active_side"], p + "flag.active_side");
+    if (side != "positive" && side != "negative") fail(p + "flag.active_side must be positive or negative");
+    h.active_side = side == "positive" ? 1 : -1;
+    const std::string cap = f["capture"] ? to_string(f["capture"], p + "flag.capture") : "poll";
+    if (cap == "touch_probe") h.capture = HomingConfig::Capture::TouchProbe;
+    else if (cap != "poll") fail(p + "flag.capture must be poll or touch_probe");
+    if (h.capture == HomingConfig::Capture::TouchProbe && !h.active_high) {
+        fail(p + "flag.capture touch_probe needs flag.active high (the probe latches the rising edge)");
+    }
+    // A flag on LSP must not make the drive quick-stop: limit switches off by default then.
+    h.limit_switches_off = h.capture == HomingConfig::Capture::TouchProbe;
+    if (n["limit_switches_off"]) h.limit_switches_off = n["limit_switches_off"].as<bool>();
+    h.use_index = n["index"] && n["index"].as<bool>();
+    h.fast_vel = to_double(n["fast_deg_s"], p + "fast_deg_s") * kDeg;
+    h.slow_vel = to_double(n["slow_deg_s"], p + "slow_deg_s") * kDeg;
+    h.backoff = to_double(n["backoff_deg"], p + "backoff_deg") * kDeg;
+    h.max_travel = to_double(n["max_travel_deg"], p + "max_travel_deg") * kDeg;
+    h.index_max_travel = n["index_max_travel_deg"]
+                             ? to_double(n["index_max_travel_deg"], p + "index_max_travel_deg") * kDeg
+                             : 370.0 * kDeg;
+    h.home_pos = n["home_deg"] ? to_double(n["home_deg"], p + "home_deg") * kDeg : 0.0;
+    if (!(h.fast_vel > 0) || !(h.slow_vel > 0) || h.slow_vel > h.fast_vel) {
+        fail(p + "need 0 < slow_deg_s <= fast_deg_s");
+    }
+    if (!(h.backoff > 0) || !(h.max_travel > h.backoff) || !(h.index_max_travel > 0)) {
+        fail(p + "need backoff_deg > 0, max_travel_deg > backoff_deg and index_max_travel_deg > 0");
+    }
+    return h;
+}
+
 // axes[].sim: simulated mechanics and drive servo (load-side units). See sim_plant.hpp.
 sim::SimPlantParams parse_sim(const YAML::Node& n, const std::string& axis, const AxisEntry& e, nanos cycle) {
     const std::string p = "axis '" + axis + "' sim.";
@@ -228,13 +302,56 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
         if (n["offset_deg"]) e.axis.offset_rad = to_double(n["offset_deg"], "axis '" + nm + "' offset_deg") * kDeg;
         e.axis.limits = parse_limits(n["limits"], nm);
         e.axis.vel_units_per_rad_s = 0.0;  // velocity feedforward is not configured yet
+        if (const YAML::Node h = n["homing"]; h && !h.IsNull()) e.axis.homing = parse_homing(h, nm);
         if (const YAML::Node s = n["sim"]; s && !s.IsNull()) {
             e.sim = parse_sim(s, nm, e, sys.cycle);
             e.has_sim = true;
+            // The simulated flag and reference mark (drive counts, so through the axis scaling).
+            const auto counts = [&](double deg) { return (deg * kDeg - e.axis.offset_rad) * e.axis.counts_per_rad; };
+            const HomingConfig& hc = e.axis.homing;
+            if (s["home_flag_deg"]) {
+                if (!hc.configured || !hc.flag) {
+                    fail("axis '" + nm + "' sim.home_flag_deg needs a homing section with a flag");
+                }
+                sim::SimSensorParams& ss = e.sim_sensors;
+                ss.flag = true;
+                ss.flag_edge = counts(to_double(s["home_flag_deg"], "axis '" + nm + "' sim.home_flag_deg"));
+                ss.active_side = (hc.active_side > 0) == (e.axis.counts_per_rad > 0) ? 1 : -1;
+                ss.input_bit = hc.input_bit;
+                ss.active_high = hc.active_high;
+                ss.flag_on_lsp = hc.capture == HomingConfig::Capture::TouchProbe;
+            }
+            if (s["index_every_deg"]) {
+                const double every = to_double(s["index_every_deg"], "axis '" + nm + "' sim.index_every_deg");
+                if (!(every > 0)) fail("axis '" + nm + "' sim.index_every_deg must be > 0");
+                e.sim_sensors.index_period = std::abs(every * kDeg * e.axis.counts_per_rad);
+                const double phase = s["index_phase_deg"] ? to_double(s["index_phase_deg"], "axis '" + nm + "' sim.index_phase_deg") : 0.0;
+                e.sim_sensors.index_phase = counts(phase);
+            }
         }
 
         const std::string path = (std::filesystem::path(drives_dir) / (e.drive + ".yaml")).string();
         e.descriptor = load_drive_descriptor(path);
+        // Homing reads the flag from 0x60FD and, with touch probes, 0x60B8-0x60BC: a drive whose
+        // PDOs are configured must map them (the simulator exchanges every object).
+        if (e.axis.homing.configured && !e.simulated) {
+            const DriveDescriptor& d = e.descriptor;
+            const HomingConfig& hc = e.axis.homing;
+            std::string missing;
+            if (hc.flag && !maps(d.tx_pdo, PdoField::DigitalInputs)) missing += " digital_inputs";
+            const bool probe1 = hc.capture == HomingConfig::Capture::TouchProbe;
+            if (probe1 || hc.use_index || hc.limit_switches_off) {
+                if (!maps(d.rx_pdo, PdoField::TouchProbeFunction)) missing += " touch_probe_function";
+            }
+            if (probe1 || hc.use_index) {
+                if (!maps(d.tx_pdo, PdoField::TouchProbeStatus)) missing += " touch_probe_status";
+            }
+            if (probe1 && !maps(d.tx_pdo, PdoField::TouchProbe1)) missing += " touch_probe_1";
+            if (hc.use_index && !maps(d.tx_pdo, PdoField::TouchProbe2)) missing += " touch_probe_2";
+            if (!missing.empty()) {
+                fail("axis '" + nm + "' homing needs these PDO fields in drive '" + e.drive + "':" + missing);
+            }
+        }
         sys.axes.push_back(std::move(e));
     }
     if (sys.backend == "soem" && simulated == sys.axes.size()) {

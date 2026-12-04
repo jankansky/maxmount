@@ -39,6 +39,7 @@ endif ()
 
 add_library(maxmount_config
         src/config/drive_descriptor_yaml.cpp
+        src/config/position_store.cpp
         src/config/system_config_yaml.cpp)
 add_library(maxmount::config ALIAS maxmount_config)
 target_link_libraries(maxmount_config PUBLIC maxmount::rt PRIVATE yaml-cpp::yaml-cpp)
@@ -200,6 +201,8 @@ if (MAXMOUNT_BUILD_TESTS)
             tests/test_limiter.cpp
             tests/test_spsc_ring.cpp
             tests/test_controller.cpp
+            tests/test_homing.cpp
+            tests/test_position_store.cpp
             tests/test_drive_descriptor.cpp
             tests/test_cyclic_loop.cpp
             tests/test_move_profile.cpp

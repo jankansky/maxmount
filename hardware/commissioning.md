@@ -208,7 +208,65 @@ power cycle reloads the setup from EEPROM.
   `technosoft_ipos4808_bx_cat_dual` maps 0x2088 (the motor encoder). Confirm 0x2088 is
   mappable on this firmware with `slaveinfo -sdo` first.
 
-**3. Measure each axis** (Drives → Frequency response). The inertia should come out near the
+**3. Homing** (`axes[].homing` in the system file; Drives → Home). mount-rt homes the axis
+itself in CSP: the drive's own homing modes are TML routines that EasyMotion downloads with an
+application, and these drives do not have them.
+
+**az: the encoder ring's reference mark alone** (`flag: none`). az has no flag and no limit
+switches. Its mark repeats every turn, while the cable wrap spans ±270°, so a position hint
+picks the turn:
+- **The hint:** while az is homed, mount-rt saves its position (on change: at once at rest, at
+  most once a second while moving) to `~/.local/state/maxmount/<system>-az-position.yaml`. The
+  ADRT's brake holds az while it is off, so at the next start that position is still right.
+  Without a saved position, or if az was moved by hand, give an approximate az in the Home
+  panel. mount-rt refuses to home with no hint at all.
+- **Sequence:** az heads for the mark nearest the hint (the nearest within the soft limits),
+  fast, with touch probe 2 armed on the zero impulse. It must find the mark within
+  `hint_tolerance_deg` (default 10°) of where the hint puts it. Otherwise it stops and keeps
+  the old frame: the hint is wrong, and guessing a turn could wind the cable wrap past its end.
+  It then backs off and crosses the mark again slowly in the `approach` direction, for a
+  repeatable latch. That mark becomes `home_deg`, plus the turn the hint chose.
+- **Margin:** a wrong turn passes the check only if az moved by a whole turn, give or take the
+  tolerance, while mount-rt was not running. Keep `hint_tolerance_deg` small; 10° allows for
+  the last save while moving.
+- **Wiring:** the ring's reference mark on Feedback #1, Z1± (J3). The CAN setup used it through
+  the touch probe too: its control panel watched 0x60B8–0x60BA.
+
+**To a flag** (any other axis with a flag; not az). Sequence:
+1. A fast search for the flag edge. The flag is a vane active on one side of its edge (a half circle
+   on a rotary axis), so its state says which way the edge is and the search never runs into a
+   cable wrap.
+2. Back off to the inactive side.
+3. A slow approach into the flag. With `capture: touch_probe`, touch probe 1 latches the edge in
+   the drive; with `poll`, the edge is read from 0x60FD every cycle.
+4. With `index: true`, on to the encoder's first reference mark, latched by touch probe 2
+   (source: zero impulse).
+5. The axis stops, and its frame is shifted so the reference is at `home_deg`.
+
+Wiring and drive objects:
+- **Flag on LSP (IN2/LSP)** for touch-probe capture: touch probe 1's input is LSP on the
+  BX-CAT. Bit 6 of 0x60B8 then turns the drive's limit-switch quick stop off
+  (`limit_switches_off`, on by default with `capture: touch_probe`). Otherwise the drive would
+  quick-stop on the flag. Any other input works with `capture: poll`.
+- **PDOs:** the descriptor must map `touch_probe_function` (0x60B8, rx), `touch_probe_status`
+  (0x60B9), `touch_probe_1` (0x60BA) and `touch_probe_2` (0x60BC), plus `digital_inputs`
+  (0x60FD) for a flag; mark-only homing needs 0x60B8, 0x60B9 and 0x60BC. mount-rt refuses the
+  system file otherwise. They are not in the BX-CAT descriptors
+  yet: first check with `slaveinfo eth0 -sdo` that firmware F6CBI has them.
+
+Notes:
+- Homing works on the position in 0x6064, which is right for az (motor = load). On a dual-loop
+  axis the touch probe latches the *motor* position (P091.064 §15). el needs that handled before
+  it can home on a reference mark.
+- The homed frame lives in mount-rt. After a mount-rt restart or a drive power cycle, home again
+  (for az, the saved position makes that a short move to the nearest mark).
+- The simulator models a flag and the reference mark (`sim.home_flag_deg`,
+  `sim.index_every_deg`, `sim.index_phase_deg`). `config/systems/sim-altaz` homes az on the
+  mark alone, as on the real mount.
+- The az setup (`hardware/easymotion/build_bxcat_setup.py`) still has the brake off: wire it
+  and enable it (OSR bit 9 and BRAKECFG) before relying on the saved position.
+
+**4. Measure each axis** (Drives → Frequency response). The inertia should come out near the
 values above (az 0.544 kg·m² with the old payload). Then use **Design**.
 
 **After a payload change** the resonances move: added inertia on the elevation side lowers them,

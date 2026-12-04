@@ -27,6 +27,7 @@ enum class PdoField : std::uint8_t {
     TargetPosition,
     VelocityOffset,
     TorqueOffset,
+    TouchProbeFunction,  // 0x60B8
     // inputs (TxPDO)
     Statusword,
     ModeDisplay,
@@ -37,6 +38,9 @@ enum class PdoField : std::uint8_t {
     ErrorCode,
     FollowingError,
     DigitalInputs,
+    TouchProbeStatus,  // 0x60B9
+    TouchProbe1,       // 0x60BA
+    TouchProbe2,       // 0x60BC
 };
 
 bool is_output_field(PdoField f) noexcept;

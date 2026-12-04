@@ -65,6 +65,11 @@ void fill(pb::MountTelemetry& m, const TelemetrySample& s, const std::vector<std
         p->set_motor_position_counts(a.motor_position);
         p->set_velocity_actual(a.velocity_actual);
         p->set_torque_actual(a.torque_actual);
+        p->set_homing_state(static_cast<std::uint32_t>(a.homing));
+        p->set_homing_result(static_cast<std::uint32_t>(a.homing_result));
+        p->set_home_offset_rad(a.home_offset);
+        p->set_has_home_hint(std::isfinite(a.home_hint));
+        if (std::isfinite(a.home_hint)) p->set_home_hint_rad(a.home_hint);
     }
 }
 
@@ -224,6 +229,21 @@ Decoded decode_command(std::string_view bytes, const std::vector<std::string>& a
         case pb::MountCommand::kStopExcitation:
             c.type = CommandType::StopExcitation;
             axis = m.stop_excitation().axis();
+            break;
+        case pb::MountCommand::kHome:
+            c.type = CommandType::Home;
+            axis = m.home().axis();
+            if (axis.empty()) {
+                d.error = "Home: an axis is required";
+                return d;
+            }
+            if (m.home().has_hint()) {
+                if (!std::isfinite(m.home().hint_rad())) {
+                    d.error = "Home: hint_rad must be finite";
+                    return d;
+                }
+                c.hint_rad = m.home().hint_rad();
+            }
             break;
         case pb::MountCommand::COMMAND_NOT_SET:
             d.error = "MountCommand: no command set";
