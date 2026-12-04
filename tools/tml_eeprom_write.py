@@ -39,6 +39,9 @@ MAGIC = 0x649C
 OP_SET16 = 0x9004
 OP_EE_WRITE16, OP_EE_WRITE32 = 0x9028, 0x9029
 PREPARE = (0x0001, 0x0410, 0x0002, 0x9500, 0x9600)  # what EasyMotion sends before an EEPROM write
+# The firmware rewrites EEPROM 0x7FBB-0x7FBE at boot (a table running into it lost its last
+# three words, checksum included, at the next power cycle), so a setup table must end below it.
+TABLE_LIMIT = 0x7FBB
 TEST_WORD = 0x7000  # unused (0xFFFF) on the drives read so far; checked against the backup
 
 
@@ -178,8 +181,8 @@ def cmd_write_setup(d: Writer, backup: dict[int, int], table_path: str | None, e
     if live_ptr != start:
         raise SystemExit(f"drive's setup pointer is 0x{live_ptr:04X}, the backup's 0x{start:04X}: refusing")
     end = start + len(tab) - 1
-    if end >= 0x7FBF:
-        raise SystemExit("table would run into the ID block")
+    if end >= TABLE_LIMIT:
+        raise SystemExit(f"table would end at 0x{end:04X}: the firmware rewrites 0x{TABLE_LIMIT:04X} and up at boot")
     diff = d.compare(start, tab)
     print(f"setup table 0x{start:04X}-0x{end:04X} ({len(tab)} words); {len(diff)} differ from the drive now")
     if not yes:
