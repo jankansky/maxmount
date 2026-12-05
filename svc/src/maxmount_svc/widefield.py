@@ -48,6 +48,21 @@ NS = 1_000_000_000
 DEG = math.pi / 180
 ARCSEC = DEG / 3600
 FORMATS = ["MONO16", "MONO8"]
+# A colour (Bayer) camera's formats: 16 or 8 bits of the raw mosaic.
+BAYER_FORMATS = ["RAW16", "RAW8"]
+# GenICam Bayer pixel formats (first row, first two pixels) -> FITS BAYERPAT (the 2 x 2 cell).
+BAYERPAT = {"GR": "GRBG", "RG": "RGGB", "GB": "GBRG", "BG": "BGGR"}
+
+
+def bayer_luminance(a: np.ndarray) -> np.ndarray:
+    """A Bayer mosaic as luminance at full resolution: the mean of each 2 x 2 cell (one R, two G,
+    one B), centred on the pixel by averaging the four cells that contain it. The colour pattern
+    averages out, so stars come out round for plate solving. Same dtype and shape."""
+    f = np.pad(a.astype(np.float32), 1, mode="edge")
+    k = np.array([[1, 2, 1], [2, 4, 2], [1, 2, 1]], np.float32) / 16.0  # the four 2 x 2 cells around each pixel
+    h, w = a.shape
+    out = sum(k[dy, dx] * f[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3))
+    return np.clip(np.round(out), 0, np.iinfo(a.dtype).max).astype(a.dtype) if np.issubdtype(a.dtype, np.integer) else out
 
 
 # -- simulated sky ------------------------------------------------------------------------------
@@ -170,6 +185,13 @@ class _WidefieldBase:
         self._fps = 0.0
         self._dropped = 0
         self._temperature = float("nan")
+        self.bayer = ""         # colour camera: its FITS BAYERPAT (e.g. GRBG); "" for mono
+        self.formats = list(FORMATS)
+
+    def luminance(self, frame: np.ndarray) -> np.ndarray:
+        """What plate solving and the preview see: the frame, or a colour camera's mosaic as
+        luminance (bayer_luminance)."""
+        return bayer_luminance(frame) if self.bayer else frame
 
     # -- settings -------------------------------------------------------------------------------
     def settings(self) -> list[dict]:
@@ -178,7 +200,7 @@ class _WidefieldBase:
             return {"name": name, "label": label, "value": f"{self.v[name]:g}", "numeric": True, "min": lo, "max": hi,
                     "step": step, "unit": unit}
         return [num("exposure_ms", "Exposure", "ms"), num("gain", "Gain", "dB"),
-                {"name": "format", "label": "Format", "value": self.v["format"], "choices": FORMATS}]
+                {"name": "format", "label": "Format", "value": self.v["format"], "choices": self.formats}]
 
     def set(self, name: str, value: str) -> None:
         if name in self.limits:
@@ -190,7 +212,7 @@ class _WidefieldBase:
             if not lo <= x <= hi:
                 raise CameraError(f"{name}: {x:g} outside {lo:g}..{hi:g}")
             new = x
-        elif name == "format" and value in FORMATS:
+        elif name == "format" and value in self.formats:
             new = value
         else:
             raise CameraError(f"{name}: '{value}' not offered")
@@ -210,7 +232,7 @@ class _WidefieldBase:
         return self.v["exposure_ms"] / 1000
 
     def full_scale(self) -> float:
-        return 65535.0 if self.v["format"] == "MONO16" else 255.0
+        return 65535.0 if self.v["format"] in ("MONO16", "RAW16") else 255.0
 
     def extra_status(self) -> dict:
         w, h = self.sensor
@@ -273,9 +295,12 @@ class _WidefieldBase:
         while time.monotonic() < end:
             with self._lock:
                 if self._latest is not None:
-                    return self._latest.copy(), self.full_scale()
+                    latest = self._latest.copy()
+                    break
             time.sleep(0.01)
-        raise CameraError("no frame from the camera")
+        else:
+            raise CameraError("no frame from the camera")
+        return self.luminance(latest), self.full_scale()
 
     def frame_after(self, t_ns: int, timeout_s: float | None = None) -> tuple[np.ndarray, int, float]:
         """The first frame whose exposure starts at or after t_ns: (frame, mid-exposure ns, exposure s)."""
@@ -301,10 +326,12 @@ class _WidefieldBase:
             "FOCALLEN": self.cfg.focal_mm, "INSTRUME": self.model, "IMAGETYP": "Light Frame", "TIMESYS": "UTC",
             "TIMENOTE": "approximate: frame arrival minus exposure",
         }
+        if self.bayer:  # the raw mosaic is saved; debayering software reads the pattern
+            hdr.update(BAYERPAT=self.bayer, XBAYROFF=0, YBAYROFF=0)
         w, h = self.sensor
         name = f"{self.v['format']}_{w}x{h}_{self.v['exposure_ms']:g}ms.fits"
         bits = 16 if frame.dtype == np.uint16 else 8
-        return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=frame, full_scale=self.full_scale(),
+        return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self.luminance(frame), full_scale=self.full_scale(),
                     gain=float(self.v["gain"]), bit_depth=bits, note="widefield")
 
     # Implemented by the backends.
@@ -389,6 +416,8 @@ class AravisBackend(_WidefieldBase):
         self.stream = None
         self._payload = 0
         self._bits = 16
+        self._offered: set[str] = set()
+        self._bayer_code = ""
 
     def full_scale(self) -> float:
         return float((1 << self._bits) - 1)
@@ -409,6 +438,31 @@ class AravisBackend(_WidefieldBase):
         if (sw, sh) != (self.cfg.width, self.cfg.height):
             log.warning("widefield: sensor %dx%d differs from cameras.widefield width/height %dx%d (field of view uses the config)",
                         sw, sh, self.cfg.width, self.cfg.height)
+        # Colour cameras (Bayer only, e.g. The Imaging Source's): the raw mosaic, luminance for
+        # solving and the preview (bayer_luminance).
+        try:
+            offered = list(cam.dup_available_pixel_formats_as_strings() or [])
+        except Exception:  # noqa: BLE001 - GLib.Error
+            offered = []
+        self._offered = set(offered)
+        if offered and not any(f.startswith("Mono") for f in offered):
+            codes = [f[5:7] for f in offered if f.startswith("Bayer")]
+            if codes and codes[0] in BAYERPAT:
+                self.bayer = BAYERPAT[codes[0]]
+                self._bayer_code = codes[0]
+                self.formats = list(BAYER_FORMATS)
+                self.v["format"] = "RAW16" if self.v["format"] in ("MONO16", "RAW16") else "RAW8"
+        # Plate solving needs fixed settings: no auto exposure, gain or white balance (many
+        # industrial cameras start with them running).
+        for setter in ("set_exposure_time_auto", "set_gain_auto"):
+            try:
+                getattr(cam, setter)(self.Aravis.Auto.OFF)
+            except Exception:  # noqa: BLE001 - not available on this camera
+                pass
+        try:
+            cam.get_device().set_string_feature_value("BalanceWhiteAuto", "Off")
+        except Exception:  # noqa: BLE001
+            pass
         lo, hi = cam.get_exposure_time_bounds()
         self.limits["exposure_ms"] = (lo / 1000, min(hi / 1000, 30000.0), 0.01)
         if cam.is_gain_available():
@@ -436,6 +490,11 @@ class AravisBackend(_WidefieldBase):
             self.cam.set_exposure_time(self.v["exposure_ms"] * 1000)
         elif name == "gain" and self.cam.is_gain_available():
             self.cam.set_gain(self.v["gain"])
+        elif name == "format" and self.bayer:
+            # The mosaic: Bayer..16 (12 or more bits in 16-bit words) or Bayer..8.
+            deep = self.v["format"] == "RAW16" and f"Bayer{self._bayer_code}16" in self._offered
+            self.cam.set_pixel_format_from_string(f"Bayer{self._bayer_code}{16 if deep else 8}")
+            self._bits = 16 if deep else 8
         elif name == "format":
             # Deep frames: Mono16 if the camera has it, else Mono12 in 16-bit words (the
             # Allied Vision GS1380 offers Mono8 / Mono12 / Mono12Packed, not Mono16).
@@ -631,10 +690,11 @@ class WidefieldService(CameraService):
         sol.mount_az_deg, sol.mount_el_deg = math.degrees(baz), math.degrees(bel)
         sol.mount_ra_deg, sol.mount_dec_deg = math.degrees(bra), math.degrees(bdec)
         radius = (arg.search_radius_deg or cfg.search_radius_deg) * DEG
-        adu = frame.astype(np.float32)
+        lum = self.backend.luminance(frame)  # a colour camera's mosaic as luminance
+        adu = lum.astype(np.float32)
         if cfg.solver == "astap":
             hdr = {"EXPTIME": exp_s, "XPIXSZ": cfg.pixel_um, "YPIXSZ": cfg.pixel_um, "FOCALLEN": cfg.focal_mm}
-            r = platesolve.solve_astap(fits_bytes(frame, hdr), frame.shape[1], frame.shape[0], bra, bdec, cfg.fov_deg[1],
+            r = platesolve.solve_astap(fits_bytes(lum, hdr), frame.shape[1], frame.shape[0], bra, bdec, cfg.fov_deg[1],
                                        math.degrees(radius), cfg.astap_path)
         else:
             r = platesolve.solve(adu, bra, bdec, cfg.arcsec_per_px * ARCSEC, search_radius=radius,

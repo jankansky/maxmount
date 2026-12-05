@@ -113,3 +113,25 @@ def test_fits_lens_distortion(k1):
     off = platesolve.solve(img, ra + 1 * DEG, dec, scale, search_radius=4 * DEG, year=2026.04,
                            frame=ObservedFrame(SITE, T_NS), fit_distortion=False)
     assert not off.ok or off.rms_arcsec > 1.5 * sol.rms_arcsec  # without the term the fit is clearly worse
+
+
+def test_bayer_luminance_removes_the_mosaic():
+    """A colour camera's raw GRBG mosaic: a flat grey scene (each colour at its own level) comes
+    out flat, and a star keeps its position and comes out round."""
+    from maxmount_svc import widefield
+
+    h, w = 60, 80
+    a = np.zeros((h, w), np.float64)
+    a[0::2, 0::2], a[0::2, 1::2], a[1::2, 0::2], a[1::2, 1::2] = 200, 300, 260, 190  # G R / B G
+    yy, xx = np.mgrid[0:h, 0:w]
+    a += 4000 * np.exp(-((xx - 40.3) ** 2 + (yy - 30.6) ** 2) / (2 * 1.5 ** 2))
+    lum = widefield.bayer_luminance(a.astype(np.uint16)).astype(np.float64)
+    assert lum.dtype == np.float64 and lum.shape == (h, w)
+    sky = lum[5:20, 5:20]
+    assert sky.std() < 1.0 and sky.mean() == pytest.approx((200 + 300 + 260 + 190) / 4, abs=1)
+    v = np.clip(lum - sky.mean(), 0, None) * ((abs(xx - 40) < 8) & (abs(yy - 31) < 8))  # around the star
+    cx, cy = (v * xx).sum() / v.sum(), (v * yy).sum() / v.sum()
+    assert cx == pytest.approx(40.3, abs=0.1) and cy == pytest.approx(30.6, abs=0.1)
+    sx = math.sqrt((v * (xx - cx) ** 2).sum() / v.sum())
+    sy = math.sqrt((v * (yy - cy) ** 2).sum() / v.sum())
+    assert sx == pytest.approx(sy, rel=0.05)
