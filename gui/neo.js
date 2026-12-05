@@ -6,7 +6,7 @@
 import { html, useState, useEffect, useRef, useMemo } from './vendor/preact-htm-standalone.module.js';
 import { Select } from './lib/ui.js';
 import { drawSky } from './lib/charts.js';
-import { useSkyHover, SkyTip, skyState, sunText } from './lib/skyhover.js';
+import { useSkyHover, SkyTip, skyState, sunText, rangeText } from './lib/skyhover.js';
 import { utc, loadPref, savePref } from './lib/util.js';
 
 const LD_KM = 384400;
@@ -112,7 +112,8 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
   const setMinPrio = (v) => { setMinPrioState(v); savePref('neo_min', v); };
   const sel = focus;
   const hoverPts = useMemo(() => (detail?.sky?.path || []).map((p) => ({ az: p.az_deg, el: p.el_deg,
-    lines: [`${utcDT(p.t_ns)} UTC`, `az ${p.az_deg.toFixed(1)}° el ${p.el_deg.toFixed(1)}°`, sunText(p.sun_el_deg)] })), [detail?.sky]);
+    lines: [`${utcDT(p.t_ns)} UTC`, `az ${p.az_deg.toFixed(1)}° el ${p.el_deg.toFixed(1)}°`,
+      ...(p.range_km ? [rangeText(p.range_km)] : []), sunText(p.sun_el_deg)] })), [detail?.sky]);
   const [hover, onSkyMove, onSkyLeave, setHover] = useSkyHover(skyRef, hoverPts);
   useEffect(() => setHover(null), [sel]);
 

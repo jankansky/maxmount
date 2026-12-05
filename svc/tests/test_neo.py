@@ -74,6 +74,8 @@ def test_ephemeris_seen_from_the_site(settings, des):
     assert 38 < sky["rate_stars_arcsec_min"] < 50  # 5 km/s across 1.5e6 km: 41"/min, plus the site's own motion
     assert 5 < sky["rate_arcsec_s"] < 25  # the mount: mostly the sky's rotation
     assert sky["up"] and sky["path"]
+    near = min(sky["path"], key=lambda q: abs(q["t_ns"] - f.sample_now))  # each point has its range from the site
+    assert near["range_km"] == pytest.approx(sky["range_km"], rel=0.02)
     if des == "TST0001":
         assert job.ephem.impact_fraction == pytest.approx(1 / 3)
         assert "sampled orbit 1 of 3" in job.ephem.source

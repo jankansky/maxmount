@@ -223,10 +223,13 @@ def test_pass_preview(stack):
                 mask = settings.tracking.horizon_min_el_deg
                 assert abs(sky[0][1] - mask) < 0.5 and abs(sky[-1][1] - mask) < 0.5
                 assert abs(max(q[1] for q in sky) - np.degrees(p.max_el)) < 0.2
-                # [az, el, sunlit, tone, t_ns, sun_el]: the tone follows sunlit and the Sun.
-                for _a, _e, lit, tone, t_ns, sun_el in sky:
+                # [az, el, sunlit, tone, t_ns, sun_el, range_km]: the tone follows sunlit and the
+                # Sun; the range is shortest near culmination (LEO: hundreds to a few thousand km).
+                for _a, _e, lit, tone, t_ns, sun_el, rng in sky:
                     want = "day" if not lit or sun_el >= -6 else "dark" if sun_el < -18 else "twilight"
-                    assert tone == want and p.rise_ns <= t_ns <= p.set_ns
+                    assert tone == want and p.rise_ns <= t_ns <= p.set_ns and 150 < rng < 5000
+                top = max(sky, key=lambda q: q[1])
+                assert top[6] == pytest.approx(min(q[6] for q in sky), rel=0.02)
                 assert d["sunlit"] in ("sunlit", "in shadow", "partly sunlit") and d["sunlit"] in rep["message"]
 
                 await ws.send_str(json.dumps({"type": "request", "id": 2, "op": "pass_preview", "args": {"name": "x"}}))
@@ -625,6 +628,13 @@ def test_fits_endpoint_serves_captures_only(tmp_path):
             b, hb = _read(await r.read())
             assert b.shape == (24, 32) and b[0, 0] == pytest.approx(a[:2, :2].mean(), abs=0.5)
             assert hb["CRPIX1"] == pytest.approx((32.5 - 0.5) / 2 + 0.5) and hb["CD1_1"] == pytest.approx(2e-4)
+            # A colour camera's mosaic as luminance: the pattern cancels.
+            m = np.zeros((48, 64), np.uint16)
+            m[0::2, 0::2], m[0::2, 1::2], m[1::2, 0::2], m[1::2, 1::2] = 200, 300, 120, 200
+            fitsio.write(day / "c.fits", m, [("BAYERPAT", "GRBG")])
+            r = await c.get("/fits", params={"path": str(day / "c.fits"), "view": "lum"})
+            lum, hl = _read(await r.read())
+            assert r.status == 200 and "BAYERPAT" not in hl and lum[5:40, 5:55].std() < 1 and abs(lum.mean() - 205) < 2
             for bad in (tmp_path / "secret.fits", day / "f.json", day / "../../../secret.fits"):
                 r = await c.get("/fits", params={"path": str(bad)})
                 assert r.status == 403, bad

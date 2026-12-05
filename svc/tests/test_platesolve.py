@@ -156,3 +156,20 @@ def test_widefield_records_ser(tmp_path):
     assert s["color"] == "MONO" and s["frames"].shape[1:] == (240, 320) and len(s["frames"]) >= 2  # the simulator renders a few frames a second
     assert rec.path.name.startswith("t_MONO16_320x240_20ms") and rec.reason == "1 s recorded"
     b.close()
+
+
+def test_bayer_rgb_preview_is_white_balanced():
+    """The colour preview of a raw GRBG mosaic: half resolution, the sky background grey
+    (each channel's median equal) whatever the channels' raw levels, a red star still red."""
+    from maxmount_svc import widefield
+
+    h, w = 60, 80
+    a = np.zeros((h, w))
+    a[0::2, 0::2], a[0::2, 1::2], a[1::2, 0::2], a[1::2, 1::2] = 200, 300, 120, 200  # G R / B G
+    a[20:24:2, 41:44:2] += 3000  # a red star: only R pixels (GRBG: even rows, odd columns)
+    rgb = widefield.bayer_rgb(a.astype(np.uint16), "GRBG")
+    assert rgb.shape == (30, 40, 3) and rgb.dtype == np.uint16
+    med = [float(np.median(rgb[..., c])) for c in range(3)]
+    assert med[0] == pytest.approx(med[1], abs=1) and med[2] == pytest.approx(med[1], abs=1)
+    star = rgb[10:12, 20:22].reshape(-1, 3).max(axis=0).astype(int)
+    assert star[0] > 5 * star[2]

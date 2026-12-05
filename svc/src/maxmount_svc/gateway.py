@@ -231,13 +231,18 @@ class ImagingState:
                 "profiles": [p.summary() for p in self.settings.imaging.profiles.values()]}
 
 
-def _binned_fits(path: Path, b: int) -> tuple[None, bytes]:
-    """A FITS frame binned b x b (mean), its header kept (WCS scaled to the binned pixels)."""
+def _binned_fits(path: Path, b: int, lum: bool = False) -> tuple[None, bytes]:
+    """A FITS frame binned b x b (mean), its header kept (WCS scaled to the binned pixels);
+    lum: a colour camera's raw mosaic (BAYERPAT) as luminance first."""
     from . import fitsio
+    from .widefield import bayer_luminance
 
     data, hdr = fitsio.read(path)
     if data.ndim != 2:
         raise web.HTTPBadRequest(text="only 2-D frames can be binned")
+    if lum and hdr.get("BAYERPAT"):
+        data = bayer_luminance(data)
+        hdr = {k: v for k, v in hdr.items() if k not in ("BAYERPAT", "XBAYROFF", "YBAYROFF")}
     h, w = (data.shape[0] // b) * b, (data.shape[1] // b) * b
     binned = data[:h, :w].reshape(h // b, b, w // b, b).mean(axis=(1, 3))
     if hdr.get("BITPIX", 16) in (8, 16):
@@ -252,7 +257,10 @@ def _binned_fits(path: Path, b: int) -> tuple[None, bytes]:
         elif k in ("CDELT1", "CDELT2", "CD1_1", "CD1_2", "CD2_1", "CD2_2", "XPIXSZ", "YPIXSZ", "XBINNING", "YBINNING"):
             v = float(v) * b if not k.endswith("BINNING") else int(v) * b
         cards.append((k, v))
-    cards.append(("HISTORY", f"binned {b}x{b} (mean) for display by maxmount"))
+    if lum:
+        cards.append(("HISTORY", "Bayer mosaic as luminance (2x2 cells averaged) by maxmount"))
+    if b > 1:
+        cards.append(("HISTORY", f"binned {b}x{b} (mean) for display by maxmount"))
     return None, fitsio.fits_bytes(binned, cards)
 
 
@@ -552,7 +560,7 @@ class Gateway:
                "height": f.height, "stretched": f.stretched, "histogram": list(f.histogram), "median": f.median,
                "p99": f.p99, "saturated_frac": f.saturated_frac, "files": list(f.files), "exposure_s": f.exposure_s,
                "iso": f.iso, "shutter": f.shutter, "gain": f.gain, "bit_depth": f.bit_depth,
-               "scale": f.scale, "lo": f.lo, "hi": f.hi, "data_min": f.data_min, "data_max": f.data_max,
+               "scale": f.scale, "lo": f.lo, "hi": f.hi, "data_min": f.data_min, "data_max": f.data_max, "color": f.color,
                "jpeg": base64.b64encode(f.jpeg).decode("ascii")}
         if f.roi:
             fin = lambda v: v if math.isfinite(v) else None  # noqa: E731 - JSON has no NaN
@@ -745,12 +753,14 @@ class Gateway:
             "visibility_deg": self._visibility_deg(float(alt[i_c])),
             "site": [self.settings.site.longitude_deg, self.settings.site.latitude_deg],
         }
-        # Sky path from rise to set (apparent az/el), whether the satellite is sunlit, and the
-        # sky at the site: [az, el, sunlit, tone, t_ns, sun_el]. Tone: 'dark' sunlit under a dark
-        # sky (Sun below -18 deg), 'twilight' sunlit in twilight, 'day' in shadow or in daylight.
+        # Sky path from rise to set (apparent az/el), whether the satellite is sunlit, the sky at
+        # the site and the range: [az, el, sunlit, tone, t_ns, sun_el, range_km]. Tone: 'dark'
+        # sunlit under a dark sky (Sun below -18 deg), 'twilight' sunlit in twilight, 'day' in
+        # shadow or in daylight.
         ts = np.unique(np.concatenate([np.arange(rise, set_, 5 * NS, dtype=np.int64), [set_]]))
         az, el = sat.observed(ts)
         lit = sat.sunlit(ts)
+        rng = np.linalg.norm(sat.geometric_enu_km(ts), axis=-1)
         from .skyframe import BodyTarget
         from .targets import Sampled
 
@@ -760,8 +770,9 @@ class Gateway:
         def tone(s, se):
             return "day" if not s or se >= -6 else "dark" if se < -18 else "twilight"
 
-        sky = [[round(math.degrees(a), 2), round(math.degrees(e), 2), int(bool(s)), tone(s, se), int(t), round(float(se), 1)]
-               for a, e, s, t, se in zip(az, el, lit, ts, sun_el)]
+        sky = [[round(math.degrees(a), 2), round(math.degrees(e), 2), int(bool(s)), tone(s, se), int(t), round(float(se), 1),
+                round(float(r), 1)]
+               for a, e, s, t, se, r in zip(az, el, lit, ts, sun_el, rng)]
         n_lit = int(np.count_nonzero(lit))
         sunlit = "sunlit" if n_lit == len(ts) else "in shadow" if n_lit == 0 else "partly sunlit"
         return True, f"preview {sat.name}: {sunlit}", {"ground": ground, "sky": sky, "sunlit": sunlit}
@@ -1716,13 +1727,15 @@ class Gateway:
             b = int(request.query.get("bin", "1"))
         except ValueError:
             b = 1
+        lum = request.query.get("view") == "lum"
         headers = {"Content-Disposition": f'inline; filename="{p.name}"'}
-        if b <= 1:
+        if b <= 1 and not lum:
             return web.FileResponse(p, headers={**headers, "Content-Type": "application/fits"})
-        b = min(b, 8)
-        data, body = await asyncio.get_running_loop().run_in_executor(None, _binned_fits, p, b)
+        b = min(max(b, 1), 8)
+        data, body = await asyncio.get_running_loop().run_in_executor(None, _binned_fits, p, b, lum)
+        tag = ("_lum" if lum else "") + (f"_bin{b}" if b > 1 else "")
         return web.Response(body=body, content_type="application/fits",
-                            headers={"Content-Disposition": f'inline; filename="{p.stem}_bin{b}{p.suffix}"'})
+                            headers={"Content-Disposition": f'inline; filename="{p.stem}{tag}{p.suffix}"'})
 
     def make_app(self) -> web.Application:
         app = web.Application()

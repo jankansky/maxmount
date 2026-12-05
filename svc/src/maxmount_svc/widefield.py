@@ -58,6 +58,23 @@ BAYER_FORMATS = ["RAW16", "RAW8"]
 BAYERPAT = {"GR": "GRBG", "RG": "RGGB", "GB": "GBRG", "BG": "BGGR"}
 
 
+def bayer_rgb(a: np.ndarray, pattern: str) -> np.ndarray:
+    """A Bayer mosaic (pattern: FITS BAYERPAT, e.g. GRBG) as RGB at half resolution, one pixel
+    per 2 x 2 cell, white-balanced so that the frame's median (the sky background) is grey.
+    Same dtype; for previews."""
+    h, w = a.shape[0] // 2 * 2, a.shape[1] // 2 * 2
+    cells = {(0, 0): a[0:h:2, 0:w:2], (0, 1): a[0:h:2, 1:w:2], (1, 0): a[1:h:2, 0:w:2], (1, 1): a[1:h:2, 1:w:2]}
+    pos = {c: [] for c in "RGB"}
+    for k, (i, j) in enumerate(((0, 0), (0, 1), (1, 0), (1, 1))):
+        pos[pattern[k]].append(cells[(i, j)].astype(np.float32))
+    ch = [sum(pos[c]) / len(pos[c]) for c in "RGB"]
+    g = float(np.median(ch[1])) or 1.0
+    gains = [min(4.0, max(0.25, g / (float(np.median(c)) or g))) for c in ch]
+    rgb = np.stack([c * k for c, k in zip(ch, gains)], axis=-1)
+    top = np.iinfo(a.dtype).max if np.issubdtype(a.dtype, np.integer) else None
+    return np.clip(rgb, 0, top).astype(a.dtype) if top else rgb
+
+
 def bayer_luminance(a: np.ndarray) -> np.ndarray:
     """A Bayer mosaic as luminance at full resolution: the mean of each 2 x 2 cell (one R, two G,
     one B), centred on the pixel by averaging the four cells that contain it. The colour pattern
@@ -214,9 +231,13 @@ class _WidefieldBase:
         return [r for r in ROI_PRESETS if r == "full" or (int(r.split("x")[0]) < w and int(r.split("x")[1]) < h)]
 
     def luminance(self, frame: np.ndarray) -> np.ndarray:
-        """What plate solving and the preview see: the frame, or a colour camera's mosaic as
-        luminance (bayer_luminance)."""
+        """What plate solving sees: the frame, or a colour camera's mosaic as luminance
+        (bayer_luminance)."""
         return bayer_luminance(frame) if self.bayer else frame
+
+    def display(self, frame: np.ndarray) -> np.ndarray:
+        """What the preview shows: the frame, or a colour camera's mosaic in colour (bayer_rgb)."""
+        return bayer_rgb(frame, self.bayer) if self.bayer else frame
 
     # -- settings -------------------------------------------------------------------------------
     def settings(self) -> list[dict]:
@@ -382,7 +403,7 @@ class _WidefieldBase:
             time.sleep(0.01)
         else:
             raise CameraError("no frame from the camera")
-        return self.luminance(latest), self.full_scale()
+        return self.display(latest), self.full_scale()
 
     def frame_after(self, t_ns: int, timeout_s: float | None = None) -> tuple[np.ndarray, int, float]:
         """The first frame whose exposure starts at or after t_ns: (frame, mid-exposure ns, exposure s)."""
@@ -415,7 +436,7 @@ class _WidefieldBase:
         h, w = frame.shape[:2]
         name = f"{self.v['format']}_{w}x{h}_{self.v['exposure_ms']:g}ms.fits"
         bits = 16 if frame.dtype == np.uint16 else 8
-        return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self.luminance(frame), full_scale=self.full_scale(),
+        return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self.display(frame), full_scale=self.full_scale(),
                     gain=float(self.v["gain"]), bit_depth=bits, note="widefield")
 
     # Implemented by the backends.

@@ -506,9 +506,12 @@ def sky_summary(site: Site, eph: Ephem, now_ns: int, mask_deg: float) -> dict:
 
     sun = Sampled(BodyTarget(site, "sun"), int(min(ts[0], now_ns)) - 600 * NS, int(tgt.t1_ns) + 600 * NS, step_s=600)
     _sa, sun_el = sun.observed(ts)
+    from . import skyframe as _skyf
+
+    prng = _skyf.topocentric(tgt.geocentric_km(ts) / AU_KM, ts, site)[2] * AU_KM  # from the site, km
     path = [{"t_ns": int(t), "az_deg": round(math.degrees(a), 3), "el_deg": round(math.degrees(e), 3),
-             "sun_el_deg": round(math.degrees(s), 1)}
-            for t, a, e, s in zip(ts, paz, pel, sun_el)]
+             "sun_el_deg": round(math.degrees(s), 1), "range_km": round(float(r), 1)}
+            for t, a, e, s, r in zip(ts, paz, pel, sun_el, prng)]
     t_start = max(tgt.t0_ns, now_ns)
     up = planner.find_passes(tgt, t_start, tgt.t1_ns, math.radians(mask_deg), step_s=60) if tgt.t1_ns > t_start + 60 * NS else []
 

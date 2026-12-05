@@ -45,6 +45,8 @@
   <header>
     <h1 id="name">Frame viewer</h1>
     <span class="muted" id="info"></span>
+    <label id="viewlab" hidden>Show <select id="view" aria-label="Show">
+      <option value="lum">luminance</option><option value="raw">raw Bayer mosaic</option></select></label>
     <label>Binning <select id="bin" aria-label="Binning">
       <option value="1">full resolution</option><option value="2">2×2</option><option value="4">4×4</option></select></label>
     <a id="download" href="#" download>Download FITS</a>
@@ -65,7 +67,14 @@
       var sel = document.getElementById('bin');
       sel.value = bin;
       sel.onchange = function () { q.set('bin', sel.value); location.search = q.toString(); };
-      var url = 'fits?path=' + encodeURIComponent(path) + (bin !== '1' ? '&bin=' + bin : '');
+      var view = q.get('view') || 'raw';
+      if (q.get('bayer') === '1') {
+        document.getElementById('viewlab').hidden = false;
+        var vs = document.getElementById('view');
+        vs.value = view;
+        vs.onchange = function () { q.set('view', vs.value); location.search = q.toString(); };
+      }
+      var url = 'fits?path=' + encodeURIComponent(path) + (bin !== '1' ? '&bin=' + bin : '') + (view === 'lum' ? '&view=lum' : '');
       document.getElementById('download').href = 'fits?path=' + encodeURIComponent(path);
       // The display fills the window's width (square up to the window's height).
       var w = Math.max(320, Math.min(window.innerWidth - 32, 1400));
@@ -76,9 +85,10 @@
       document.getElementById('JS9Menubar').setAttribute('data-width', w);
       document.getElementById('JS9Colorbar').setAttribute('data-width', w);
       if (!path) return;
-      document.getElementById('info').textContent = bin !== '1' ? 'binned ' + bin + '×' + bin + ' for display' : '';
+      document.getElementById('info').textContent = [view === 'lum' ? 'luminance of the colour mosaic' : '',
+        bin !== '1' ? 'binned ' + bin + '×' + bin + ' for display' : ''].filter(Boolean).join(', ');
       // Load once JS9 is ready; the URL has no .fits extension, so the file name is given.
-      JS9.Preload(url, { filename: (bin !== '1' ? name.replace(/(\.[^.]+)$/, '_bin' + bin + '$1') : name), display: 'JS9' });
+      JS9.Preload(url, { filename: name, display: 'JS9' });
     })();
   </script>
 </body>

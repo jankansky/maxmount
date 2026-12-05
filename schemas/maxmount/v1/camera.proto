@@ -308,6 +308,7 @@ message CameraFrame {
   double hi = 24;
   double data_min = 25;
   double data_max = 26;
+  bool color = 27;              // an RGB preview (colour camera)
 }
 
 // The tracked target in one frame. Positions in binned sensor pixels from the sensor's

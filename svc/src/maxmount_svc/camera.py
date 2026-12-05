@@ -145,7 +145,7 @@ def frame_from_array(a: np.ndarray, kind: str, stretch, max_px: int = 1600, full
     f = mpb.CameraFrame(t_ns=time.time_ns(), kind=kind, width=a.shape[1], height=a.shape[0], stretched=scale != "linear",
                         median=float(np.median(lum8)), p99=float(np.percentile(lum8, 99)),
                         saturated_frac=float(np.mean(lum >= 0.98 * full)), scale=scale, lo=lo, hi=hi,
-                        data_min=float(lum.min()), data_max=float(lum.max()))
+                        data_min=float(lum.min()), data_max=float(lum.max()), color=a.ndim == 3)
     f.histogram.extend(int(x) for x in hist)
     x = np.clip((a.astype(np.float32) - lo) / (hi - lo), 0, 1)
     if scale == "asinh":

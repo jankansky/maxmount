@@ -176,5 +176,6 @@ export function inspectLink(frame) {
   // Previews of big frames are decimated (camera.frame_from_array, 1600 px): a 3008 px frame shows as 1504.
   const bin = Math.max(frame.width || 0, frame.height || 0) > 1200 ? 2 : 1;
   const theme = document.documentElement.dataset.theme || 'dark';
-  return `js9.html?path=${encodeURIComponent(f)}&bin=${bin}&theme=${theme}`;
+  // A colour camera's capture is its raw mosaic: open its luminance (the viewer can switch).
+  return `js9.html?path=${encodeURIComponent(f)}&bin=${bin}&theme=${theme}${frame.color ? '&bayer=1&view=lum' : ''}`;
 }

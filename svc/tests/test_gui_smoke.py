@@ -269,7 +269,7 @@ def test_pass_preview(gui_url, monkeypatch):
                 break
         assert found, "no pass point found under the mouse"
         t = tip.text_content()
-        assert "UTC" in t and ("sunlit" in t or "shadow" in t) and "Sun" in t and "NaN" not in t, t
+        assert "UTC" in t and ("sunlit" in t or "shadow" in t) and "Sun" in t and "NaN" not in t and " km" in t, t
         tb, cb = tip.bounding_box(), box
         assert cb["x"] - 5 < tb["x"] < cb["x"] + cb["width"] + 20, (tb, cb)  # placed at the canvas, not off to the side
         page.mouse.move(0, 0)
@@ -546,13 +546,11 @@ def test_zwo_panel(gui_url, served, tmp_path, engine):  # noqa: F811
             # Inspect opens the capture's FITS in the JS9 viewer.
             href = panel.get_by_role("link", name="Inspect").get_attribute("href")
             assert href.startswith("js9.html?path=") and ".fits" in href, href
-            # Preview display: zscale by default with its levels; a colour map and a right-drag
-            # (contrast/bias) are drawn in the browser.
+            # Preview display: zscale by default with its levels; the ASI224MC is a colour camera,
+            # so no colour map (its preview is RGB); a right-drag (contrast/bias) is drawn in the
+            # browser.
             assert "zscale" in panel.locator(".tag").text_content()
-            panel.get_by_label("Colour map").select_option("heat")
-            page.wait_for_timeout(500)
-            rgb = page.evaluate("() => { const c = document.querySelector(\"[aria-label='C8 camera'] .frameimg\"); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, b = 0; for (let i = 0; i < d.length; i += 4) { r += d[i]; b += d[i + 2]; } return [r, b]; }")
-            assert rgb[0] > 1.5 * rgb[1], rgb  # heat: red over blue
+            assert panel.get_by_label("Colour map").count() == 0
             b = panel.locator(".camview").bounding_box()
             page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
             page.mouse.down(button="right")
@@ -560,7 +558,6 @@ def test_zwo_panel(gui_url, served, tmp_path, engine):  # noqa: F811
             page.mouse.up(button="right")
             assert " c " in panel.locator(".tag").text_content() and panel.locator(".camview.zoom").count() == 0
             panel.get_by_role("button", name="Reset contrast").click()
-            panel.get_by_label("Colour map").select_option("grey")
             panel.get_by_label("Preview scale").select_option("minmax")
             page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] .tag\").textContent.includes('minmax')", timeout=10000)
             panel.get_by_label("Preview scale").select_option("zscale")
@@ -624,6 +621,16 @@ def test_zwo_cooler(gui_url, served, tmp_path, engine):  # noqa: F811
             page.goto(gui_url)
             bar = page.locator("[aria-label='C8 camera'] [aria-label=Cooler]")
             bar.get_by_role("button", name="Cooler").wait_for(timeout=15000)
+            # A mono camera's preview takes a colour map, drawn in the browser.
+            panel = page.locator("[aria-label='C8 camera']")
+            panel.get_by_role("button", name="Video").click()
+            panel.locator(".frameimg[aria-label='live view']").wait_for(timeout=10000)
+            panel.get_by_label("Colour map").select_option("heat")
+            page.wait_for_timeout(800)
+            rgb = page.evaluate("() => { const c = document.querySelector(\"[aria-label='C8 camera'] .frameimg\"); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, b = 0; for (let i = 0; i < d.length; i += 4) { r += d[i]; b += d[i + 2]; } return [r, b]; }")
+            assert rgb[0] > 1.5 * rgb[1], rgb  # heat: red over blue
+            panel.get_by_label("Colour map").select_option("grey")
+            panel.get_by_role("button", name="Video on").click()
             assert "off" in bar.text_content()
             target = bar.get_by_label("Target")
             target.fill("-10")
@@ -989,7 +996,7 @@ def test_neo_screen_and_alerts(gui_url, tmp_path, engine):
             if found:
                 break
         assert found, "no path point found under the mouse"
-        assert "UTC" in tip.text_content() and "Sun" in tip.text_content(), tip.text_content()
+        assert "UTC" in tip.text_content() and "Sun" in tip.text_content() and "range" in tip.text_content(), tip.text_content()
         page.screenshot(path=os.environ.get("MAXMOUNT_SHOT", str(tmp_path / "neo.png")))
         page.mouse.move(box["x"] - 50, box["y"] - 50)
         assert tip.count() == 0

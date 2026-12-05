@@ -43,3 +43,14 @@ export function sunText(sunEl) {
   if (!t) return 'sky state unknown';
   return `${t === 'dark' ? 'dark sky' : t === 'twilight' ? 'twilight' : 'daylight'} (Sun ${Number(sunEl).toFixed(0)}°)`;
 }
+
+// A range for the hover: km, with lunar distances (384,400 km) beyond 20,000 km and au beyond
+// 0.05 au.
+export function rangeText(km) {
+  const r = Number(km);
+  if (!Number.isFinite(r) || r <= 0) return '';
+  const k = Math.round(r).toLocaleString('en-US');
+  if (r < 20000) return `range ${k} km`;
+  const ld = r / 384400, au = r / 149597870.7;
+  return au >= 0.05 ? `range ${au.toFixed(3)} au (${ld.toFixed(0)} LD)` : `range ${k} km (${ld.toFixed(ld < 10 ? 2 : 1)} LD)`;
+}
