@@ -103,7 +103,9 @@ def read_fix(host: str = "localhost", port: int = 2947, n: int = 10, timeout: fl
 def save(fix: Fix, path: Path | None = None) -> None:
     path = path or cache_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    # Several services start together and each saves the fix: one temporary file each, or one
+    # moves the other's away mid-save.
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
     tmp.write_text(json.dumps(asdict(fix), indent=2))
     tmp.replace(path)
 
