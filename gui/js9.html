@@ -1,0 +1,85 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- FITS viewer for captured frames: JS9 (SAO, MIT licence; vendor/js9) on a frame served by
+     the gateway (/fits?path=...&bin=...). Opened from a camera panel's Inspect button:
+     js9.html?path=<file on the Pi>&bin=<1|2|4>&theme=<dark|red>. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Frame viewer</title>
+  <link rel="stylesheet" href="vendor/js9/js9support.css" />
+  <link rel="stylesheet" href="vendor/js9/js9.css" />
+  <style>
+    :root { --bg: #0a0d12; --text: #c3ccd6; --muted: #8693a1; --line: #232d39; --accent: #4fa8d8; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 13px system-ui, sans-serif; }
+    header { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+    header h1 { font-size: 14px; margin: 0; font-weight: 600; }
+    header .muted { color: var(--muted); }
+    header a, header select { color: var(--accent); background: transparent; border: 1px solid var(--line); border-radius: 4px; padding: 2px 6px; font: inherit; }
+    main { padding: 8px 16px 16px; }
+    .JS9Menubar, .JS9Colorbar { margin: 4px 0; }
+    /* Dark surroundings for the image (JS9's default is light grey). */
+    div.JS9, canvas.JS9Image { background: #000 !important; }
+    div.JS9 .JS9Message { color: var(--text) !important; }
+    /* The night theme: everything through a red-only filter (as the main GUI does). */
+    body.red { filter: url(#red-only) brightness(0.85); }
+    body.red .JS9Menubar, body.red .JS9Colorbar { opacity: 0.5; }
+  </style>
+  <script>
+    // JS9 preferences before JS9 loads: no helper (static files only), zscale limits.
+    var JS9Prefs = {
+      globalOpts: { helperType: 'none', alerts: true, workerPath: 'vendor/js9/js9worker.js' },
+      imageOpts: { colormap: 'grey', scale: 'linear', scaleclipping: 'zscale' },
+    };
+  </script>
+  <script src="vendor/js9/js9support.min.js"></script>
+  <script src="vendor/js9/js9.min.js"></script>
+  <script src="vendor/js9/js9plugins.min.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <filter id="red-only" color-interpolation-filters="sRGB">
+      <feColorMatrix type="matrix" values="0.21 0.72 0.07 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0" /></filter>
+  </svg>
+  <header>
+    <h1 id="name">Frame viewer</h1>
+    <span class="muted" id="info"></span>
+    <label>Binning <select id="bin" aria-label="Binning">
+      <option value="1">full resolution</option><option value="2">2×2</option><option value="4">4×4</option></select></label>
+    <a id="download" href="#" download>Download FITS</a>
+  </header>
+  <main>
+    <div class="JS9Menubar" id="JS9Menubar"></div>
+    <div class="JS9" id="JS9"></div>
+    <div class="JS9Colorbar" id="JS9Colorbar"></div>
+  </main>
+  <script>
+    (function () {
+      var q = new URLSearchParams(location.search);
+      var path = q.get('path') || '';
+      var bin = q.get('bin') || '1';
+      if (q.get('theme') === 'red') document.body.classList.add('red');
+      var name = path.split('/').pop();
+      document.getElementById('name').textContent = name || 'no frame given';
+      var sel = document.getElementById('bin');
+      sel.value = bin;
+      sel.onchange = function () { q.set('bin', sel.value); location.search = q.toString(); };
+      var url = 'fits?path=' + encodeURIComponent(path) + (bin !== '1' ? '&bin=' + bin : '');
+      document.getElementById('download').href = 'fits?path=' + encodeURIComponent(path);
+      // The display fills the window's width (square up to the window's height).
+      var w = Math.max(320, Math.min(window.innerWidth - 32, 1400));
+      var h = Math.max(320, Math.min(window.innerHeight - 170, w));
+      var d = document.getElementById('JS9');
+      d.setAttribute('data-width', w);
+      d.setAttribute('data-height', h);
+      document.getElementById('JS9Menubar').setAttribute('data-width', w);
+      document.getElementById('JS9Colorbar').setAttribute('data-width', w);
+      if (!path) return;
+      document.getElementById('info').textContent = bin !== '1' ? 'binned ' + bin + '×' + bin + ' for display' : '';
+      // Load once JS9 is ready; the URL has no .fits extension, so the file name is given.
+      JS9.Preload(url, { filename: (bin !== '1' ? name.replace(/(\.[^.]+)$/, '_bin' + bin + '$1') : name), display: 'JS9' });
+    })();
+  </script>
+</body>
+</html>

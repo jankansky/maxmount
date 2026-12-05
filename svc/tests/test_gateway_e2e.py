@@ -4,6 +4,9 @@ gateway's WebSocket like the browser does."""
 import asyncio
 import tempfile
 import json
+from pathlib import Path
+
+import numpy as np
 
 import aiohttp
 import pytest
@@ -591,3 +594,47 @@ def test_neo_alerts_and_tracking(stack):
             await gw.stop()
 
     asyncio.run(run())
+
+
+def test_fits_endpoint_serves_captures_only(tmp_path):
+    """GET /fits: a capture under a camera's data directory, whole or binned (mean, header and
+    WCS kept); nothing outside the data directories, nothing but FITS."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    from maxmount_svc import fitsio
+    from maxmount_svc.config import load_system
+
+    settings = load_system(str(Path(__file__).resolve().parents[2] / "config/systems/sim-altaz/system.yaml"))
+    settings.zwo.data_dir = str(tmp_path / "data")
+    day = tmp_path / "data" / "zwo" / "20261205"
+    day.mkdir(parents=True)
+    a = (np.arange(64 * 48, dtype=np.uint16).reshape(48, 64) * 7)
+    fitsio.write(day / "f.fits", a, [("EXPTIME", 1.5), ("CRPIX1", 32.5), ("CD1_1", 1e-4)])
+    (day / "f.json").write_text("{}")
+    (tmp_path / "secret.fits").write_bytes(b"x")
+    gw = Gateway(settings, host="127.0.0.1", port=0)
+
+    async def run():
+        async with TestClient(TestServer(gw.make_app())) as c:
+            r = await c.get("/fits", params={"path": str(day / "f.fits")})
+            assert r.status == 200 and r.headers["Content-Type"] == "application/fits"
+            data, hdr = _read(await r.read())
+            assert data.shape == (48, 64) and hdr["EXPTIME"] == 1.5
+            r = await c.get("/fits", params={"path": str(day / "f.fits"), "bin": "2"})
+            assert r.status == 200
+            b, hb = _read(await r.read())
+            assert b.shape == (24, 32) and b[0, 0] == pytest.approx(a[:2, :2].mean(), abs=0.5)
+            assert hb["CRPIX1"] == pytest.approx((32.5 - 0.5) / 2 + 0.5) and hb["CD1_1"] == pytest.approx(2e-4)
+            for bad in (tmp_path / "secret.fits", day / "f.json", day / "../../../secret.fits"):
+                r = await c.get("/fits", params={"path": str(bad)})
+                assert r.status == 403, bad
+            r = await c.get("/fits", params={"path": str(day / "nope.fits")})
+            assert r.status == 404
+
+    asyncio.run(run())
+
+
+def _read(body: bytes):
+    from maxmount_svc.astrometry import read_fits
+
+    return read_fits(body)

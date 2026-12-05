@@ -54,7 +54,67 @@ def _pil():
     return Image
 
 
-def frame_from_jpeg(jpeg: bytes, kind: str, stretch: bool, max_px: int = 1600) -> mpb.CameraFrame:
+SCALES = ("zscale", "asinh", "minmax", "linear")
+
+
+def zscale(a: np.ndarray, nsamples: int = 1000, contrast: float = 0.25, max_reject: float = 0.5,
+           min_npixels: int = 5, krej: float = 2.5, max_iterations: int = 5) -> tuple[float, float]:
+    """IRAF's zscale (as in astropy's ZScaleInterval and JS9/DS9): a line fitted to the sorted
+    sample of pixel values, with outliers rejected, its slope divided by contrast, around the
+    median. Shows the background and faint stars; bright stars saturate."""
+    v = np.asarray(a, dtype=np.float64).ravel()
+    v = v[np.isfinite(v)]
+    if v.size == 0:
+        return 0.0, 1.0
+    stride = int(max(1.0, v.size / nsamples))
+    samples = np.sort(v[::stride][:nsamples])
+    npix = samples.size
+    vmin, vmax = float(samples[0]), float(samples[-1])
+    x = np.arange(npix)
+    good, last = npix, npix + 1
+    bad = np.zeros(npix, bool)
+    minpix = max(min_npixels, int(npix * max_reject))
+    kernel = np.ones(max(1, int(npix * 0.01)))
+    fit = None
+    for _ in range(max_iterations):
+        if good >= last or good < minpix:
+            break
+        fit = np.polyfit(x[~bad], samples[~bad], 1)
+        flat = samples - np.polyval(fit, x)
+        thr = krej * float(flat[~bad].std())
+        bad |= (flat < -thr) | (flat > thr)
+        bad = np.convolve(bad, kernel, mode="same") > 0
+        last, good = good, int((~bad).sum())
+    if fit is not None and good >= minpix:
+        slope = fit[0] / contrast if contrast > 0 else fit[0]
+        centre = (npix - 1) // 2
+        med = float(np.median(samples))
+        vmin = max(vmin, med - (centre - 1) * slope)
+        vmax = min(vmax, med + (npix - centre) * slope)
+    return float(vmin), float(vmax)
+
+
+def scale_limits(lum: np.ndarray, scale: str, full: float) -> tuple[float, float]:
+    """The values shown as black and white for a preview scale (SCALES). A frame with no range
+    to speak of (three values or fewer, e.g. a dark at 8 bits) is shown mid-grey, not black or
+    white."""
+    if scale == "zscale":
+        lo, hi = zscale(lum)
+    elif scale == "minmax":
+        lo, hi = float(lum.min()), float(lum.max())
+    elif scale == "asinh":
+        lo, hi = (float(v) for v in np.percentile(lum, (0.5, 99.9)))
+    else:
+        lo, hi = 0.0, float(full)
+    sample = lum.ravel()[:: max(1, lum.size // 20000)]
+    if hi - lo < full * 1e-6 or hi <= lo or (scale != "linear" and np.unique(sample).size <= 3):
+        c = float(np.median(lum))
+        half = max(full / 512, 0.5)
+        lo, hi = c - half, c + half
+    return lo, hi
+
+
+def frame_from_jpeg(jpeg: bytes, kind: str, stretch, max_px: int = 1600) -> mpb.CameraFrame:
     """A frame from a camera's JPEG: downscaled to max_px on decode, then frame_from_array."""
     Image = _pil()
     im = Image.open(io.BytesIO(jpeg))
@@ -65,11 +125,14 @@ def frame_from_jpeg(jpeg: bytes, kind: str, stretch: bool, max_px: int = 1600) -
     return frame_from_array(np.asarray(im), kind, stretch)
 
 
-def frame_from_array(a: np.ndarray, kind: str, stretch: bool, max_px: int = 1600, full_scale: float | None = None) -> mpb.CameraFrame:
+def frame_from_array(a: np.ndarray, kind: str, stretch, max_px: int = 1600, full_scale: float | None = None) -> mpb.CameraFrame:
     """Statistics and a JPEG preview of an image (H x W mono or H x W x 3 RGB; 8 or 16 bit).
     Statistics are on luminance scaled to 0-255 (histogram: 64 bins); saturated = within 2 %
-    of full scale (255 or 65535 unless given). Stretch: asinh between the 0.5th and 99.9th
-    percentiles."""
+    of full scale (255 or 65535 unless given). stretch: a scale (SCALES; True: zscale, False:
+    linear): zscale, linear between IRAF's zscale limits; asinh, asinh between the 0.5th and
+    99.9th percentiles; minmax, linear from the minimum to the maximum; linear, 0 to full
+    scale. The browser applies colour maps, contrast and bias to the JPEG."""
+    scale = ("zscale" if stretch else "linear") if isinstance(stretch, bool) else (stretch if stretch in SCALES else "zscale")
     Image = _pil()
     full = full_scale or (65535.0 if a.dtype == np.uint16 else 255.0)
     if max(a.shape[:2]) > max_px:  # decimate large frames (cheap and good enough for a preview)
@@ -78,17 +141,17 @@ def frame_from_array(a: np.ndarray, kind: str, stretch: bool, max_px: int = 1600
     lum = a.mean(axis=-1) if a.ndim == 3 else a
     lum8 = np.clip(lum.astype(np.float32) * (255.0 / full), 0, 255)
     hist = np.bincount(lum8.astype(np.uint8).ravel() >> 2, minlength=64)
-    f = mpb.CameraFrame(t_ns=time.time_ns(), kind=kind, width=a.shape[1], height=a.shape[0], stretched=stretch,
+    lo, hi = scale_limits(lum, scale, full)
+    f = mpb.CameraFrame(t_ns=time.time_ns(), kind=kind, width=a.shape[1], height=a.shape[0], stretched=scale != "linear",
                         median=float(np.median(lum8)), p99=float(np.percentile(lum8, 99)),
-                        saturated_frac=float(np.mean(lum >= 0.98 * full)))
+                        saturated_frac=float(np.mean(lum >= 0.98 * full)), scale=scale, lo=lo, hi=hi,
+                        data_min=float(lum.min()), data_max=float(lum.max()))
     f.histogram.extend(int(x) for x in hist)
-    x = a.astype(np.float32) * (255.0 / full)
-    if stretch:
-        lo, hi = np.percentile(x, 0.5), np.percentile(x, 99.9)
-        x = np.clip((x - lo) / max(hi - lo, 1e-3), 0, 1)
+    x = np.clip((a.astype(np.float32) - lo) / (hi - lo), 0, 1)
+    if scale == "asinh":
         k = 8.0
-        x = np.arcsinh(k * x) / math.asinh(k) * 255
-    im = Image.fromarray(np.clip(x, 0, 255).astype(np.uint8))
+        x = np.arcsinh(k * x) / math.asinh(k)
+    im = Image.fromarray((x * 255 + 0.5).astype(np.uint8))
     out = io.BytesIO()
     im.save(out, "JPEG", quality=85)
     f.jpeg = out.getvalue()
@@ -399,6 +462,8 @@ class CameraService:
         self._exposure_end = 0
         self._save_to = self.storage[0]
         self._stretch = True
+        self._scale = "zscale"
+        self._last_shot = None  # (preview array, preview JPEG, full scale, frame fields) of the last capture
         self._svc_status = None
         self._threads: list[threading.Thread] = []
         self._decls = []
@@ -684,7 +749,17 @@ class CameraService:
         elif which == "stretch":
             with self._lock:
                 self._stretch = cmd.stretch
+                self._scale = ("zscale" if self._scale == "linear" else self._scale) if cmd.stretch else "linear"
             return True, f"stretch {'on' if cmd.stretch else 'off'}"
+        elif which == "scale":
+            if cmd.scale not in SCALES:
+                return False, f"scale must be one of {', '.join(SCALES)}, not '{cmd.scale}'"
+            with self._lock:
+                self._scale = cmd.scale
+                self._stretch = cmd.scale != "linear"
+            threading.Thread(target=self._publish_capture, args=(cmd.scale,), daemon=True).start()
+            self._publish_status()
+            return True, f"preview scale {cmd.scale}"
         with self._lock:
             connected, state = self._connected, self._state
         if which == "save_to" and not connected:
@@ -840,14 +915,13 @@ class CameraService:
         with self._lock:
             self._captures += 1
             n = self._captures
-            stretch = self._stretch
+            stretch = self._scale
         if shot.preview_array is not None or shot.preview_jpeg:
-            f = (frame_from_array(shot.preview_array, "capture", stretch, full_scale=shot.full_scale)
-                 if shot.preview_array is not None else frame_from_jpeg(shot.preview_jpeg, "capture", stretch))
-            f.gain, f.bit_depth = shot.gain, shot.bit_depth
-            f.files.extend(files)
-            f.exposure_s, f.iso, f.shutter = exposure, values.get("iso", ""), values.get("shutterspeed", "")
-            self._publish_frame(f)
+            meta = {"gain": shot.gain, "bit_depth": shot.bit_depth, "files": files, "exposure_s": exposure,
+                    "iso": values.get("iso", ""), "shutter": values.get("shutterspeed", "")}
+            with self._lock:
+                self._last_shot = (shot.preview_array, shot.preview_jpeg, shot.full_scale, meta)
+            self._publish_capture(stretch)
         self._refresh()
         where = {"card": "on the card", "pi": "on the Pi", "both": "on the card and the Pi"}[save_to]
         if shot.note:
@@ -947,7 +1021,7 @@ class CameraService:
     def _liveview_frame(self):
         """The backend's latest live frame: a JPEG (DSLR live view) or an array (video camera)."""
         with self._lock:
-            stretch = self._stretch
+            stretch = self._scale
         a = getattr(self.backend, "preview_array", None)
         if a is not None:
             img, full = a()
@@ -968,7 +1042,7 @@ class CameraService:
                 message=self._message, battery_percent=self._battery, liveview=self._liveview, captures=self._captures,
                 exposure_s=self._exposure_s, exposure_end_ns=self._exposure_end, save_to=self._save_to,
                 data_dir=str(self.data_dir), simulated=bool(getattr(self.backend, "simulated", False)),
-                stretch=self._stretch, bulb_supported=bool(getattr(self.backend, "bulb_supported", False)),
+                stretch=self._stretch, scale=self._scale, bulb_supported=bool(getattr(self.backend, "bulb_supported", False)),
                 records_video=bool(getattr(self.backend, "records_video", False)), filter=self._filter,
             )
             for d in self._settings:
@@ -1017,6 +1091,19 @@ class CameraService:
             self._status_pub.put(self.status().SerializeToString())
         except Exception:  # noqa: BLE001
             pass
+
+    def _publish_capture(self, scale) -> None:
+        """The last capture's preview at a scale (again when the scale changes)."""
+        with self._lock:
+            last = self._last_shot
+        if last is None:
+            return
+        arr, jpeg, full, m = last
+        f = frame_from_array(arr, "capture", scale, full_scale=full) if arr is not None else frame_from_jpeg(jpeg, "capture", scale)
+        f.gain, f.bit_depth = m["gain"], m["bit_depth"]
+        f.files.extend(m["files"])
+        f.exposure_s, f.iso, f.shutter = m["exposure_s"], m["iso"], m["shutter"]
+        self._publish_frame(f)
 
     def _publish_frame(self, f) -> None:
         f.camera_id = self.id

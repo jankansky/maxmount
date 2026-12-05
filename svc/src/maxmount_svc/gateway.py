@@ -20,7 +20,7 @@ WebSocket messages (JSON):
           conjunctions {hours, max_range_km, lighting, max_mag, coorbiting} (SOCRATES, visible from the site),
           aircraft {max_range_km, show, selected} (local ADS-B receiver: list, map, sky, the selected one's path),
           set_imaging {profile} (the active narrow-field imaging profile; broadcast as {"type": "imaging"}),
-          camera {camera_id, set {name, value} | capture {bulb_s} | liveview | save_to | stretch | abort
+          camera {camera_id, set {name, value} | capture {bulb_s} | liveview | save_to | stretch | scale | abort
                   | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg}
                   | save_spectrum {seconds}}
             (to camera/<id>/cmd; status arrives as {"type": "camera"}, frames as {"type": "camframe"}),
@@ -229,6 +229,31 @@ class ImagingState:
     def message(self) -> dict:
         return {"type": "imaging", "active": self.key,
                 "profiles": [p.summary() for p in self.settings.imaging.profiles.values()]}
+
+
+def _binned_fits(path: Path, b: int) -> tuple[None, bytes]:
+    """A FITS frame binned b x b (mean), its header kept (WCS scaled to the binned pixels)."""
+    from . import fitsio
+
+    data, hdr = fitsio.read(path)
+    if data.ndim != 2:
+        raise web.HTTPBadRequest(text="only 2-D frames can be binned")
+    h, w = (data.shape[0] // b) * b, (data.shape[1] // b) * b
+    binned = data[:h, :w].reshape(h // b, b, w // b, b).mean(axis=(1, 3))
+    if hdr.get("BITPIX", 16) in (8, 16):
+        binned = np.clip(np.round(binned), 0, 65535).astype(np.uint16)
+    skip = {"SIMPLE", "BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "BZERO", "BSCALE", "EXTEND", "END"}
+    cards = []
+    for k, v in hdr.items():
+        if k in skip:
+            continue
+        if k in ("CRPIX1", "CRPIX2"):
+            v = (float(v) - 0.5) / b + 0.5
+        elif k in ("CDELT1", "CDELT2", "CD1_1", "CD1_2", "CD2_1", "CD2_2", "XPIXSZ", "YPIXSZ", "XBINNING", "YBINNING"):
+            v = float(v) * b if not k.endswith("BINNING") else int(v) * b
+        cards.append((k, v))
+    cards.append(("HISTORY", f"binned {b}x{b} (mean) for display by maxmount"))
+    return None, fitsio.fits_bytes(binned, cards)
 
 
 class Gateway:
@@ -527,6 +552,7 @@ class Gateway:
                "height": f.height, "stretched": f.stretched, "histogram": list(f.histogram), "median": f.median,
                "p99": f.p99, "saturated_frac": f.saturated_frac, "files": list(f.files), "exposure_s": f.exposure_s,
                "iso": f.iso, "shutter": f.shutter, "gain": f.gain, "bit_depth": f.bit_depth,
+               "scale": f.scale, "lo": f.lo, "hi": f.hi, "data_min": f.data_min, "data_max": f.data_max,
                "jpeg": base64.b64encode(f.jpeg).decode("ascii")}
         if f.roi:
             fin = lambda v: v if math.isfinite(v) else None  # noqa: E731 - JSON has no NaN
@@ -548,6 +574,8 @@ class Gateway:
             cmd.save_to = str(args["save_to"])
         elif "stretch" in args:
             cmd.stretch = bool(args["stretch"])
+        elif "scale" in args:
+            cmd.scale = str(args["scale"])
         elif "abort" in args:
             cmd.abort = True
         elif "roi_track" in args:
@@ -1669,6 +1697,33 @@ class Gateway:
     async def _index(self, _request):
         return web.FileResponse(self.static_dir / "index.html")
 
+    def _fits_roots(self) -> list[Path]:
+        st = self.settings
+        return [Path(d).expanduser().resolve() for d in {st.dslr.data_dir, st.zwo.data_dir, st.widefield.data_dir}]
+
+    async def _fits(self, request: web.Request) -> web.StreamResponse:
+        """GET /fits?path=<a capture's path on the Pi>[&bin=2|4]: a saved FITS frame for the
+        browser's FITS viewer (js9.html), from the cameras' data directories only; bin sums
+        b x b pixels (mean, so the counts stay in the camera's units) for slow links."""
+        raw = request.query.get("path", "")
+        try:
+            p = Path(raw).expanduser().resolve(strict=True)
+        except (OSError, RuntimeError):
+            raise web.HTTPNotFound(text="no such file") from None
+        if p.suffix.lower() not in (".fits", ".fit", ".fts") or not any(p.is_relative_to(r) for r in self._fits_roots()):
+            raise web.HTTPForbidden(text="only FITS files in the cameras' data directories")
+        try:
+            b = int(request.query.get("bin", "1"))
+        except ValueError:
+            b = 1
+        headers = {"Content-Disposition": f'inline; filename="{p.name}"'}
+        if b <= 1:
+            return web.FileResponse(p, headers={**headers, "Content-Type": "application/fits"})
+        b = min(b, 8)
+        data, body = await asyncio.get_running_loop().run_in_executor(None, _binned_fits, p, b)
+        return web.Response(body=body, content_type="application/fits",
+                            headers={"Content-Disposition": f'inline; filename="{p.stem}_bin{b}{p.suffix}"'})
+
     def make_app(self) -> web.Application:
         app = web.Application()
 
@@ -1681,6 +1736,7 @@ class Gateway:
         app.on_response_prepare.append(no_stale_files)
         app.router.add_get("/", self._index)
         app.router.add_get("/ws", self._ws)
+        app.router.add_get("/fits", self._fits)
         app.router.add_static("/", self.static_dir, show_index=False)
         return app
 

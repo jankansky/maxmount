@@ -180,12 +180,12 @@ label.imaging select { max-width: 330px; }
 .camview.img { padding: 0; overflow: hidden; cursor: zoom-in; align-items: center; }
 /* Absolutely positioned: the box's height comes from aspect-ratio, which Firefox does not
    resolve for a child's height: 100% (the image would take its natural size and overflow). */
-.camview.img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transition: transform 0.15s; }
+.camview.img img, .camview.img .frameimg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transition: transform 0.15s; }
 /* Zoomed: the image's transform (translate + scale) comes from useZoomPan; drag pans. */
 .camview.img.zoom { cursor: grab; touch-action: none; }
 .camview.img.zoom:active { cursor: grabbing; }
-.camview.img.zoom img { transition: none; }
-.camview.img img { user-select: none; -webkit-user-drag: none; pointer-events: none; }
+.camview.img.zoom img, .camview.img.zoom .frameimg { transition: none; }
+.camview.img img, .camview.img .frameimg { user-select: none; -webkit-user-drag: none; pointer-events: none; }
 .camview .tag { position: absolute; left: 8px; top: 8px; background: rgba(0,0,0,0.55); color: var(--text); padding: 2px 6px; border-radius: 4px; font-size: 11px; }
 .dslr .toolbar { flex-wrap: wrap; }
 .btn.on { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); }
@@ -193,7 +193,7 @@ label.imaging select { max-width: 330px; }
 .dslr-info canvas.hist { flex: 0 0 180px; width: 180px; }
 .dslr-info > .small { min-width: 0; overflow-wrap: anywhere; }
 /* Red theme: camera images in red only, to keep dark adaptation. */
-[data-theme="red"] .camview img { filter: url(#red-only) brightness(0.85); }
+[data-theme="red"] .camview img, [data-theme="red"] .camview .frameimg { filter: url(#red-only) brightness(0.85); }
 
 /* SER recording */
 .recdot { background: var(--stop); color: var(--stop-text); border-radius: 3px; padding: 0 4px; }
@@ -344,3 +344,7 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .spectra .sequence ol { margin: 6px 0 0; padding-left: 20px; }
 .spectra canvas { width: 100%; display: block; }
 .spectra tr.current td { color: var(--accent); }
+
+.viewctl { display: inline-flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.viewctl select { font: inherit; }
+a.btn { text-decoration: none; display: inline-flex; align-items: center; }

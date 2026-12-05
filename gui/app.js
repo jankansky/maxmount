@@ -11,6 +11,7 @@ import { PointingScreen } from './pointing.js';
 import { NeoScreen, NeoAlertBanner } from './neo.js';
 import { useSkyHover, SkyTip, sunText } from './lib/skyhover.js';
 import { OpticsPanel, SpectrumPanel, SpectraPanel } from './optics.js';
+import { FramePreview, ViewControls, useColorView, scaleTag, inspectLink } from './lib/preview.js';
 
 
 const STATE = {
@@ -273,6 +274,7 @@ function useZoomPan(enabled = true, onPlainClick = null) {
 // frames: { live, capture } latest frames.
 function DslrPanel({ cam, frames, send, now }) {
   const { zoom, box, img } = useZoomPan();
+  const cv = useColorView('dslr');
   const [bulb, setBulb] = useState(loadPref('dslr_bulb', 30));
   const histRef = useRef(null);
   const live = cam?.liveview && frames?.live;
@@ -304,10 +306,10 @@ function DslrPanel({ cam, frames, send, now }) {
   return html`<section class="panel camera wide dslr" aria-label="C8 camera">
     <div class="head"><h2>C8 · ${cam.model || 'Nikon D500'}</h2>
       <span class="small mono">${cam.connected ? `${cam.state}${cam.battery_percent >= 0 ? ` · battery ${cam.battery_percent}%` : ''}` : 'not connected'}${cam.simulated ? ' · simulated' : ''}</span></div>
-    <div class=${'camview img' + (zoom ? ' zoom' : '')} title=${zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there (focus)'} ...${box}>
-      ${shown ? html`<img alt=${live ? 'live view' : 'last capture'} style=${img} src=${`data:image/jpeg;base64,${shown.jpeg}`} />`
+    <div class=${'camview img' + (zoom ? ' zoom' : '')} title=${(zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there (focus)') + ' · right-drag or shift-drag: contrast and brightness'} ...${cv.wrap(box)}>
+      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} colour=${true} alt=${live ? 'live view' : 'last capture'} style=${img} />`
         : html`<span>${cam.connected ? 'Turn on live view, or capture a frame.' : cam.message}</span>`}
-      ${shown && html`<span class="tag">${live ? 'LIVE' : `last capture${shown.exposure_s ? ` · ${shown.exposure_s} s` : ''}${shown.iso ? ` · ISO ${shown.iso}` : ''}`}${zoom ? ' · 3×' : ''}</span>`}
+      ${shown && html`<span class="tag">${live ? 'LIVE' : `last capture${shown.exposure_s ? ` · ${shown.exposure_s} s` : ''}${shown.iso ? ` · ISO ${shown.iso}` : ''}`}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
     </div>
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${!cam.connected || busy}
@@ -318,7 +320,7 @@ function DslrPanel({ cam, frames, send, now }) {
       ${pick('imagequality')}
       <label>Save to <${Select} aria-label="Save to" value=${cam.save_to || 'card'} disabled=${busy}
         options=${[['card', 'camera card'], ['pi', 'Pi'], ['both', 'card + Pi']]} onChange=${(v) => cmd({ save_to: v })} /></label>
-      <label class="check"><input type="checkbox" checked=${!!cam.stretch} onChange=${(e) => cmd({ stretch: e.target.checked })} /> Stretch</label>
+      <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} colour=${true} />
       ${busy ? html`<button class="btn" onClick=${() => cmd({ abort: true })} disabled=${!(cam.state === 'exposing' && isBulb)}>
           ${cam.state === 'exposing' ? `Exposing… ${left.toFixed(0)} s` : 'Downloading…'}</button>`
         : html`<button class="btn primary" disabled=${!cam.connected || (isBulb && !cam.bulb_supported)} onClick=${capture}>Capture</button>`}
@@ -408,6 +410,7 @@ function SensorMap({ cam }) {
 function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
   const pickRef = useRef(null);
   const { zoom, box, img, reset: unzoom } = useZoomPan(!(cam?.roi_tracking && cam?.liveview && frames?.live), (e) => pickRef.current?.(e));
+  const cv = useColorView('zwo');
   const histRef = useRef(null);
   const live = cam?.liveview && frames?.live;
   const shown = live ? frames.live : frames?.capture;
@@ -434,7 +437,7 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
   const tracking = !!cam.roi_tracking;
   // Click on the live image while tracking: pick the target (otherwise it zooms, useZoomPan).
   pickRef.current = (e) => {
-    const img = e.currentTarget.querySelector('img');
+    const img = e.currentTarget.querySelector('.frameimg');
     if (!img || !shown.width) return;
     const b = img.getBoundingClientRect();
     const a = shown.width / shown.height;
@@ -450,11 +453,11 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
     <div class="head"><h2>${title}</h2>
       <span class="small mono">${cam.recording ? html`<span class="recdot">● REC</span> ` : ''}${cam.connected ? `${cam.state}${cam.liveview ? ` · ${Number(cam.fps).toFixed(1)} fps` : ''}${Number(cam.dropped) ? ` · ${cam.dropped} dropped` : ''}${temp}` : 'not connected'}${cam.simulated ? ' · simulated' : ''}</span></div>
     <div class=${'camview img' + (zoom ? ' zoom' : '') + (tracking && live ? ' pick' : '')}
-      title=${tracking && live ? 'click the target to track it' : zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there'} ...${box}>
-      ${shown ? html`<img alt=${live ? 'live view' : 'last frame'} style=${img} src=${`data:image/jpeg;base64,${shown.jpeg}`} />`
+      title=${(tracking && live ? 'click the target to track it' : zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there') + ' · right-drag or shift-drag: contrast and brightness'} ...${cv.wrap(box)}>
+      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} alt=${live ? 'live view' : 'last frame'} style=${img} />`
         : html`<span>${cam.connected ? 'Start video, or capture a frame.' : cam.message}${cam.connected ? '' : hint}</span>`}
       ${live && !zoom && html`<${TrackOverlay} frame=${shown} />`}
-      ${shown && html`<span class="tag">${live ? `LIVE · ${roi}` : `last frame · ${shown.exposure_s * 1000} ms · gain ${shown.gain} · ${shown.bit_depth}-bit`}${zoom ? ' · 3×' : ''}</span>`}
+      ${shown && html`<span class="tag">${live ? `LIVE · ${roi}` : `last frame · ${shown.exposure_s * 1000} ms · gain ${shown.gain} · ${shown.bit_depth}-bit`}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
     </div>
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}
@@ -465,8 +468,10 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
     <div class="toolbar" title=${cam.recording ? 'format, bin and ROI are fixed while recording' : ''}>
       ${field('image_type', cam.recording)}${field('bin', cam.recording)}${field('roi', cam.recording)}
       ${field('bandwidth')}
-      <label class="check"><input type="checkbox" checked=${!!cam.stretch} onChange=${(e) => cmd({ stretch: e.target.checked })} /> Stretch</label>
+      <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} />
       <button class="btn primary" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>${busy ? 'Saving…' : 'Capture frame'}</button>
+      ${inspectLink(frames?.capture) && html`<a class="btn" href=${inspectLink(frames.capture)} target="_blank" rel="noopener"
+        title="Open the last capture's FITS file in the JS9 viewer (new tab): pixel values, scales, colour maps, regions">Inspect</a>`}
     </div>
     <div class="toolbar track">
       <button class=${'btn' + (tracking ? ' on' : '')} aria-pressed=${tracking} disabled=${off}
@@ -513,6 +518,7 @@ function CameraPanel({ title, info, square, label, children }) {
 // Solve plate-solves the next frame: where it points, and the mount's pointing error there.
 function WidefieldPanel({ cam, frames, send, hello }) {
   const { zoom, box, img } = useZoomPan();
+  const cv = useColorView('widefield');
   const wf = hello?.widefield;
   const fov = cam?.fov_w_deg ? [cam.fov_w_deg, cam.fov_h_deg] : wf?.fov_deg;
   const scale = Number(cam?.arcsec_per_px || wf?.arcsec_per_px);
@@ -541,19 +547,21 @@ function WidefieldPanel({ cam, frames, send, hello }) {
   return html`<section class="panel camera wide widefield" aria-label="Widefield camera">
     <div class="head"><h2>Widefield finder</h2>
       <span class="small mono">${cam.connected ? `${cam.state}${cam.liveview ? ` · ${Number(cam.fps).toFixed(1)} fps` : ''}` : 'not connected'}${cam.simulated ? ' · simulated' : ''} · ${info}</span></div>
-    <div class=${'camview img wf' + (zoom ? ' zoom' : '')} title=${zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there'} ...${box}>
-      ${shown ? html`<img alt=${live ? 'widefield live view' : 'widefield frame'} style=${img} src=${`data:image/jpeg;base64,${shown.jpeg}`} />`
+    <div class=${'camview img wf' + (zoom ? ' zoom' : '')} title=${(zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there') + ' · right-drag or shift-drag: contrast and brightness'} ...${cv.wrap(box)}>
+      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} alt=${live ? 'widefield live view' : 'widefield frame'} style=${img} />`
         : html`<span>${cam.connected ? 'Start live view, or Solve to take and solve one frame.' : cam.message}</span>`}
       ${shown && !zoom && html`<svg viewBox="0 0 100 62.5" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
         <g stroke="var(--accent)" stroke-width="0.25" opacity="0.8"><line x1="46" y1="31.25" x2="54" y2="31.25"></line><line x1="50" y1="27.25" x2="50" y2="35.25"></line></g></svg>`}
-      ${shown && html`<span class="tag">${live ? 'LIVE' : 'last frame'}${zoom ? ' · 3×' : ''}</span>`}
+      ${shown && html`<span class="tag">${live ? 'LIVE' : 'last frame'}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
     </div>
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}
         onClick=${() => cmd({ liveview: !cam.liveview })}>${cam.liveview ? 'Live view on' : 'Live view'}</button>
       ${field('exposure_ms')}${field('gain')}${field('format')}
-      <label class="check"><input type="checkbox" checked=${!!cam.stretch} onChange=${(e) => cmd({ stretch: e.target.checked })} /> Stretch</label>
+      <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} />
       <button class="btn" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>Capture frame</button>
+      ${inspectLink(frames?.capture) && html`<a class="btn" href=${inspectLink(frames.capture)} target="_blank" rel="noopener"
+        title="Open the last capture's FITS file in the JS9 viewer (new tab)">Inspect</a>`}
       <button class="btn primary" disabled=${!cam.connected || cam.solving} onClick=${() => cmd({ solve: {} })}
         title="Plate-solve the next frame: where the camera points, and the mount's pointing error">${cam.solving ? 'Solving…' : 'Solve'}</button>
     </div>

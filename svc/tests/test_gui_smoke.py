@@ -459,16 +459,16 @@ def test_dslr_panel(gui_url, served, tmp_path, engine):  # noqa: F811
             page.get_by_label("Imaging profile").select_option("c8_d500")
 
             def image_fits():
-                box, img = panel.locator(".camview").bounding_box(), panel.locator(".camview img").bounding_box()
+                box, img = panel.locator(".camview").bounding_box(), panel.locator(".camview .frameimg").bounding_box()
                 assert img["width"] <= box["width"] + 1 and img["height"] <= box["height"] + 1, (box, img)
             panel.get_by_role("button", name="Live view").wait_for(timeout=15000)
             page.wait_for_function("() => !document.querySelector(\"[aria-label='C8 camera'] button\").disabled", timeout=15000)
             panel.get_by_role("button", name="Live view").click()
-            panel.locator("img[alt='live view']").wait_for(timeout=10000)
+            panel.locator(".frameimg[aria-label='live view']").wait_for(timeout=10000)
             assert "LIVE" in panel.locator(".tag").text_content()
             image_fits()
             # Zoom on the clicked point (upper left), drag pans, a plain click zooms out.
-            view, img_sel = panel.locator(".camview"), "[aria-label='C8 camera'] .camview img"
+            view, img_sel = panel.locator(".camview"), "[aria-label='C8 camera'] .camview .frameimg"
             b = view.bounding_box()
             view.click(position={"x": b["width"] * 0.25, "y": b["height"] * 0.25})
             assert "3×" in panel.locator(".tag").text_content()
@@ -489,7 +489,7 @@ def test_dslr_panel(gui_url, served, tmp_path, engine):  # noqa: F811
             panel.get_by_label("ISO").select_option("400")
             page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] select[aria-label=ISO]\").value === '400'", timeout=10000)
             panel.get_by_role("button", name="Capture").click()
-            panel.locator("img[alt='last capture']").wait_for(timeout=15000)
+            panel.locator(".frameimg[aria-label='last capture']").wait_for(timeout=15000)
             assert "ISO 400" in panel.locator(".tag").text_content()
             image_fits()
             page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] .dslr-info\").textContent.includes('capture 1')", timeout=10000)
@@ -528,10 +528,10 @@ def test_zwo_panel(gui_url, served, tmp_path, engine):  # noqa: F811
             panel.get_by_role("button", name="Video").wait_for(timeout=15000)
             page.wait_for_function("() => !document.querySelector(\"[aria-label='C8 camera'] button\").disabled", timeout=15000)
             panel.get_by_role("button", name="Video").click()
-            panel.locator("img[alt='live view']").wait_for(timeout=10000)
+            panel.locator(".frameimg[aria-label='live view']").wait_for(timeout=10000)
             assert "LIVE · 640×480" in panel.locator(".tag").text_content()
             page.wait_for_function("() => /\\d+\\.\\d fps/.test(document.querySelector(\"[aria-label='C8 camera'] .head\").textContent)", timeout=10000)
-            box, img = panel.locator(".camview").bounding_box(), panel.locator(".camview img").bounding_box()
+            box, img = panel.locator(".camview").bounding_box(), panel.locator(".camview .frameimg").bounding_box()
             assert img["width"] <= box["width"] + 1 and img["height"] <= box["height"] + 1
             gain = panel.get_by_label("Gain")
             gain.fill("300")
@@ -543,6 +543,27 @@ def test_zwo_panel(gui_url, served, tmp_path, engine):  # noqa: F811
             page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] .tag\")?.textContent.includes('320×240')", timeout=10000)
             panel.get_by_role("button", name="Capture frame").click()
             page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] .dslr-info\").textContent.includes('.fits')", timeout=15000)
+            # Inspect opens the capture's FITS in the JS9 viewer.
+            href = panel.get_by_role("link", name="Inspect").get_attribute("href")
+            assert href.startswith("js9.html?path=") and ".fits" in href, href
+            # Preview display: zscale by default with its levels; a colour map and a right-drag
+            # (contrast/bias) are drawn in the browser.
+            assert "zscale" in panel.locator(".tag").text_content()
+            panel.get_by_label("Colour map").select_option("heat")
+            page.wait_for_timeout(500)
+            rgb = page.evaluate("() => { const c = document.querySelector(\"[aria-label='C8 camera'] .frameimg\"); const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let r = 0, b = 0; for (let i = 0; i < d.length; i += 4) { r += d[i]; b += d[i + 2]; } return [r, b]; }")
+            assert rgb[0] > 1.5 * rgb[1], rgb  # heat: red over blue
+            b = panel.locator(".camview").bounding_box()
+            page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+            page.mouse.down(button="right")
+            page.mouse.move(b["x"] + b["width"] / 2 - 60, b["y"] + b["height"] / 2 - 40, steps=4)
+            page.mouse.up(button="right")
+            assert " c " in panel.locator(".tag").text_content() and panel.locator(".camview.zoom").count() == 0
+            panel.get_by_role("button", name="Reset contrast").click()
+            panel.get_by_label("Colour map").select_option("grey")
+            panel.get_by_label("Preview scale").select_option("minmax")
+            page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] .tag\").textContent.includes('minmax')", timeout=10000)
+            panel.get_by_label("Preview scale").select_option("zscale")
             # SER recording: a 1 s recording with progress, ROI locked meanwhile; then one stopped by hand.
             panel.get_by_label("Record seconds").fill("1")
             panel.get_by_label("Record frames").fill("0")
@@ -569,7 +590,7 @@ def test_zwo_panel(gui_url, served, tmp_path, engine):  # noqa: F811
             panel.get_by_role("button", name="Center ROI").click()
             page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] .toolbar.track\").textContent.includes('ROI at the sensor centre')", timeout=10000)
             panel.get_by_role("button", name="Video on").click()
-            panel.locator("img[alt='last frame']").wait_for(timeout=10000)
+            panel.locator(".frameimg[aria-label='last frame']").wait_for(timeout=10000)
             assert "gain 300" in panel.locator(".tag").text_content()
             browser.close()
     finally:
@@ -837,7 +858,7 @@ def test_widefield_solve_and_pointing_run(gui_url, served, tmp_path):  # noqa: F
             sol.get_by_text("pointing error").wait_for(timeout=20000)
             assert "of 80 stars" in sol.text_content()
             panel.get_by_role("button", name="Live view").click()
-            panel.locator("img").wait_for(timeout=15000)
+            panel.locator(".frameimg").wait_for(timeout=15000)
             page.wait_for_timeout(1500)
             page.screenshot(path=str(shots / "widefield-track-dark.png"))
 

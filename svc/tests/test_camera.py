@@ -40,6 +40,35 @@ def test_frame_stats_and_stretch():
     assert max(camera.frame_from_jpeg(buf.getvalue(), "capture", False, max_px=1600).width, 0) <= 1600
 
 
+def test_preview_scales_zscale_and_flat_frames():
+    """zscale (as IRAF, DS9, JS9) brackets the sky noise and leaves the stars saturated; minmax
+    spans everything; a frame with no range (an 8-bit dark) shows mid-grey, not black."""
+    rng = np.random.default_rng(4)
+    a = rng.normal(800, 20, (300, 400))
+    yy, xx = np.mgrid[0:300, 0:400]
+    for x, y in ((100, 80), (300, 200), (220, 50)):
+        a += 40000 * np.exp(-((xx - x) ** 2 + (yy - y) ** 2) / 8)
+    a = np.clip(a, 0, 65535).astype(np.uint16)
+    lo, hi = camera.zscale(a)
+    assert 700 < lo < 790 and 810 < hi < 900, (lo, hi)
+    f = camera.frame_from_array(a, "capture", "zscale")
+    assert f.scale == "zscale" and f.stretched and (f.lo, f.hi) == pytest.approx((lo, hi))
+    assert f.data_max > 30000 and f.data_min < 750
+    im = np.asarray(Image.open(io.BytesIO(f.jpeg)).convert("L"))
+    assert 90 < np.median(im) < 160 and im[80, 100] > 250  # sky mid-grey, a star white
+    m = camera.frame_from_array(a, "capture", "minmax")
+    assert (m.lo, m.hi) == pytest.approx((a.min(), a.max()))
+    lin = camera.frame_from_array(a, "capture", False)
+    assert lin.scale == "linear" and not lin.stretched and lin.hi == 65535
+    # The dark that showed black: RAW8, every pixel 1 but a few 0.
+    d = np.ones((480, 640), np.uint8)
+    d[0, :4] = 0
+    for sc in camera.SCALES:
+        g = camera.frame_from_array(d, "capture", sc)
+        im = np.asarray(Image.open(io.BytesIO(g.jpeg)).convert("L"))
+        assert g.hi > g.lo and (sc == "linear" or 100 < np.median(im) < 210), (sc, g.lo, g.hi, np.median(im))  # asinh: ~192
+
+
 def test_sim_backend():
     b = camera.SimBackend(time_scale=0.001)
     assert "simulated" in b.open() and b.battery() == 87

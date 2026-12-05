@@ -41,7 +41,7 @@ message CameraStatus {
   string save_to = 13;          // card | pi | both
   string data_dir = 14;
   bool simulated = 15;
-  bool stretch = 16;            // previews are auto-stretched
+  bool stretch = 16;            // previews are scaled (scale is not linear)
   bool bulb_supported = 17;
   // Video cameras (zwo).
   double fps = 18;              // frames per second delivered by the camera (live view)
@@ -95,6 +95,7 @@ message CameraStatus {
   string spec_kind = 60;
   int32 spec_frames = 61;
   double spec_elapsed_s = 62;
+  string scale = 64;            // preview scaling: zscale | asinh | minmax | linear
   string spec_session = 63;     // its directory on the Pi
 }
 
@@ -181,6 +182,7 @@ message CameraCommand {
     FocusMeasure focus_measure = 10;
     SaveSpectrum save_spectrum = 11;
     SpecIntegrate spec_integrate = 12;
+    string scale = 13;          // preview scaling: zscale | asinh | minmax | linear (camera.SCALES)
   }
 }
 
@@ -292,6 +294,13 @@ message CameraFrame {
   string track_state = 19;
   double track_x = 20;
   double track_y = 21;
+  // The preview's scaling: the data values (the image's own units, luminance for colour) shown
+  // as black (lo) and white (hi), and the frame's range.
+  string scale = 22;
+  double lo = 23;
+  double hi = 24;
+  double data_min = 25;
+  double data_max = 26;
 }
 
 // The tracked target in one frame. Positions in binned sensor pixels from the sensor's

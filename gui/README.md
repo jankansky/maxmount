@@ -407,6 +407,10 @@ ten times a second, and rebuilding the options each time closed or reset an open
 - **htm does not know HTML void elements:** write `<input ... />`, `<br />`. An unclosed
   `<input>` swallows the following elements, and leftover closing tags appear as stray text.
 - **Coastlines:** Natural Earth 1:110m land (public domain), `vendor/ne_110m_land.json`.
+- **FITS viewer:** JS9 3.9 (SAO, MIT licence, `vendor/js9/LICENSE-js9.txt`): only the runtime
+  files (`js9support`, `js9`, `js9plugins` minified, `astroemw` WebAssembly, the worker, CSS,
+  toolbar images, dialog params, fonts), about 4 MB. Used by `js9.html` alone, so its globals stay
+  out of the main GUI.
 - **Theming:** all colours are CSS variables (`styles.css`), and the canvas drawings read them,
   so the Dark/Red switch covers charts and maps too.
 - **Smoke test:** `svc/tests/test_gui_smoke.py` drives the whole simulated stack in headless
