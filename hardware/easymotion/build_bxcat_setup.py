@@ -6,10 +6,11 @@ EasyMotion: the table is the drive's own (its variable list, header and EasyMoti
 with values chosen entry by entry, and a review file listing every entry and where its value
 came from. Writing it is a separate step (tools/tml_eeprom_write.py --table).
 
-    python3 hardware/easymotion/build_bxcat_setup.py BACKUP.json OLD_SETUP_DIR OUT.json
+    python3 hardware/easymotion/build_bxcat_setup.py BACKUP.json OLD_SETUP_DIR OUT.json [--axis az|el]
 
 BACKUP.json: tools/tml_serial_read.py --full of the drive. OLD_SETUP_DIR: one of
-hardware/easymotion/can-f514i/*. OUT.md is written beside OUT.json.
+hardware/easymotion/can-f514i/* (az: maxmount_az_notched, el: maxmount_el_celestron). --axis
+picks the rules for that axis's motor and feedback (default az). OUT.md is written beside OUT.json.
 
 Value of each entry, in order:
   1. RULES below (registers, feedback, brake, motion-profile defaults ...), with the reason;
@@ -57,21 +58,31 @@ OEM = {
     **{a: "I/O configuration: the drive's is the F515K factory one" for a in range(0x09CA, 0x09DA, 2)},
 }
 
-# address: (value, reason)
-RULES = {
-    # Register bits: EasyMotion manual, TML registers (technosoftmotion.com/ESM-um-html/tml_*.htm)
+# address: (value, reason). Register bits: EasyMotion manual, TML registers
+# (technosoftmotion.com/ESM-um-html/tml_*.htm).
+COMMON = {
+    0x0201: (0x0102, "ASR (CAN, az and el alike): not in the register manual. CHECK"),
+    0x0304: (0x001F, "ICR: TML interrupts for enable input, short-circuit, software protection, control and communication "
+                     "errors (BX factory and the drive; the CAN setups lacked communication error). Only TML programs use them"),
+    0x0246: (0x0005, "AD2OFF: F515K factory (the drive's 0x7FF8 is the previous owner's)"),
+    0x02A2: (0x00010000, "CACC: F515K factory (TML profiles only; mount-rt uses CSP)"),
+    0x02A0: (0x00640000, "CSPD: F515K factory (TML profiles only)"),
+    0x07F0: (0x08001000, "QUAL_ACT: F515K factory = CAN"),
+    0x07F2: (0x122AFFFF, "QUAL_AQ1: F515K factory (input qualification of the BX-CAT)"),
+    0x07F4: (0x000230B3, "QUAL_AQ2: F515K factory = CAN"),
+}
+
+# az: Aerotech ADRT150-115 direct drive, sin/cos encoder on Feedback #1 (motor = load), brake.
+RULES_AZ = {
     0x0300: (0xA102, "SCR (CAN): brushless AC (PMSM), drive temperature sensor on, speed from position "
                      "difference, sin/cos position sensor. The drive's 0xC138 is a stepper with a quadrature encoder"),
     0x0912: (0x0700, "ACR (CAN): position, speed and torque control on; no analogue/digital external reference; "
                      "no automatic start after power on; ENABLE input does not run AXISON"),
-    0x0201: (0x0102, "ASR (CAN): not in the register manual. CHECK"),
     0x0302: (0x6086, "OSR (CAN = F515K factory): PWM with dead-time, Vdc compensation and third harmonic; PMSM start "
                      "a/b voltage mode (moves the motor at the first enable); current offset detection with PWM. Bit 9 "
                      "BKCMD ('brake command', effect undocumented) clear, as in the CAN setup, whose brake used BRAKECFG"),
     0x0303: (0x00BB, "PCR (CAN = F515K factory): drive i2t, under/over-voltage, drive over-temperature, motor i2t and "
                      "over-current protections on; motor temperature (no sensor) off. The drive's 0x00B8 had motor i2t and over-current off"),
-    0x0304: (0x001F, "ICR: TML interrupts for enable input, short-circuit, software protection, control and communication "
-                     "errors (BX factory and the drive; the CAN setup lacked communication error). Only TML programs use them"),
     # a/b initial positioning (OSR) from the CAN setup, in drive units (1638.4 per A, as IMAXPROT 18673 = 11.4 A)
     0x089B: (0x1850, "MAX_CURRENT 3.80 A (CAN): a/b initial-positioning current"),
     0x0888: (0x0001, "REF_INC 0.61 A/s (CAN): a/b current ramp"),
@@ -89,18 +100,41 @@ RULES = {
     # not documented: CHECK on the drive (time 0x2102 against the statusword).
     0x09F9: (100, "BRAKEAPPLYDELAY 100 (ms?): keep holding torque until the brake has engaged. CHECK units"),
     0x09FA: (100, "BRAKERELEASEDELAY 100 (ms?): wait for the brake to open before motion. CHECK units"),
-    0x0246: (0x0005, "AD2OFF: F515K factory (the drive's 0x7FF8 is the previous owner's)"),
-    0x02A2: (0x00010000, "CACC: F515K factory (TML profiles only; mount-rt uses CSP)"),
-    0x02A0: (0x00640000, "CSPD: F515K factory (TML profiles only; the CAN setup had the maximum)"),
-    0x07F0: (0x08001000, "QUAL_ACT: F515K factory = CAN"),
-    0x07F2: (0x122AFFFF, "QUAL_AQ1: F515K factory (input qualification of the BX-CAT)"),
-    0x07F4: (0x000230B3, "QUAL_AQ2: F515K factory = CAN"),
 }
+
+# el: Teknic Hudson M-2321P-LN-16D (4 pole pairs, 4000-line encoder, Halls) through a ServoBelt
+# 5:1, Renishaw RGH41 + REE2000 load encoder (6,419,975 lines/rev). Dual loop exactly as the CAN
+# setup wired it: the LOAD encoder on Feedback #1 (J3), the MOTOR encoder on Feedback #2 (J4).
+# Its registers encode that layout with bits the register manual calls reserved, so the layout
+# is kept rather than reversed.
+RULES_EL = {
+    0x0300: (0x2940, "SCR (CAN el): brushless AC (PMSM), drive temperature sensor on, speed from position difference, "
+                     "quadrature encoder; bits 11 and 6 (reserved in the manual) as EasyMotion set them for this dual "
+                     "loop. CHECK with the encoder test"),
+    0x0912: (0x4500, "ACR (CAN el): position and torque control, NO speed loop (the archive's position PID on the load); "
+                     "bit 14 (reserved) as in the CAN setup; no automatic start"),
+    0x0302: (0x7086, "OSR (CAN el): position sensor on the LOAD (bit 12, dual loop); PWM with dead-time, Vdc "
+                     "compensation and third harmonic; PMSM start a/b voltage mode (moves the motor at the first enable: "
+                     "up to 45 deg at the motor, 9 deg at the load); current offset detection with PWM"),
+    0x0303: (0x00B9, "PCR (CAN el): drive i2t, under/over-voltage, drive over-temperature and over-current protections "
+                     "on; motor i2t off as in the CAN setup"),
+    0x089B: (0x199A, "MAX_CURRENT 4.0 A (CAN el): a/b initial-positioning current"),
+    0x0888: (0x0002, "REF_INC 1.22 A/s (CAN el): a/b current ramp"),
+    0x0896: (500, "TIME_LIMIT 500 ms (CAN el): a/b initial positioning"),
+    0x08A4: (5, "START_POS (CAN el): a/b initial positioning"),
+    0x0808: (2, "FINAL_POS (CAN el): a/b initial positioning"),
+    0x0801: (4000, "ENCRES: the motor encoder's lines (No_encoder_lines 4000; MECRESL 16000 = 4 x 4000). Which "
+                   "encoder ENCRES describes on a dual loop is not documented: CHECK"),
+    0x084C: (4000, "ENCRESLONG: as ENCRES. CHECK"),
+    0x0286: (0x1600, "BRAKECFG: no brake (as the CAN el setup)"),
+}
+
+RULES = {"az": {**COMMON, **RULES_AZ}, "el": {**COMMON, **RULES_EL}}
 
 # Appended to the 16-bit section (F514 setups carry them, the F515E format does not): the
 # sin/cos interpolation and the input calibration at its factory value (the CAN setup's was the
 # old drive's own; run the calibration on this drive).
-EXTRA = [
+EXTRA_AZ = [
     (0x08CC, 8, "SINCOS_FRACT from the CAN setup (interpolation). Not in the F515E format: CHECK it takes effect"),
     (0xAF12, 0x7FF0, "SINOFFSET: F515K factory; calibrate on this drive"),
     (0xAF13, 0x7FF0, "COSOFFSET: F515K factory; calibrate on this drive"),
@@ -109,6 +143,8 @@ EXTRA = [
     (0xAF16, 0x0000, "SINEPS: F515K factory"),
     (0xAF17, 0x7FFF, "COSEPS: F515K factory"),
 ]
+# el: incremental encoders only; nothing the F515E format lacks is needed.
+EXTRA = {"az": EXTRA_AZ, "el": []}
 
 
 def names() -> dict[int, str]:
@@ -140,6 +176,15 @@ def old_setup(d: Path) -> dict[int, tuple[str, int]]:
 
 
 def main(argv: list[str]) -> int:
+    axis = "az"
+    if "--axis" in argv:
+        k = argv.index("--axis")
+        axis = argv[k + 1] if k + 1 < len(argv) else ""
+        argv = argv[:k] + argv[k + 2:]
+    if axis not in RULES:
+        print("--axis must be az or el")
+        return 2
+    rules, extra = RULES[axis], EXTRA[axis]
     if len(argv) != 4:
         print(__doc__)
         return 2
@@ -155,8 +200,8 @@ def main(argv: list[str]) -> int:
     rows = []  # (addr, bits, oem, new, source, note)
 
     def choose(a: int, oem: int, bits: int) -> tuple[int, str, str]:
-        if a in RULES:
-            return RULES[a][0], "rule", RULES[a][1]
+        if a in rules:
+            return rules[a][0], "rule", rules[a][1]
         if a in OEM:
             return oem, "drive", OEM[a]
         if a in can:
@@ -178,7 +223,7 @@ def main(argv: list[str]) -> int:
         w32 += [a, v & 0xFFFF, (v >> 16) & 0xFFFF]
     extra_rows = []
     room = ID_BLOCK - start - (5 + len(w16) + len(w32) + ngui + 1)
-    for a, v, note in EXTRA:
+    for a, v, note in extra:
         if room < 2:
             extra_rows.append((a, 16, None, v, "not added", "no room left below the ID block"))
             continue
@@ -196,7 +241,7 @@ def main(argv: list[str]) -> int:
     Path(argv[3]).write_text(json.dumps(out, indent=1))
 
     changed = sum(1 for r in rows if r[2] != r[3])
-    md = [f"# BX-CAT setup table from `{Path(argv[2]).name}`: review before writing", "",
+    md = [f"# BX-CAT {axis} setup table from `{Path(argv[2]).name}`: review before writing", "",
           f"Built by `hardware/easymotion/build_bxcat_setup.py` on the drive's own table "
           f"(0x{start:04X}-0x{end:04X}, {len(table)} words; magic 0x{MAGIC:04X}, "
           f"{len(w16) // 2} 16-bit and {len(w32) // 3} 32-bit entries; EasyMotion's GUI words left out). "

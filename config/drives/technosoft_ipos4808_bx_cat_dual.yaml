@@ -4,8 +4,9 @@
 # TxPDO, for system identification. UNVERIFIED on hardware: check with slaveinfo -sdo that 0x2088
 # is mappable on this firmware before using it for an axis.
 # DRAFT: verify every entry against the drive's ESI file and firmware before use.
-# Motor, feedback (sin/cos + Halls, dual-loop) and servo tuning are configured in
-# EasyMotion Studio and stored in the drive; this file only covers the EtherCAT interface.
+# Motor, feedback (dual loop) and servo tuning are in the drive's EEPROM setup, written with
+# tools/tml_eeprom_write.py (hardware/commissioning.md); this file only covers the EtherCAT
+# interface.
 descriptor_version: 1
 vendor: Technosoft
 model: iPOS4808 BX-CAT
@@ -38,20 +39,28 @@ pdo_mapping:
 # DC SYNC0 through ESC registers instead. 0x1600/0x1A00 take up to 8 entries each.
 # 0x603F (error code) exists but is NOT PDO-mappable (SDO write to 0x1A00 refused); read it by
 # SDO after a fault instead. 0x6502 = 0x000303E5: PP, PV, HM, IP, CSP, CSV and CST supported.
-rx_pdo:                # master -> drive (7 bytes)
+# Firmware F6CBI (the second-hand drives): only four TxPDOs (0x1A00-0x1A03), so the inputs are
+# ordered to fill them to at most 64 bits each (see technosoft_ipos4808_bx_cat). This map adds
+# the motor encoder (0x2088) and touch probe 2 (the load encoder's reference mark, for homing);
+# no brake, no touch probe 1. UNVERIFIED: check that the bus reaches OP with it (mount-rt
+# --monitor) when the el drive is connected.
+rx_pdo:                # master -> drive (9 bytes)
   - {index: 0x6040, sub: 0, type: u16, field: controlword}
   - {index: 0x6060, sub: 0, type: i8,  field: mode}
   - {index: 0x607A, sub: 0, type: i32, field: target_position}
+  - {index: 0x60B8, sub: 0, type: u16, field: touch_probe_function}
 
-tx_pdo:                # drive -> master (25 bytes, 8 entries; 4 PDOs of <= 64 bits)
+tx_pdo:                # drive -> master (31 bytes, 10 entries; 4 PDOs of <= 64 bits)
   - {index: 0x6041, sub: 0, type: u16, field: statusword}
-  - {index: 0x6061, sub: 0, type: i8,  field: mode_display}
-  - {index: 0x6064, sub: 0, type: i32, field: position_actual}
-  - {index: 0x606C, sub: 0, type: i32, field: velocity_actual}
+  - {index: 0x6064, sub: 0, type: i32, field: position_actual}       # the load encoder
   - {index: 0x6077, sub: 0, type: i16, field: torque_actual}
   - {index: 0x60F4, sub: 0, type: i32, field: following_error}
   - {index: 0x60FD, sub: 0, type: u32, field: digital_inputs}
-  - {index: 0x2088, sub: 0, type: i32, field: motor_position}  # dual loop: motor encoder
+  - {index: 0x606C, sub: 0, type: i32, field: velocity_actual}
+  - {index: 0x2088, sub: 0, type: i32, field: motor_position}        # dual loop: motor encoder
+  - {index: 0x60BC, sub: 0, type: i32, field: touch_probe_2}
+  - {index: 0x60B9, sub: 0, type: u16, field: touch_probe_status}
+  - {index: 0x6061, sub: 0, type: i8,  field: mode_display}
 
 capabilities:
   velocity_offset: false

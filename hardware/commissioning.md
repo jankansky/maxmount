@@ -244,18 +244,39 @@ Teknic's convention: wired correctly, the encoder counts up when the shaft turns
 into the shaft), and the Hall codes then run 100, 101, 001, 011, 010, 110. If the counts go the
 other way, swap A and A~.
 
-**Suggested layout:**
-- motor encoder on **J3 (Feedback #1)**, its Halls (if any) on J2;
-- load encoder on **J4 (Feedback #2)**;
-- dual loop: the motor encoder for commutation, position on the load.
+**Layout: as the CAN setup had it** (`maxmount_el_celestron`: *LoadPosition = Incremental
+Encoder on Feedback 1*, *MotorPosition = Incremental Encoder on Feedback 2*):
+- **load encoder** (Renishaw RGH41 + REE2000, RS-422) on **J3, Feedback #1**: A1±, B1±, and its
+  reference mark on Z1± (for homing el later);
+- **motor encoder** (Hudson, differential A/B) on **J4, Feedback #2**, which takes only
+  differential incremental signals. Its index is single-ended: leave it unconnected;
+- Halls on J2 (not used while the setup starts with a/b);
+- dual loop: commutation from the motor encoder, position on the load.
 
-This keeps the commutation sensors together. It is the reverse of the CAN setup, so check that
-a Hall start works with the motor encoder on the feedback you choose.
+The registers for this layout come from the CAN setup (SCR 0x2940, OSR 0x7086 with "position
+sensor on load"), including bits the register manual calls reserved. The reverse layout would
+need register values nobody has verified, so keep this one.
 
-**Setup:** as for az, without EasyMotion: back up the second drive (`--full`), build its table
-from `maxmount_el_celestron` with `build_bxcat_setup.py` (its rules are written for az: review
-the feedback, dual-loop and register entries for el first), then the same tests. The Hall start
-needs HALLCASE and Pos_Hall_Offset as described for az.
+**Setup:** as for az, without EasyMotion. The el rules are in `build_bxcat_setup.py --axis el`
+(registers, a/b start at 4 A as in the CAN setup, ENCRES 4000, no brake; everything else from
+`maxmount_el_celestron`, which keeps its current loop, its position PID without a speed loop,
+MECRESL 16,000, TRANSMISSION and the 5:1 gear). A preview built on ZR3466's table is
+`vendor/technosoft/el_setup_preview.json`.
+1. Swap the drives (same J8 and EtherCAT cables). The rotary switches can stay at 0: maxmount
+   addresses drives by their position on the bus, and the serial tools find the axis ID.
+2. Back up the el drive (`tml_serial_read.py --full`) and check its firmware and table.
+3. Build the el table on that backup and review the `.md`; write it, power-cycle, `verify`.
+4. Erase the previous owner's TML program if it has one.
+5. `SYS=config/systems/bench-el/system.yaml`: check the bus reaches OP with the dual-loop
+   descriptor (motor encoder 0x2088 and touch probe 2 mapped).
+6. Encoder test, by hand (no motor phases): the load counts (0x6064, 25,679,900 per load
+   revolution expected) and the motor counts (0x2088, 80,000 per load revolution), their
+   directions (they must agree with the transmission's sign), and the load encoder's reference
+   mark.
+7. Motor connected, reduced limits first; the a/b start moves the motor up to 45° (9° at the
+   load): balance el, or keep it clear.
+
+The Hall start needs HALLCASE and Pos_Hall_Offset as described for az.
 
 **Commutation:** sinusoidal, **start with Halls**. The Hudson has Halls, so no motion-based
 phasing is needed. Six-step (Hall-only) commutation also works with a Hudson, but

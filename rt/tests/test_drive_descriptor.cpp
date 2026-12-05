@@ -129,6 +129,8 @@ TEST(DriveDescriptorYaml, RepositoryDescriptorsLoad) {
     EXPECT_EQ(ipos.tx_pdo.size(), 11u);  // touch probe status and positions, brake status
     // The drive has four TxPDOs: the inputs must split into at most four 64-bit PDOs.
     EXPECT_LE(split_pdos(ipos.tx_pdo, ipos.max_pdo_bits, ipos.max_pdo_entries).size(), 4u);
+    const auto dual = config::load_drive_descriptor(MAXMOUNT_CONFIG_DIR "/drives/technosoft_ipos4808_bx_cat_dual.yaml");
+    EXPECT_LE(split_pdos(dual.tx_pdo, dual.max_pdo_bits, dual.max_pdo_entries).size(), 4u);
     EXPECT_EQ(ipos.startup_sdo.size(), 2u);
     EXPECT_EQ(ipos.vendor_id, 0x000001A3u);  // read from the drive with slaveinfo
     EXPECT_EQ(ipos.product_code, 0x019F418Du);
