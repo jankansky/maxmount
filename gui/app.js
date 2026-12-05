@@ -483,6 +483,7 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
       <span class="small mono">${tracking ? html`<span class=${cam.track_state === 'locked' ? 'ok' : 'warn'}>${cam.track_state}</span>${err}${tracking && cam.track_state !== 'locked' ? ' · click the target in the image' : ''}`
         : (cam.roi_centered ? 'ROI at the sensor centre' : `ROI moved ${cam.roi?.[0]}, ${cam.roi?.[1]}`)}</span>
     </div>
+    ${cam.has_cooler && html`<${CoolerBar} cam=${cam} cmd=${cmd} field=${field} />`}
     <${RecordBar} cam=${cam} cmd=${cmd} disabled=${off} />
     <div class="dslr-info">
       <canvas ref=${histRef} class="hist" role="img" aria-label="Histogram"></canvas>
@@ -490,6 +491,23 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
         <br />${cam.message}${frames?.capture?.files?.length ? html`<br /><span class="muted" title=${frames.capture.files.join('\n')}>${frames.capture.files.map((f) => f.split('/').pop()).join(', ')}</span>` : ''}</span>
     </div>
   </section>`;
+}
+
+// A cooled ZWO camera's cooler (needs the camera's 12 V supply): on/off, target temperature,
+// the sensor's temperature and the cooler's power, and the anti-dew heater.
+function CoolerBar({ cam, cmd, field }) {
+  const t = Number(cam.temperature_c), target = Number(cam.target_temp_c), p = Number(cam.cooler_power_pct);
+  const at = cam.cooler_on && Number.isFinite(t) && Math.abs(t - target) <= 0.5;
+  const state = !cam.cooler_on ? 'off'
+    : at ? 'at target' : (Number.isFinite(t) && t > target ? 'cooling' : 'warming');
+  return html`<div class="toolbar cooler" role="group" aria-label="Cooler">
+    <button class=${'btn' + (cam.cooler_on ? ' on' : '')} aria-pressed=${!!cam.cooler_on} disabled=${!cam.connected}
+      title="The thermoelectric cooler (the camera needs its 12 V supply for it). Cool and warm gradually: a few degrees a minute."
+      onClick=${() => cmd({ set: { name: 'cooler', value: cam.cooler_on ? 'off' : 'on' } })}>${cam.cooler_on ? 'Cooler on' : 'Cooler'}</button>
+    ${field('target_temp_c')}
+    <span class="small mono">sensor ${Number.isFinite(t) ? t.toFixed(1) : '—'} °C · ${state}${cam.cooler_on && Number.isFinite(p) ? ` · power ${p.toFixed(0)} %` : ''}</span>
+    ${field('anti_dew')}
+  </div>`;
 }
 
 // The camera on the C8 is the ZWO or the D500; the active imaging profile says which

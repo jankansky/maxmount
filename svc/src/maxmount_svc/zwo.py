@@ -291,6 +291,10 @@ class _ZwoBase:
         self._fps = 0.0
         self._dropped = 0
         self._temperature = float("nan")
+        # Cooled cameras (the ASI533MM Pro): cooler on/off, target temperature, anti-dew heater.
+        self.has_cooler = False
+        self.has_anti_dew = False
+        self._cooler_power = float("nan")
         self._rec: Recorder | None = None       # the recording in progress (or the last one)
         # ROI position and tracking.
         self._center: tuple[float, float] | None = None  # ROI centre, unbinned sensor px; None: sensor centre
@@ -338,6 +342,15 @@ class _ZwoBase:
         b = int(self.v["bin"])
         return (x + (w - 1) / 2) * b, (y + (h - 1) / 2) * b
 
+    def _enable_cooler(self, tmin: float = -40.0, tmax: float = 30.0, anti_dew: bool = True) -> None:
+        """This camera has a cooler (and an anti-dew heater): offer them as settings."""
+        self.has_cooler, self.has_anti_dew = True, anti_dew
+        self.limits["target_temp_c"] = (float(tmin), float(tmax), 1)
+        self.v.setdefault("target_temp_c", 0.0)
+        self.v.setdefault("cooler", "off")
+        if anti_dew:
+            self.v.setdefault("anti_dew", "off")
+
     def settings(self) -> list[dict]:
         def num(name, label, unit):
             lo, hi, step = self.limits[name]
@@ -350,7 +363,12 @@ class _ZwoBase:
             {"name": "bin", "label": "Bin", "value": self.v["bin"], "choices": [str(b) for b in self.bins]},
             {"name": "roi", "label": "ROI", "value": self.v["roi"], "choices": rois},
             num("bandwidth", "USB", "%"),
-        ]
+        ] + ([
+            {"name": "cooler", "label": "Cooler", "value": self.v["cooler"], "choices": ["off", "on"]},
+            num("target_temp_c", "Target", "°C"),
+        ] if self.has_cooler else []) + ([
+            {"name": "anti_dew", "label": "Anti-dew", "value": self.v["anti_dew"], "choices": ["off", "on"]},
+        ] if self.has_anti_dew else [])
 
     def set(self, name: str, value: str) -> None:
         if name in self.limits:
@@ -367,6 +385,8 @@ class _ZwoBase:
         elif name == "bin" and value in [str(b) for b in self.bins]:
             new = value
         elif name == "roi" and value in ROI_PRESETS:
+            new = value
+        elif (name == "cooler" and self.has_cooler or name == "anti_dew" and self.has_anti_dew) and value in ("on", "off"):
             new = value
         else:
             raise CameraError(f"{name}: '{value}' not offered")
@@ -396,6 +416,11 @@ class _ZwoBase:
         x, y, w, h = self.roi()
         out = {"fps": self._fps if self._video else 0.0, "dropped": self._dropped, "temperature_c": self._temperature,
                "roi": [x, y, w, h], "sensor_width": self.sensor[0], "sensor_height": self.sensor[1]}
+        if self.has_cooler:
+            self._update_cooler()
+            out.update(has_cooler=True, cooler_on=self.v["cooler"] == "on", target_temp_c=float(self.v["target_temp_c"]),
+                       cooler_power_pct=self._cooler_power, anti_dew=self.v.get("anti_dew") == "on",
+                       temperature_c=self._temperature)
         if self._rec is not None:
             out.update(self._rec.status())
         out.update(self.tracker.status((x, y), (w, h), int(self.v["bin"])))
@@ -881,6 +906,7 @@ class _ZwoBase:
                     gain=float(self.v["gain"]), bit_depth=bits, note=note)
 
     # Implemented by the backends.
+    def _update_cooler(self) -> None: ...  # read the temperature and cooler power
     def _apply(self, name: str) -> None: ...
     def _begin_video(self) -> None: ...
     def _end_video(self) -> None: ...
@@ -913,7 +939,10 @@ class ZwoSimBackend(_ZwoBase):
         if mono:
             self.sensor, self.pixel_um, self.color, self.bins = (3008, 3008), 3.76, False, [1, 2, 4]
             self.types = ["RAW8", "RAW16"]
+            self._enable_cooler()
         self._temperature = 24.5
+        self.ambient_c = 24.5
+        self._cool_t = time.monotonic()
         rng = np.random.default_rng(seed)
         w, h = self.sensor
         n = int(60 * w * h / (1304 * 976))
@@ -944,6 +973,18 @@ class ZwoSimBackend(_ZwoBase):
 
     def open(self) -> str:
         return self.model
+
+    # The simulated cooler: the sensor approaches the target (on; at most 35 degC below the
+    # ambient) or the ambient (off) with a 60 s time constant; the power follows the load.
+    COOL_TAU_S, COOL_MAX_DELTA = 60.0, 35.0
+
+    def _update_cooler(self) -> None:
+        now = time.monotonic()
+        dt, self._cool_t = now - self._cool_t, now
+        on = self.v.get("cooler") == "on"
+        goal = max(float(self.v["target_temp_c"]), self.ambient_c - self.COOL_MAX_DELTA) if on else self.ambient_c
+        self._temperature = goal + (self._temperature - goal) * math.exp(-dt / self.COOL_TAU_S)
+        self._cooler_power = min(100.0, max(0.0, 100 * (self.ambient_c - self._temperature) / self.COOL_MAX_DELTA)) if on else 0.0
 
     def close(self) -> None:
         if self._video:
@@ -1153,6 +1194,9 @@ class ZwoSdkBackend(_ZwoBase):
 
     def __init__(self, sdk_lib: str):
         super().__init__()
+        # The real camera starts in RAW16: the sensor's full depth (RAW8 keeps only the top 8
+        # bits, so dim frames and darks come out as 0s and 1s).
+        self.v["image_type"] = "RAW16"
         try:
             import zwoasi as asi
         except ImportError as e:
@@ -1161,6 +1205,7 @@ class ZwoSdkBackend(_ZwoBase):
         self.sdk_lib = sdk_lib
         self.cam = None
         self._buf: bytearray | None = None
+        self._ctl_ids: dict[str, int] = {}
 
     def open(self) -> str:
         asi = self.asi
@@ -1196,6 +1241,19 @@ class ZwoSdkBackend(_ZwoBase):
         self.cam = cam
         for name in ("gain", "offset", "bandwidth", "exposure_ms", "roi"):
             self._apply(name)
+        self._ctl_ids = {name: int(c["ControlType"]) for name, c in ctl.items()}
+        if info.get("IsCoolerCam") and "CoolerOn" in ctl:
+            t = ctl.get("TargetTemp") or {"MinValue": -40, "MaxValue": 30}
+            self._enable_cooler(t["MinValue"], t["MaxValue"], anti_dew="AntiDewHeater" in ctl)
+            # Keep what the camera is doing (it may still be cooling from an earlier session).
+            try:
+                self.v["cooler"] = "on" if cam.get_control_value(self._ctl_ids["CoolerOn"])[0] else "off"
+                if "TargetTemp" in ctl:
+                    self.v["target_temp_c"] = float(cam.get_control_value(self._ctl_ids["TargetTemp"])[0])
+                if self.has_anti_dew:
+                    self.v["anti_dew"] = "on" if cam.get_control_value(self._ctl_ids["AntiDewHeater"])[0] else "off"
+            except asi.ZWO_Error:
+                pass
         self._read_temperature()
         return self.model
 
@@ -1213,8 +1271,14 @@ class ZwoSdkBackend(_ZwoBase):
     def _read_temperature(self) -> None:
         try:
             self._temperature = self.cam.get_control_value(self.asi.ASI_TEMPERATURE)[0] / 10
+            if self.has_cooler:
+                self._cooler_power = float(self.cam.get_control_value(self.asi.ASI_COOLER_POWER_PERC)[0])
         except Exception:  # noqa: BLE001
             pass
+
+    def _update_cooler(self) -> None:
+        if self.cam is not None:
+            self._read_temperature()
 
     def settings(self) -> list[dict]:
         if self.cam is not None and not self._video:
@@ -1234,6 +1298,15 @@ class ZwoSdkBackend(_ZwoBase):
                 cam.set_control_value(asi.ASI_BANDWIDTHOVERLOAD, int(self.v["bandwidth"]))
             elif name == "exposure_ms":
                 cam.set_control_value(asi.ASI_EXPOSURE, int(round(self.v["exposure_ms"] * 1000)))
+            elif name == "cooler":
+                cam.set_control_value(asi.ASI_COOLER_ON, 1 if self.v["cooler"] == "on" else 0)
+                if self.v["cooler"] == "on":  # the target too, in case the camera lost it
+                    cam.set_control_value(asi.ASI_TARGET_TEMP, int(round(self.v["target_temp_c"])))
+            elif name == "target_temp_c":
+                cam.set_control_value(asi.ASI_TARGET_TEMP, int(round(self.v["target_temp_c"])))
+            elif name == "anti_dew":
+                # ASI_ANTI_DEW_HEATER (21 in ASICamera2.h; zwoasi has no name for it).
+                cam.set_control_value(self._ctl_ids.get("AntiDewHeater", 21), 1 if self.v["anti_dew"] == "on" else 0)
             else:  # image_type, bin, roi
                 x, y, w, h = self.roi()
                 it = {"RAW8": asi.ASI_IMG_RAW8, "RAW16": asi.ASI_IMG_RAW16, "RGB24": asi.ASI_IMG_RGB24}[self.v["image_type"]]

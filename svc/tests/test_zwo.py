@@ -330,3 +330,27 @@ def test_sdk_backend_reports_a_missing_library(tmp_path):
     b = zwo.ZwoSdkBackend(str(tmp_path / "libASICamera2.so"))
     with pytest.raises(CameraError, match="ASI SDK|cannot load"):
         b.open()
+
+
+def test_sim_cooler():
+    """The simulated ASI533MM Pro has a cooler and an anti-dew heater as settings; on, the sensor
+    cools towards the target with the power following the load; off, it warms to the ambient.
+    The uncooled ASI224MC offers neither."""
+    assert not any(d["name"] == "cooler" for d in zwo.ZwoSimBackend().settings())
+    b = zwo.ZwoSimBackend(model="ASI533MM")
+    names = [d["name"] for d in b.settings()]
+    assert {"cooler", "target_temp_c", "anti_dew"} <= set(names)
+    with pytest.raises(zwo.CameraError):
+        b.set("target_temp_c", "-60")
+    b.set("target_temp_c", "-10")
+    b.set("cooler", "on")
+    b.set("anti_dew", "on")
+    b._cool_t -= 600  # ten minutes later
+    st = b.extra_status()
+    assert st["has_cooler"] and st["cooler_on"] and st["anti_dew"] and st["target_temp_c"] == -10
+    assert st["temperature_c"] == pytest.approx(-10, abs=0.1) and 70 < st["cooler_power_pct"] < 100
+    b.set("cooler", "off")
+    b._cool_t -= 600
+    st = b.extra_status()
+    assert not st["cooler_on"] and st["cooler_power_pct"] == 0 and st["temperature_c"] == pytest.approx(24.5, abs=0.1)
+    b.close()

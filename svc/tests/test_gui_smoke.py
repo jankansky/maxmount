@@ -599,6 +599,50 @@ def test_zwo_panel(gui_url, served, tmp_path, engine):  # noqa: F811
     assert not errors, errors
 
 
+@pytest.mark.parametrize("engine", ["chromium"])
+def test_zwo_cooler(gui_url, served, tmp_path, engine):  # noqa: F811
+    """The cooled ASI533MM (simulated): the cooler bar turns the cooler on, sets the target,
+    shows the sensor cooling with the power, and the anti-dew heater."""
+    from maxmount_svc import zwo
+    from maxmount_svc.camera import CameraService
+    from maxmount_svc.mount import MountClient
+
+    _client, settings = served
+    cam_client = MountClient(settings.zenoh)
+    svc = CameraService(cam_client, zwo.ZwoSimBackend(model="ASI533MM"), "zwo", tmp_path, liveview_fps=10)
+    svc.start()
+    errors = []
+    try:
+        with playwright.sync_playwright() as pw:
+            try:
+                browser = getattr(pw, engine).launch()
+            except Exception as e:  # noqa: BLE001
+                pytest.skip(f"no {engine} for Playwright: {e}")
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+            page.goto(gui_url)
+            bar = page.locator("[aria-label='C8 camera'] [aria-label=Cooler]")
+            bar.get_by_role("button", name="Cooler").wait_for(timeout=15000)
+            assert "off" in bar.text_content()
+            target = bar.get_by_label("Target")
+            target.fill("-10")
+            target.press("Enter")
+            page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] [aria-label=Cooler] input\").value === '-10'", timeout=10000)
+            bar.get_by_role("button", name="Cooler").click()
+            bar.get_by_role("button", name="Cooler on").wait_for(timeout=10000)
+            page.wait_for_function("() => /cooling · power \\d+ %/.test(document.querySelector(\"[aria-label='C8 camera'] [aria-label=Cooler]\").textContent)", timeout=10000)
+            bar.get_by_label("Anti-dew").select_option("on")
+            page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] [aria-label=Cooler] select\").value === 'on'", timeout=10000)
+            bar.get_by_role("button", name="Cooler on").click()
+            bar.get_by_role("button", name="Cooler", exact=True).wait_for(timeout=10000)
+            browser.close()
+    finally:
+        svc.close()
+        cam_client.close()
+    assert not errors, errors
+
+
 def test_closed_loop_and_centroid_chart(gui_url, served, tmp_path):  # noqa: F811
     """With the simulated ZWO (simsky: the target off the boresight by the simulated pointing
     error): Close loop takes the separation out, and the centroid stripchart plots it."""

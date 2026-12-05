@@ -96,6 +96,13 @@ message CameraStatus {
   int32 spec_frames = 61;
   double spec_elapsed_s = 62;
   string scale = 64;            // preview scaling: zscale | asinh | minmax | linear
+  // Cooled cameras (zwo): the cooler and the anti-dew heater (settings cooler, target_temp_c,
+  // anti_dew); temperature_c is the sensor's.
+  bool has_cooler = 65;
+  bool cooler_on = 66;
+  double target_temp_c = 67;
+  double cooler_power_pct = 68;  // NaN if unknown
+  bool anti_dew = 69;
   string spec_session = 63;     // its directory on the Pi
 }
 

@@ -1057,6 +1057,9 @@ class CameraService:
                 x = extra()
                 st.fps, st.dropped = float(x.get("fps", 0)), int(x.get("dropped", 0))
                 st.temperature_c = float(x.get("temperature_c", float("nan")))
+                if x.get("has_cooler"):
+                    st.has_cooler, st.cooler_on, st.anti_dew = True, bool(x["cooler_on"]), bool(x.get("anti_dew"))
+                    st.target_temp_c, st.cooler_power_pct = float(x["target_temp_c"]), float(x["cooler_power_pct"])
                 st.roi.extend(int(v) for v in x.get("roi", []))
                 st.sensor_width, st.sensor_height = int(x.get("sensor_width", 0)), int(x.get("sensor_height", 0))
                 st.recording = bool(x.get("recording", False))
