@@ -143,6 +143,11 @@ class EafBackend:
 
     def __init__(self, lib_path: str):
         try:
+            # ZWO's Linux EFW/EAF libraries call libudev without linking it: load it first.
+            try:
+                ctypes.CDLL("libudev.so.1", mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                pass
             self.lib = ctypes.CDLL(lib_path)
         except OSError as e:
             raise FocuserError(f"EAF SDK library {lib_path}: {e} (install ZWO's EAF SDK, or set optics.focuser.sdk_lib)") from None

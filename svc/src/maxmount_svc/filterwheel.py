@@ -84,6 +84,11 @@ class EfwBackend:
 
     def __init__(self, lib_path: str):
         try:
+            # ZWO's Linux EFW/EAF libraries call libudev without linking it: load it first.
+            try:
+                ctypes.CDLL("libudev.so.1", mode=ctypes.RTLD_GLOBAL)
+            except OSError:
+                pass
             self.lib = ctypes.CDLL(lib_path)
         except OSError as e:
             raise WheelError(f"EFW SDK library {lib_path}: {e} (install ZWO's EFW SDK, or set optics.filter_wheel.sdk_lib)") from None
