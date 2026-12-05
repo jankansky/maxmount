@@ -560,13 +560,17 @@ class _ZwoBase:
         return self._angle
 
     # -- focus -------------------------------------------------------------------------------
-    def focus_measure(self, mode: str = "stars", wavelength_nm: float = 0.0, frames: int = 2) -> dict:
+    def focus_measure(self, mode: str = "stars", wavelength_nm: float = 0.0, frames: int = 2,
+                      donut_radius_px: float = 20.0) -> dict:
         """The autofocus metric (px) from the next frames (video is started if off): the
-        median of the frames' metric."""
+        median of the frames' metric. donut: the defocused stars of the frames' average, in
+        sensor px (focusmetric.donuts)."""
         if not self._video:
             self.set_liveview(True)
         if mode == "spectrum" and self.spectro is None:
             raise CameraError("no grating in the beam")
+        if mode == "donut":
+            return self._donut_measure(frames, donut_radius_px)
         exp_s = self.v["exposure_ms"] / 1000
         with self._lock:
             seq = self._seq
@@ -595,6 +599,32 @@ class _ZwoBase:
         if not vals:
             return {"ok": False, "metric": float("nan"), "stars": 0, "snr": 0.0, "frames": frames}
         return {"ok": True, "metric": float(np.median(vals)), "stars": stars, "snr": float(np.median(snrs)), "frames": len(vals)}
+
+    def _donut_measure(self, frames: int, radius_px: float) -> dict:
+        exp_s = self.v["exposure_ms"] / 1000
+        with self._lock:
+            seq = self._seq
+        _f, _t, seq = self._latest_copy(after_seq=seq, timeout_s=exp_s * 3 + 5)
+        acc, origin = None, None
+        for _ in range(max(1, frames)):
+            f, _t, seq = self._latest_copy(after_seq=seq, timeout_s=exp_s * 3 + 5)
+            o = tuple(self._copied_info.get("roi", (0, 0))[:2])
+            if origin is not None and o != origin:  # the ROI moved: start again from here
+                acc = None
+            origin = o
+            f = (f if f.ndim == 2 else f.mean(axis=2)).astype(np.float32)
+            acc = f if acc is None or acc.shape != f.shape else acc + f
+        b = int(self.v["bin"])
+        n = max(1, frames)
+        ds = focusmetric.donuts(acc / n, radius_px / b, saturation=0.98 * self.full_scale())
+        ox, oy = origin if origin and None not in origin else (0, 0)
+        for d in ds:  # to unbinned sensor px
+            d["x"], d["y"] = (d["x"] + ox) * b, (d["y"] + oy) * b
+            for k in ("radius", "hole_radius", "dx", "dy"):
+                d[k] *= b
+        return {"ok": bool(ds), "metric": float(np.median([d["radius"] for d in ds])) if ds else float("nan"),
+                "stars": len(ds), "snr": float(np.median([d["snr"] for d in ds])) if ds else 0.0, "frames": n,
+                "donuts": ds, "sensor": list(self.sensor), "pixel_um": float(self.pixel_um)}
 
     # -- ROI tracking -----------------------------------------------------------------------
     def set_roi_track(self, on: bool, pick: tuple[float, float] | None = None, recenter: bool = False) -> None:
@@ -955,11 +985,43 @@ class ZwoSimBackend(_ZwoBase):
         yy = (np.arange(y0, y1, dtype=np.float32) - cy)[:, None]
         e[y0:y1, x0:x1] += (flux / (2 * math.pi * sig * sig)) * np.exp(-(xx * xx + yy * yy) / (2 * sig * sig))
 
+    def _donut(self, e: np.ndarray, cx: float, cy: float, flux: float, defocus_um: float, b: int,
+               opt: dict | None, u: float, v: float) -> bool:
+        """Add a defocused star (the pupil: a disc around the secondary's shadow, edges blurred
+        by the seeing) at (cx, cy) (frame px) if the defocus makes one; u, v: its place on the
+        sensor (per half width) for the field coma and the tilt. False: in focus enough for
+        a Gaussian."""
+        tx, ty = opt.get("tilt_um", (0.0, 0.0)) if opt else (0.0, 0.0)
+        dz = defocus_um + tx * u + ty * v
+        R = abs(dz) / self.f_ratio / self.pixel_um / 2 / b
+        s = self.SEEING_PX / b
+        if R < 3 * s:
+            return False
+        kx, ky = opt.get("collim", (0.0, 0.0)) if opt else (0.0, 0.0)
+        kc = opt.get("field_coma", 0.0) if opt else 0.0
+        eps = opt.get("obstruction", 0.36) if opt else 0.36
+        hx, hy = (kx + kc * u) * R, (ky + kc * v) * R
+        r = int(math.ceil(R * 1.3 + 4 * s)) + 1
+        h, w = e.shape
+        x0, x1, y0, y1 = max(int(cx) - r, 0), min(int(cx) + r + 1, w), max(int(cy) - r, 0), min(int(cy) + r + 1, h)
+        if x0 >= x1 or y0 >= y1:
+            return True
+        xx = (np.arange(x0, x1, dtype=np.float32) - cx)[None, :]
+        yy = (np.arange(y0, y1, dtype=np.float32) - cy)[:, None]
+        outer = 1 / (1 + np.exp(-1.7 * (R - np.hypot(xx, yy)) / s))
+        inner = 1 / (1 + np.exp(-1.7 * (np.hypot(xx - hx, yy - hy) - eps * R) / s))
+        d = outer * inner
+        area = math.pi * R * R * (1 - eps * eps)
+        e[y0:y1, x0:x1] += (flux / area) * d
+        return True
+
     def _sigma(self, defocus_um: float, b: int) -> float:
-        """Image sigma (frame px) for a defocus: seeing plus the blur disc (diameter defocus/N;
-        a uniform disc's sigma is a quarter of its diameter)."""
+        """Image sigma (frame px) for a defocus: seeing plus the blur disc (diameter defocus/N),
+        as wide as gives the half-flux radius of the C8's pupil (a ring with a 36 % obstruction:
+        0.364 of the diameter; a Gaussian's is 1.2533 sigma), so the V-curve runs on smoothly
+        into the donuts (_donut) far from focus."""
         disc = abs(defocus_um) / self.f_ratio / self.pixel_um
-        return math.hypot(self.SEEING_PX, disc / 4) / b
+        return math.hypot(self.SEEING_PX, disc * 0.364 / 1.2533) / b
 
     def _spectrum(self, e, cx, cy, flux, kind, defocus_um, g, b, sx, sy) -> None:
         """The first order of a source whose zero order is at (cx, cy) (frame px)."""
@@ -1013,7 +1075,8 @@ class ZwoSimBackend(_ZwoBase):
         for i in idx:
             cx, cy = (px[i] - sx) / b, (py[i] - sy) / b
             if g is None:
-                self._blob(e, cx, cy, float(flux[i]), sig)
+                if not self._donut(e, cx, cy, float(flux[i]), defocus, b, opt, (px[i] - W / 2) / (W / 2), (py[i] - H / 2) / (W / 2)):
+                    self._blob(e, cx, cy, float(flux[i]), sig)
             else:
                 self._blob(e, cx, cy, float(flux[i]) * self.ZERO_ORDER, sig)
                 if i in bright:
@@ -1023,7 +1086,8 @@ class ZwoSimBackend(_ZwoBase):
             pass
         elif self._kind() == "star":
             if g is None:
-                self._blob(e, cx, cy, self.star_flux, sig)
+                if not self._donut(e, cx, cy, self.star_flux, defocus, b, opt, (tx + shx - W / 2) / (W / 2), (ty + shy - H / 2) / (W / 2)):
+                    self._blob(e, cx, cy, self.star_flux, sig)
             else:
                 self._blob(e, cx, cy, self.star_flux * self.ZERO_ORDER, sig)
                 self._spectrum(e, cx, cy, self.star_flux, "star", defocus, g, b, sx, sy)

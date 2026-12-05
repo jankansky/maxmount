@@ -62,6 +62,7 @@ message Autofocus {
   double wavelength_nm = 2;     // spectrum mode; 0: the grating's focus_nm
   int32 points = 3;             // 0: configured
   int32 step = 4;               // focuser steps between points; 0: configured
+  int32 collimation = 5;        // stars mode: 0 as configured (af_collimation), 1 measure, -1 skip
 }
 
 message FocuserCommand {
@@ -97,6 +98,42 @@ message AutofocusResult {
   string filter = 13;
   double el_deg = 14;
   int32 start = 15;             // where it started
+  Collimation collimation = 16; // stars mode, when measured
+}
+
+// A defocused star of a collimation check (sensor px, unbinned; x right, y down).
+message CollimationStar {
+  string side = 1;              // below | above best focus
+  double x_px = 2;
+  double y_px = 3;
+  double radius_px = 4;
+  double hole_radius_px = 5;
+  double dx_px = 6;             // the hole's offset from the disc's centre
+  double dy_px = 7;
+  double ellipticity = 8;
+}
+
+// Collimation and sensor tilt from donuts on both sides of focus, measured at the end of an
+// autofocus run (focusmetric.collimation).
+message Collimation {
+  bool ok = 1;
+  string message = 2;
+  double offset = 3;            // hole offset / disc radius, the corrector's field coma removed (0: collimated)
+  double offset_angle_deg = 4;  // which way the hole sits off centre on the sensor
+  double offset_below = 5;      // the same from each side alone (they should agree)
+  double offset_above = 6;
+  double field_coma = 7;        // offset per half sensor width, radial (the corrector's; NaN: too few stars)
+  double obstruction = 8;       // hole / disc radius
+  double ellipticity = 9;       // median; astigmatism if it turns 90 deg between the sides
+  double um_per_step = 10;      // focal-plane movement per focuser step (from the donuts' size)
+  double tilt_steps = 11;       // best focus difference across the sensor width (NaN: too few stars)
+  double tilt_um = 12;
+  double tilt_angle_deg = 13;   // the direction in which stars focus at larger steps
+  int32 below = 14;             // the focuser positions measured
+  int32 above = 15;
+  int32 sensor_width = 16;
+  int32 sensor_height = 17;
+  repeated CollimationStar stars = 18;
 }
 
 message FocuserStatus {

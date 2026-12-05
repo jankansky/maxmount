@@ -642,12 +642,21 @@ class CameraService:
             b.set_liveview(True)
             self._set(liveview=True, state="liveview")
         try:
-            r = b.focus_measure(fm.mode or "stars", fm.wavelength_nm, fm.frames or 2)
+            if fm.mode == "donut":
+                r = b.focus_measure("donut", 0.0, fm.frames or 4, donut_radius_px=fm.donut_radius_px or 20.0)
+            else:
+                r = b.focus_measure(fm.mode or "stars", fm.wavelength_nm, fm.frames or 2)
         except CameraError as e:
             return mpb.CameraReply(ok=False, message=str(e))
         out = mpb.CameraReply(ok=True, message=f"{fm.mode or 'stars'}: {r['metric']:.2f} px" if r["ok"] else "nothing measured")
         out.focus.ok, out.focus.metric, out.focus.stars = bool(r["ok"]), float(r["metric"]), int(r["stars"])
         out.focus.snr, out.focus.frames = float(r["snr"]), int(r["frames"])
+        for d in r.get("donuts", []):
+            out.focus.donuts.add(x_px=d["x"], y_px=d["y"], radius_px=d["radius"], hole_radius_px=d["hole_radius"],
+                                 dx_px=d["dx"], dy_px=d["dy"], ellipticity=d["ellipticity"], angle_deg=d["angle_deg"], snr=d["snr"])
+        if "sensor" in r:
+            out.focus.sensor_width, out.focus.sensor_height = (int(v) for v in r["sensor"])
+            out.focus.pixel_um = float(r["pixel_um"])
         return out
 
     def handle(self, cmd) -> tuple[bool, str]:

@@ -334,6 +334,12 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .optics .toolbar.wheel .seg { flex-wrap: wrap; }
 .optics .toolbar.focuser .btn { min-width: 0; padding-left: 8px; padding-right: 8px; }
 .optics canvas.vcurve, .spectrum canvas { width: 100%; display: block; }
+.optics .donutmaps { display: flex; gap: 8px; flex-wrap: wrap; }
+.optics .donutmap { margin: 0; flex: 1 1 140px; max-width: 220px; }
+.optics .donutmap svg { width: 100%; display: block; }
+.optics .donutmap .sensor { fill: var(--chip); stroke: var(--line); stroke-width: 0.4%; }
+.optics .donutmap .ring { fill: var(--accent); fill-opacity: 0.55; }
+.optics .donutmap .hole { fill: var(--chip); }
 .optics-row > .panel.spectra { flex-basis: 100%; }
 .spectra .sequence ol { margin: 6px 0 0; padding-left: 20px; }
 .spectra canvas { width: 100%; display: block; }

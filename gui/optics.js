@@ -38,8 +38,44 @@ function VCurve({ last }) {
   return html`<canvas ref=${ref} class="vcurve" role="img" aria-label="Autofocus V-curve"></canvas>`;
 }
 
+// One side of a collimation check: the sensor with each donut where its star is, drawn larger
+// than life, the hole's offset from the disc's centre exaggerated EXAG times.
+const EXAG = 4;
+function DonutMap({ c, side, label }) {
+  const W = Number(c.sensor_width) || 1, H = Number(c.sensor_height) || 1;
+  const stars = (c.stars || []).filter((s) => s.side === side);
+  const R = 0.07 * W;
+  return html`<figure class="donutmap">
+    <svg viewBox=${`0 0 ${W} ${H}`} role="img" aria-label=${`Donuts ${label}`}>
+      <rect x="0" y="0" width=${W} height=${H} class="sensor" />
+      ${stars.map((s) => {
+        const r = Number(s.radius_px) || 1;
+        const k = R / r;
+        const hr = Number(s.hole_radius_px) * k;
+        const hx = Number(s.x_px) + Number(s.dx_px) * k * EXAG, hy = Number(s.y_px) + Number(s.dy_px) * k * EXAG;
+        return html`<g><circle cx=${s.x_px} cy=${s.y_px} r=${R} class="ring" /><circle cx=${hx} cy=${hy} r=${hr} class="hole" /></g>`;
+      })}
+    </svg>
+    <figcaption class="small muted">${label}: ${stars.length} stars</figcaption></figure>`;
+}
+
+function CollimationView({ c }) {
+  if (!c || (!c.ok && !c.message)) return null;
+  if (!c.ok) return html`<span class="small">${c.message}</span>`;
+  const pct = (v) => (Number.isFinite(Number(v)) ? `${(100 * Number(v)).toFixed(1)} %` : '—');
+  return html`<div class="collimation">
+    <div class="donutmaps"><${DonutMap} c=${c} side="below" label=${`below focus (${c.below})`} />
+      <${DonutMap} c=${c} side="above" label=${`above focus (${c.above})`} /></div>
+    <span class="small mono" title=${`Hole offsets drawn ${EXAG}x. The shadow moves off centre the same way on both sides when the secondary is off; the corrector's field coma (radial) is fitted out.`}>
+      shadow off centre ${pct(c.offset)} of the radius towards ${fmt(c.offset_angle_deg, 0)}° (x right, y down; below ${pct(c.offset_below)},
+      above ${pct(c.offset_above)}) · field coma ${pct(c.field_coma)} · obstruction ${fmt(c.obstruction, 2)} · ellipticity ${fmt(c.ellipticity, 2)}
+      · tilt ${fmt(c.tilt_um, 0)} µm (${fmt(c.tilt_steps, 0)} steps) across the sensor, focusing farther out towards ${fmt(c.tilt_angle_deg, 0)}°
+      · ${fmt(c.um_per_step, 2)} µm/step</span></div>`;
+}
+
 export function OpticsPanel({ focuser: f, wheel: w, cam, send }) {
   const [wl, setWl] = useState('');
+  const [collim, setCollim] = useState(true);
   const fcmd = (args) => send('focuser', { id: f?.focuser_id || 'c8', ...args });
   const wcmd = (args) => send('filterwheel', { id: w?.wheel_id || 'c8', ...args });
   if (!f && !w) {
@@ -71,7 +107,9 @@ export function OpticsPanel({ focuser: f, wheel: w, cam, send }) {
       ${step(-500)}${step(-100)}${step(-20)}${step(20)}${step(100)}${step(500)}
       ${focusing ? html`<button class="btn" onClick=${() => fcmd({ abort: true })}>Abort</button>`
         : html`<button class="btn primary" disabled=${!f.connected} title=${grating ? 'focus on the spectrum (its width across the dispersion)' : 'focus on the stars (half-flux radius)'}
-          onClick=${() => fcmd({ autofocus: { mode: grating ? 'spectrum' : 'stars', wavelength_nm: grating && Number(wl) > 0 ? Number(wl) : 0 } })}>Autofocus${grating ? ' on spectrum' : ''}</button>`}
+          onClick=${() => fcmd({ autofocus: { mode: grating ? 'spectrum' : 'stars', wavelength_nm: grating && Number(wl) > 0 ? Number(wl) : 0, ...(grating ? {} : { collimation: collim }) } })}>Autofocus${grating ? ' on spectrum' : ''}</button>`}
+      ${!grating && html`<label class="check small" title="After the V-curve, measure defocused stars on both sides of focus: secondary collimation and sensor tilt">
+        <input type="checkbox" checked=${collim} disabled=${off} onChange=${(e) => setCollim(e.target.checked)} /> Collimation</label>`}
       ${grating && html`<label class="small">at <input type="number" min="380" max="950" step="10" style="width:64px" aria-label="Focus wavelength, nm"
         placeholder=${fmt(slot.grating?.focus_nm, 0)} value=${wl} onInput=${(e) => setWl(e.target.value)} /> nm</label>`}
       <label class="check small" title="Refocus when the temperature, the elevation or the side changes, or after a while; not during satellite passes or recordings">
@@ -79,6 +117,7 @@ export function OpticsPanel({ focuser: f, wheel: w, cam, send }) {
     </div>`}
     ${f && html`<span class="small">${f.message}${f.auto_refocus && f.next_refocus ? html`<br /><span class="muted">next: ${f.next_refocus}</span>` : ''}</span>`}
     ${last?.positions?.length > 0 && html`<${VCurve} last=${last} />`}
+    ${last?.collimation && html`<${CollimationView} c=${last.collimation} />`}
     ${last?.t_ns > 0 && html`<span class="small mono">${last.ok ? `last run ${utcHM(last.t_ns)} UTC · ${last.mode}${last.filter ? ` · ${last.filter}` : ''} · best ${last.best} (${fmt(last.best_metric, 2)} px) · ${fmt(last.temperature_c)} °C` : `last run: ${last.message}`}
       ${f?.temp_slope_steps_per_c ? ` · learned ${fmt(f.temp_slope_steps_per_c, 0)} steps/°C (${f.temp_slope_runs} runs)` : ''} · backlash ${f?.backlash} steps, approach ${f?.approach}</span>`}
   </section>`;

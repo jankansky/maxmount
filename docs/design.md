@@ -220,6 +220,15 @@ only the site terms.
   - **Automatic refocus** (switch): on a temperature change, elapsed time, an elevation change or a side change.
   - **Temperature compensation:** between runs, using the steps/°C learned from past runs.
   - **Simulation:** the C8 simulator lands within 50 steps (25 µm) of the true focus through 140 steps of backlash.
+- **Collimation check** (end of a stars autofocus run; on by default, `af_collimation`, a GUI checkbox per run):
+  - **Where:** best focus ± the steps that give donuts of `collim_radius_px` (20 px). The V-curve's slope sets the distance: far from focus the half-flux radius grows by √a px per step, and a ring with a 36 % obstruction has a half-flux radius of 0.7 of its outer radius. `collim_frames` (4) frames are averaged at each side.
+  - **Measured per star** (`focusmetric.donuts`): the outer disc and the secondary's shadow, from half the ring's level, with sub-pixel centres; the shadow's offset from the disc's centre, the obstruction ratio, the ellipticity.
+  - **Collimation** (`focusmetric.collimation`): a decentred secondary adds coma, which moves the shadow off centre the same way on both sides of focus. The corrector's field coma grows radially with distance from the axis. A fit of offset = c + k × field position per side, with outliers clipped, separates the two: c is the collimation. The two sides must agree. A rough guide: under 3 % of the radius is collimated, 3–7 % is slightly off, and over 7 % needs the secondary adjusted.
+  - **Sensor tilt and µm per step:** the donuts' radii against the steps between the sides give the focal-plane µm per focuser step (disc diameter = defocus / f-ratio), and each star's own best focus. A linear trend of best focus across the field is the tilt, with a radial term for field curvature. It is reported in µm across the sensor width, pointing to where stars focus at larger steps.
+  - **Direction on the sensor:** the offset is reported in sensor coordinates (x right, y down), which turn with the camera, not the sky. A screw's effect is learned once: turn it a little and see which way the offset moves.
+  - **Use the full frame:** the field coma and the tilt need stars spread across the sensor. A small ROI gives the collimation, but the field coma and tilt only loosely.
+  - **Output:** the GUI shows both sides as sensor maps, with each hole's offset drawn 4× and the numbers; each run is appended to `<system>-collimation.jsonl` in the state directory, so drift can be followed.
+  - **Simulation:** the simulator draws the donuts with a set miscollimation, field coma and tilt (`sim_collim_x/y`, `sim_field_coma`, `sim_tilt_x/y_um`). The check finds a 9 % offset to within 1 % and 6°, a 200 µm tilt to within 40 µm, and 0.5 µm/step to within 15 %.
 - **Rotator:** needed early; see [Field rotator](#field-rotator).
 
 ### Filters
@@ -232,8 +241,9 @@ guider. The train, scope to camera:
 - about 28.5 mm of M42 spacers, which a rotator and an OAG can replace later;
 - the camera (6.5 mm).
 
-The 1.25″ filters sit about 17–33 mm in front of the sensor. The IMX533's light cone at f/6.3
-needs 19–21 mm there, inside a 1.25″ cell's ~26 mm clear aperture. Each filter gets its own
+The 1.25″ filters sit about 40–47 mm in front of the sensor (the camera's 6.5 mm, the
+28.5 mm of spacers and part of the wheel). The IMX533's light cone at f/6.3 needs about 23 mm
+there, inside a 1.25″ cell's ~26 mm clear aperture. Each filter gets its own
 focus offset: a 2 mm glass moves focus by about 0.7 mm, several times the critical focus zone.
 
 | Slot | Filter | Use |
@@ -368,6 +378,36 @@ With the SA200 selected on the wheel, the C8 camera service works in spectrum mo
   - the direction is found to 0.2°;
   - Hα and Hβ land within 1.5 nm;
   - autofocus on the spectrum lands where 650 nm is sharp.
+
+**Grating distance.** The SA200‑F (200 lines/mm, low-profile cell, 5.2 mm above the thread)
+sits in a wheel slot, so its distance to the sensor is set by the order of the wheel and the
+spacers. Back focus is the same either way, so both orders are a minute's M42 swap:
+
+| Order, scope to camera | Grating to sensor | nm/px | Zero order to 400 / 700 / 950 nm | Seeing-limited resolution |
+| --- | --- | --- | --- | --- |
+| Wheel → 28.5 mm spacers → camera (the train above) | ~45 mm | 0.42 | 960 / 1690 / 2320 px | ~2 nm |
+| Spacers → wheel → camera | ~17 mm | 1.1 | 360 / 640 / 875 px | ~5.5 nm |
+
+- **Seeing limit:** a star is about 5 px wide (2.5″ at ~0.53″/px) whatever the distance, so a
+  closer grating packs more nanometres into each star image and resolves less. It does not fix
+  oversampling: that comes from the plate scale and is handled by binning.
+- **Focus-curvature limit:** with focus at 650 nm, the curved first-order focus blurs 400 nm by
+  about 4 nm at f/6.3 (distance × Δ(1 − cos θ) ÷ f-ratio, converted to nm). The distance cancels
+  out, so this limit is the same in both orders. At ~45 mm, seeing and focus curvature are
+  comparable, which gives about 3–4 nm overall; at ~17 mm, seeing dominates, giving about 6 nm.
+- **Faint targets:** the sky is already spread evenly, so its level per pixel barely depends on
+  the distance, while the target's light spreads over a spectrum proportional to it. When the
+  sky limits, SNR per nm scales as about 1/√distance: ~17 mm gains about 1.6× in SNR (about 2.6×
+  in exposure time) over ~45 mm.
+- **Choice:** ~17 mm for satellites and faint stars (short exposures, broad reflectance
+  features); ~45 mm for bright stars (Balmer lines, classification). Both fit the 3008 px
+  sensor along the dispersion, with the zero order placed as above.
+- **Configuration:** the wavelength scale comes from `grating.distance_mm`, so it must match the
+  order in use (the reference and simulated systems say 40 mm). Measure the actual distance from
+  the spacing between known lines (Hα and Hβ in an A star) and set it from that.
+
+The table and limits above are estimates; Paton Hawksley's online calculator gives the
+manufacturer's figures for a given distance, pixel size and f-ratio.
 
 ### Reportable spectra (ARAS, AAVSO AVSpec)
 

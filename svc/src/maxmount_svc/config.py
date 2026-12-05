@@ -113,6 +113,11 @@ class FocuserSettings:
     refocus_minutes: float = 60.0
     refocus_el_deg: float = 25.0      # an elevation change since the last run (mirror flop)
     temp_compensation: bool = True    # between runs, move by the learned steps/degC
+    # Collimation check at the end of a stars autofocus run: defocused star donuts on both
+    # sides of focus (focusmetric.collimation). The focuser steps come from the V-curve.
+    af_collimation: bool = True
+    collim_radius_px: float = 20.0    # donut radius aimed for (sensor px)
+    collim_frames: int = 4            # frames averaged at each side
     # Simulator: a C8 focus knob with the mirror's backlash, the focus point moving with
     # temperature, and the image shifting as the mirror moves.
     sim_best: int = 30000             # best focus at sim_temp0_c with slot 0
@@ -123,6 +128,15 @@ class FocuserSettings:
     sim_speed: float = 2000.0         # steps/s
     sim_max_step: int = 60000
     sim_temp_rate_c_h: float = -1.0   # the night cools
+    # The simulated optics' collimation: the secondary's shadow off centre by this fraction of
+    # a donut's radius, plus the corrector's field coma (per half sensor width, radial), a
+    # sensor tilt (focal-plane offset at the right and bottom edges, um) and the obstruction.
+    sim_collim_x: float = 0.0
+    sim_collim_y: float = 0.0
+    sim_field_coma: float = 0.03
+    sim_tilt_x_um: float = 0.0
+    sim_tilt_y_um: float = 0.0
+    sim_obstruction: float = 0.36
 
 
 @dataclass

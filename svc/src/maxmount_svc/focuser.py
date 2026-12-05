@@ -264,7 +264,10 @@ class SimOptics:
             return None
         d_steps = m - self.true_best(t, slot)
         # The mirror tilts as it moves: ~10" per 1000 steps (0.57"/px -> ~17 px), mostly in y.
-        return {"defocus_um": d_steps * self.cfg.sim_um_per_step, "shift_px": (0.004 * d_steps, 0.017 * d_steps)}
+        c = self.cfg
+        return {"defocus_um": d_steps * c.sim_um_per_step, "shift_px": (0.004 * d_steps, 0.017 * d_steps),
+                "collim": (c.sim_collim_x, c.sim_collim_y), "field_coma": c.sim_field_coma,
+                "tilt_um": (c.sim_tilt_x_um, c.sim_tilt_y_um), "obstruction": c.sim_obstruction}
 
 
 # -- the service ---------------------------------------------------------------------------------------
@@ -526,6 +529,15 @@ class FocuserService:
                     "best_metric": float("nan"), "fit_a": 0.0, "fit_c": 0.0, "temperature_c": temp, "filter": slot.name if slot else "",
                     "el_deg": float("nan"), "start": start, "message": f"no focus found: {why}; back at {start}"}
         best = int(round(fit["best"]))
+        coll = None
+        if mode == "stars" and (req.collimation > 0 or (req.collimation == 0 and self.cfg.af_collimation)):
+            try:
+                coll = self._collimation(best, fit)
+            except _Aborted:
+                raise
+            except Exception as e:  # noqa: BLE001 - the focus run stands without it
+                log.warning("collimation: %s", e)
+                coll = {"ok": False, "message": f"collimation: {e}"}
         p = self.move(best)
         time.sleep(self.cfg.af_settle_s)
         check = self._measure(mode, wl)
@@ -537,12 +549,93 @@ class FocuserService:
         res = {"t_ns": time.time_ns(), "ok": True, "mode": mode, "wavelength_nm": wl, "positions": xs_all, "metrics": ms_all,
                "best": p, "best_metric": fit["metric"], "fit_a": fit["a"], "fit_c": fit["c"], "temperature_c": temp,
                "filter": slot_name, "el_deg": el, "start": start, "check": check["metric"], "offset": off,
-               "flipped": bool(svc is not None and svc.plan.mode == "flipped"),
+               "flipped": bool(svc is not None and svc.plan.mode == "flipped"), "collimation": coll,
                "message": (f"focused at {p} ({fit['metric']:.2f} px, {check['metric']:.2f} measured; moved {p - start:+d} "
-                           f"steps){'' if mode == 'stars' else f' on the spectrum at {wl:.0f} nm'}")}
+                           f"steps){'' if mode == 'stars' else f' on the spectrum at {wl:.0f} nm'}")
+               + (f"; {coll['message']}" if coll else "")}
         self._record(res)
+        if coll and coll.get("ok"):
+            self._record_collimation(res)
         self._comp_temp = temp
         return res
+
+    # -- collimation ---------------------------------------------------------------------------
+    def _f_ratio(self) -> float:
+        im = self.settings.imaging
+        for pr in [im.profiles[im.default]] + list(im.profiles.values()):
+            if pr.camera_service == self.cam:
+                return pr.f_ratio
+        return im.profiles[im.default].f_ratio
+
+    def _donuts(self, radius_px: float) -> mpb.FocusResult:
+        cmd = mpb.CameraCommand(focus_measure=mpb.FocusMeasure(mode="donut", frames=self.cfg.collim_frames,
+                                                               donut_radius_px=radius_px))
+        out = self.client.query(f"camera/{self.cam}/cmd", cmd.SerializeToString(), timeout=60, discovery_s=3)
+        if out is None:
+            raise FocuserError(f"no reply from the {self.cam} camera service")
+        r = mpb.CameraReply()
+        r.ParseFromString(out)
+        if not r.ok:
+            raise FocuserError(r.message)
+        return r.focus
+
+    def _collimation(self, best: int, fit: dict) -> dict:
+        """Donuts on both sides of focus, as far out as gives collim_radius_px: far from focus
+        the half-flux radius grows by sqrt(fit a) px per step, and a ring with a 36 %
+        obstruction has a half-flux radius about 0.7 of its outer radius."""
+        R = float(self.cfg.collim_radius_px)
+        slope = math.sqrt(fit["a"]) if fit.get("a", 0) > 0 else 0.0
+        d = int(round(0.7 * R / slope)) if slope > 0 else 20 * self.cfg.af_step
+        top = self.backend.max_step() or 10 ** 9
+        d = min(max(d, 3 * self.cfg.af_step), top // 4)
+        lo, hi = max(best - d, 0), min(best + d, top)
+        sides, sensor, pix = {}, (0, 0), 0.0
+        for name, x in (("below", lo), ("above", hi)):
+            if self._abort.is_set():
+                raise _Aborted()
+            self._set(message=f"collimation: donuts {name} focus at {x}")
+            self._publish()
+            self.move(x)
+            time.sleep(self.cfg.af_settle_s)
+            f = self._donuts(R)
+            sides[name] = (x, [{"x": q.x_px, "y": q.y_px, "radius": q.radius_px, "hole_radius": q.hole_radius_px,
+                                "dx": q.dx_px, "dy": q.dy_px, "ellipticity": q.ellipticity, "angle_deg": q.angle_deg}
+                               for q in f.donuts])
+            if f.sensor_width:
+                sensor, pix = (f.sensor_width, f.sensor_height), f.pixel_um
+        if not sensor[0]:
+            return {"ok": False, "message": "collimation: no defocused stars (brighter stars or a longer exposure)",
+                    "below": lo, "above": hi}
+        res = focusmetric.collimation(sides, sensor[0], sensor[1], self._f_ratio(), pix)
+        res.update(below=lo, above=hi, sensor=sensor)
+        missing = [n for n in ("below", "above") if not sides[n][1]]
+        if not res["ok"]:
+            res["message"] = "collimation: no defocused stars (brighter stars or a longer exposure)"
+            return res
+        S = res["sides"]
+        per = " / ".join(f"{n} {100 * math.hypot(*S[n]['offset']):.1f} %" for n in ("below", "above") if n in S)
+        msg = (f"collimation: shadow {100 * res['offset']:.1f} % of the radius off centre towards "
+               f"{res['offset_angle_deg']:.0f} deg ({per}; {res['n']} stars) - {collimation_verdict(res['offset'])}")
+        if math.isfinite(res["tilt_um"]):
+            msg += f"; tilt {res['tilt_um']:.0f} um across the sensor"
+        if missing:
+            msg += f"; none {' or '.join(missing)} focus"
+        res["message"] = msg
+        return res
+
+    def _record_collimation(self, res: dict) -> None:
+        c = res["collimation"]
+        try:
+            p = pointfit.state_dir() / f"{self.settings.name}-collimation.jsonl"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            row = {"t_ns": res["t_ns"], "best": res["best"], "temperature_c": res["temperature_c"], "el_deg": res["el_deg"],
+                   "filter": res["filter"], **{k: c.get(k) for k in ("n", "offset", "offset_angle_deg", "field_coma", "obstruction",
+                                                                      "ellipticity", "um_per_step", "tilt_steps", "tilt_um",
+                                                                      "tilt_angle_deg", "below", "above")}}
+            with open(p, "a") as f:
+                f.write(json.dumps(row) + "\n")
+        except OSError as e:
+            log.warning("collimation history: %s", e)
 
     # -- history and the temperature slope -------------------------------------------------------
     def _history_path(self) -> Path:
@@ -715,6 +808,8 @@ class FocuserService:
                 bm = float(last["best_metric"])
                 r.best, r.best_metric, r.fit_a, r.fit_c = int(last["best"]), bm if math.isfinite(bm) else -1.0, float(last["fit_a"]), float(last["fit_c"])
                 r.temperature_c, r.filter, r.el_deg, r.start = float(last["temperature_c"]), last["filter"], float(last["el_deg"]), int(last["start"])
+                if last.get("collimation"):
+                    _fill_collimation(r.collimation, last["collimation"])
         if self._auto:
             why, wait = (self.triggers(), self._allowed()) if self._connected else ("", "")
             st.next_refocus = (f"{why} (waiting: {wait})" if why and wait else why) or (
@@ -730,6 +825,39 @@ class FocuserService:
 
 class _Aborted(Exception):
     pass
+
+
+# Rough guide to the shadow's offset (fraction of the donut's radius, the field coma removed).
+COLLIM_GOOD, COLLIM_FAIR = 0.03, 0.07
+
+
+def collimation_verdict(offset: float) -> str:
+    if offset < COLLIM_GOOD:
+        return "collimated"
+    return "slightly off: adjust when convenient" if offset < COLLIM_FAIR else "adjust the secondary"
+
+
+def _fill_collimation(m, c: dict) -> None:
+    nan = float("nan")
+
+    def f(k):
+        v = c.get(k)
+        return float(v) if v is not None else nan
+
+    m.ok, m.message = bool(c.get("ok")), str(c.get("message", ""))
+    m.below, m.above = int(c.get("below") or 0), int(c.get("above") or 0)
+    if not m.ok:
+        return
+    S = c.get("sides", {})
+    m.offset, m.offset_angle_deg = f("offset"), f("offset_angle_deg")
+    m.offset_below = math.hypot(*S["below"]["offset"]) if "below" in S else nan
+    m.offset_above = math.hypot(*S["above"]["offset"]) if "above" in S else nan
+    m.field_coma, m.obstruction, m.ellipticity = f("field_coma"), f("obstruction"), f("ellipticity")
+    m.um_per_step, m.tilt_steps, m.tilt_um, m.tilt_angle_deg = f("um_per_step"), f("tilt_steps"), f("tilt_um"), f("tilt_angle_deg")
+    m.sensor_width, m.sensor_height = (int(v) for v in c.get("sensor", (0, 0)))
+    for d in c.get("stars", []):
+        m.stars.add(side=d["side"], x_px=d["x"], y_px=d["y"], radius_px=d["radius"], hole_radius_px=d["hole_radius"],
+                    dx_px=d["dx"], dy_px=d["dy"], ellipticity=d["ellipticity"])
 
 
 __all__ = ["FocuserService", "SimBackend", "EafBackend", "SimOptics", "make_backend", "grating_dict"]

@@ -54,6 +54,45 @@ def test_vcurve_fit_and_hfr():
     assert r["ok"] and r["stars"] == 1 and r["hfr"] == pytest.approx(1.2533 * 2.5, rel=0.05)
 
 
+def _donut_frame(R0, sign, rng, collim=(0.06, -0.03), coma=0.04, tilt=(0.15, -0.05), eps=0.37, see=1.6, W=1500):
+    """Synthetic donuts: radius R0 (1 + sign tilt . field), the hole shifted by collim + coma field."""
+    img = np.full((W, W), 200.0)
+    yy, xx = np.mgrid[0:W, 0:W]
+    for x, y in [(300, 300), (750, 750), (1200, 320), (320, 1180), (1180, 1190), (750, 300), (300, 760)]:
+        u, v = (x - W / 2) / (W / 2), (y - W / 2) / (W / 2)
+        R = R0 * (1 + sign * (tilt[0] * u + tilt[1] * v))
+        hx, hy = (collim[0] + coma * u) * R, (collim[1] + coma * v) * R
+        sl = slice(int(y - 2 * R), int(y + 2 * R)), slice(int(x - 2 * R), int(x + 2 * R))
+        o = 1 / (1 + np.exp(-1.7 * (R - np.hypot(xx[sl] - x, yy[sl] - y)) / see))
+        i = 1 / (1 + np.exp(-1.7 * (np.hypot(xx[sl] - x - hx, yy[sl] - y - hy) - eps * R) / see))
+        img[sl] += 3e5 * o * i / (o * i).sum()
+    return img + rng.normal(0, 10, img.shape)
+
+
+def test_donuts_collimation_and_tilt():
+    """The shadow's offset is found on both sides of focus with the field coma fitted out, and a
+    tilt shows as best focus changing across the sensor (here at larger steps towards -x)."""
+    rng = np.random.default_rng(3)
+    below = focusmetric.donuts(_donut_frame(20, -1, rng), 20)
+    above = focusmetric.donuts(_donut_frame(24, +1, rng), 20)
+    assert len(below) == len(above) == 7
+    d = next(q for q in above if abs(q["x"] - 750) < 2 and abs(q["y"] - 750) < 2)  # on axis: no field coma
+    assert d["dx"] / d["radius"] == pytest.approx(0.06, abs=0.006) and d["dy"] / d["radius"] == pytest.approx(-0.03, abs=0.006)
+    assert d["hole_radius"] / d["radius"] == pytest.approx(0.37, abs=0.03) and d["ellipticity"] < 0.02
+    c = focusmetric.collimation({"below": (28000, below), "above": (32000, above)}, 1500, 1500, 6.3, 3.76)
+    assert c["ok"] and c["n"] == 14
+    for side in c["sides"].values():
+        assert side["offset"] == pytest.approx((0.06, -0.03), abs=0.004)
+    assert c["offset"] == pytest.approx(math.hypot(0.06, 0.03), abs=0.004)
+    assert c["offset_angle_deg"] == pytest.approx(math.degrees(math.atan2(-0.03, 0.06)), abs=4)
+    assert c["field_coma"] == pytest.approx(0.04, abs=0.004)
+    # Radius per step 44 px / 4000 steps; best focus 29818 on axis; across the width the radius
+    # changes by 30 %: 0.3 x 22 px / 0.011 = 600 steps, best focus larger towards (-0.15, 0.05).
+    assert c["tilt_steps"] == pytest.approx(600, rel=0.1)
+    assert c["tilt_angle_deg"] == pytest.approx(math.degrees(math.atan2(0.05, -0.15)), abs=5)
+    assert c["um_per_step"] == pytest.approx(2 * 44 / 4000 * 3.76 * 6.3, rel=0.05)
+
+
 def test_simulated_spectrum_angle_lines_and_focus():
     """A frame from the simulated ASI533MM with the grating configured at 30 deg (it really sits
     at 31): the direction is found, the lines are where they belong, and the width across
@@ -131,6 +170,8 @@ def optics(served, tmp_path, monkeypatch):  # noqa: F811
     o.focuser.af_settle_s = 0.05
     o.focuser.sim_speed = 20000.0
     o.filter_wheel.sim_s_per_slot = 0.05
+    o.focuser.sim_collim_x, o.focuser.sim_collim_y = 0.08, -0.04
+    o.focuser.sim_tilt_x_um = 100.0
     clients = [MountClient(settings.zenoh) for _ in range(3)]
     wheel = filterwheel.FilterWheelService(clients[0], filterwheel.SimBackend(len(o.filter_wheel.slots), 0.05), o.filter_wheel, o.id)
     fb = focuser.SimBackend(o.focuser)
@@ -143,7 +184,8 @@ def optics(served, tmp_path, monkeypatch):  # noqa: F811
         s.start()
     try:
         yield {"settings": settings, "wheel": wheel, "foc": foc, "fb": fb, "cam": cam, "cam_b": cam_b, "gui": clients[2],
-               "optics": sim_optics, "tmp": tmp_path}
+               "optics": sim_optics, "tmp": tmp_path,
+               "sim_collim": (o.focuser.sim_collim_x, o.focuser.sim_collim_y)}
     finally:
         for s in (cam, foc, wheel):
             s.close()
@@ -194,6 +236,21 @@ def test_autofocus_on_stars_lands_on_the_true_focus(optics):
     # Where the mirror really is versus where the simulator focuses (CFZ at f/6.3 ~ 220 steps).
     assert env["fb"].mirror() == pytest.approx(_true_best(env, 0), abs=50), (env["fb"].mirror(), _true_best(env, 0))
     assert (env["tmp"] / "state" / "maxmount" / f"{env['settings'].name}-focus.jsonl").exists()
+
+    # The collimation check after the V-curve: donuts on both sides, the simulator's offset found.
+    c = st.last.collimation
+    assert c.ok, c.message
+    assert c.below < st.last.best < c.above and len(c.stars) >= 4
+    assert c.offset == pytest.approx(math.hypot(*env["sim_collim"]), abs=0.01), c.message
+    assert c.offset_angle_deg == pytest.approx(math.degrees(math.atan2(env["sim_collim"][1], env["sim_collim"][0])), abs=6)
+    # The field coma needs stars spread across the field: this ROI is the sensor's middle third,
+    # so it is loosely determined here (NaN when the stars are too close to the middle).
+    assert math.isnan(c.field_coma) or c.field_coma == pytest.approx(env["settings"].optics.focuser.sim_field_coma, abs=0.03)
+    # The donuts' size against the steps: the simulator's 0.5 um per step.
+    assert c.um_per_step == pytest.approx(env["settings"].optics.focuser.sim_um_per_step, rel=0.15)
+    # The sensor tilt: 100 um behind focus at the right edge, 100 in front at the left; there
+    # the stars focus with the mirror 200 steps further out, so towards -x (180 deg).
+    assert c.tilt_um == pytest.approx(200, abs=40) and abs(abs(c.tilt_angle_deg) - 180) < 10, c.message
 
     # A filter change applies its offset (IR685: +40 steps), with no new run.
     p0 = env["fb"].position()

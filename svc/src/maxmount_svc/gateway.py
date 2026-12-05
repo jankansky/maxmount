@@ -24,7 +24,7 @@ WebSocket messages (JSON):
                   | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg}
                   | save_spectrum {seconds}}
             (to camera/<id>/cmd; status arrives as {"type": "camera"}, frames as {"type": "camframe"}),
-          focuser {id, move_to | move_by | stop | abort | autofocus {mode, wavelength_nm, points, step}
+          focuser {id, move_to | move_by | stop | abort | autofocus {mode, wavelength_nm, points, step, collimation}
                    | auto_refocus | backlash} and filterwheel {id, slot | slot_name} (mount-svc optics;
             status arrives as {"type": "focuser"} and {"type": "filterwheel"}; slitless spectra as
             {"type": "spectrum"}),
@@ -381,6 +381,8 @@ class Gateway:
             cmd.autofocus.mode = str(a.get("mode") or "")
             cmd.autofocus.wavelength_nm = float(a.get("wavelength_nm") or 0)
             cmd.autofocus.points, cmd.autofocus.step = int(a.get("points") or 0), int(a.get("step") or 0)
+            if "collimation" in a:  # true / false; absent: as configured
+                cmd.autofocus.collimation = 1 if a["collimation"] else -1
         elif "auto_refocus" in args:
             cmd.auto_refocus = bool(args["auto_refocus"])
         elif "backlash" in args:

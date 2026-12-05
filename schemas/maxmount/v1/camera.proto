@@ -196,9 +196,24 @@ message SpecIntegrate {
 
 // A focus metric from the next frames (autofocus, focuser.py).
 message FocusMeasure {
-  string mode = 1;              // stars | spectrum
+  string mode = 1;              // stars | spectrum | donut (defocused stars, for collimation)
   double wavelength_nm = 2;     // spectrum: where across the dispersion is measured
-  int32 frames = 3;             // 0: 2
+  int32 frames = 3;             // 0: 2 (donut: the frames are averaged)
+  double donut_radius_px = 4;   // donut: the expected radius (sensor px)
+}
+
+// A defocused star: the ring of light around the secondary's shadow (focusmetric.donuts).
+// Sensor px (unbinned), x right, y down.
+message Donut {
+  double x_px = 1;              // the outer disc's centre
+  double y_px = 2;
+  double radius_px = 3;
+  double hole_radius_px = 4;
+  double dx_px = 5;             // the hole's centre minus the disc's
+  double dy_px = 6;
+  double ellipticity = 7;       // 1 - minor/major of the disc
+  double angle_deg = 8;
+  double snr = 9;
 }
 
 message FocusResult {
@@ -207,6 +222,10 @@ message FocusResult {
   int32 stars = 3;
   double snr = 4;
   int32 frames = 5;
+  repeated Donut donuts = 6;    // mode donut
+  int32 sensor_width = 7;       // px, unbinned
+  int32 sensor_height = 8;
+  double pixel_um = 9;          // unbinned
 }
 
 // Stack the spectra for seconds and save them (CSV) on the Pi.
