@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Drive descriptor: Technosoft iPOS4808 BX-CAT in dual-loop control (motor encoder for speed,
 # load encoder for position): as technosoft_ipos4808_bx_cat plus the motor encoder (0x2088) in the
-# TxPDO, for system identification. UNVERIFIED on hardware: check with slaveinfo -sdo that 0x2088
-# is mappable on this firmware before using it for an axis.
-# DRAFT: verify every entry against the drive's ESI file and firmware before use.
+# TxPDO, for system identification. Checked on the el drive (ZR3447, firmware F6CBI, 2026-12-04):
+# 0x2088 exists and the mapping below reaches OP (mount-rt --monitor, bench-el).
 # Motor, feedback (dual loop) and servo tuning are in the drive's EEPROM setup, written with
 # tools/tml_eeprom_write.py (hardware/commissioning.md); this file only covers the EtherCAT
 # interface.
@@ -42,8 +41,7 @@ pdo_mapping:
 # Firmware F6CBI (the second-hand drives): only four TxPDOs (0x1A00-0x1A03), so the inputs are
 # ordered to fill them to at most 64 bits each (see technosoft_ipos4808_bx_cat). This map adds
 # the motor encoder (0x2088) and touch probe 2 (the load encoder's reference mark, for homing);
-# no brake, no touch probe 1. UNVERIFIED: check that the bus reaches OP with it (mount-rt
-# --monitor) when the el drive is connected.
+# no brake, no touch probe 1. The bus reached OP with it on ZR3447 (2026-12-04).
 rx_pdo:                # master -> drive (9 bytes)
   - {index: 0x6040, sub: 0, type: u16, field: controlword}
   - {index: 0x6060, sub: 0, type: i8,  field: mode}
