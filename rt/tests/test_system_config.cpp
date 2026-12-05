@@ -210,10 +210,10 @@ TEST(SystemConfig, HomingMistakes) {
     EXPECT_NO_THROW(parse_system_config(
         head + "    homing: {flag: none, approach: negative, fast_deg_s: 2, slow_deg_s: 1, backoff_deg: 1}\n", kDrives));
 
-    // A real drive must map the objects homing uses: the BX-CAT descriptor has no touch probes
-    // (yet), so touch-probe capture is refused, polling 0x60FD is not.
+    // A real drive must map the objects homing uses: the dual-loop BX-CAT descriptor has no
+    // touch probes, so touch-probe capture is refused there, polling 0x60FD is not.
     const std::string real =
-        "fieldbus: {backend: soem, interface: eth0}\naxes:\n  - name: az\n    drive: technosoft_ipos4808_bx_cat\n"
+        "fieldbus: {backend: soem, interface: eth0}\naxes:\n  - name: az\n    drive: technosoft_ipos4808_bx_cat_dual\n"
         "    bus_position: 0\n    limits: {min_deg: -1, max_deg: 1, max_vel_deg_s: 1, max_acc_deg_s2: 1}\n";
     EXPECT_NO_THROW(parse_system_config(real + ok, kDrives));
     EXPECT_THROW(parse_system_config(real + "    homing: {flag: {input_bit: 1, active_side: positive, capture: "
@@ -230,10 +230,10 @@ TEST(SystemConfig, Brake) {
     EXPECT_NEAR(b.release_s, 0.1, 1e-12);
     EXPECT_TRUE(b.status_mapped);  // the simulator reports it
     EXPECT_FALSE(s.find_axis("el")->axis.brake.configured);
-    // The BX-CAT descriptor does not map 0x2102 (yet): the state is derived.
+    // The BX-CAT descriptor maps 0x2102: mount-rt uses the drive's report.
     const SystemConfig bench = load_system_config(MAXMOUNT_CONFIG_DIR "/systems/bench-az/system.yaml");
     EXPECT_TRUE(bench.find_axis("az")->axis.brake.configured);
-    EXPECT_FALSE(bench.find_axis("az")->axis.brake.status_mapped);
+    EXPECT_TRUE(bench.find_axis("az")->axis.brake.status_mapped);
     const std::string bad =
         "fieldbus: {backend: sim}\naxes:\n  - name: az\n    drive: sim_cia402\n    bus_position: 0\n"
         "    limits: {min_deg: -1, max_deg: 1, max_vel_deg_s: 1, max_acc_deg_s2: 1}\n    brake: {release_ms: -5}\n";

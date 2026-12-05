@@ -125,13 +125,15 @@ TEST(DriveDescriptorYaml, RejectsBadInput) {
 
 TEST(DriveDescriptorYaml, RepositoryDescriptorsLoad) {
     const auto ipos = config::load_drive_descriptor(MAXMOUNT_CONFIG_DIR "/drives/technosoft_ipos4808_bx_cat.yaml");
-    EXPECT_EQ(ipos.rx_pdo.size(), 3u);
-    EXPECT_EQ(ipos.tx_pdo.size(), 7u);
+    EXPECT_EQ(ipos.rx_pdo.size(), 4u);  // with the touch probe function
+    EXPECT_EQ(ipos.tx_pdo.size(), 11u);  // touch probe status and positions, brake status
+    // The drive has four TxPDOs: the inputs must split into at most four 64-bit PDOs.
+    EXPECT_LE(split_pdos(ipos.tx_pdo, ipos.max_pdo_bits, ipos.max_pdo_entries).size(), 4u);
     EXPECT_EQ(ipos.startup_sdo.size(), 2u);
     EXPECT_EQ(ipos.vendor_id, 0x000001A3u);  // read from the drive with slaveinfo
     EXPECT_EQ(ipos.product_code, 0x019F418Du);
-    EXPECT_EQ(PdoCodec(ipos).output_size(), 7u);
-    EXPECT_EQ(PdoCodec(ipos).input_size(), 21u);
+    EXPECT_EQ(PdoCodec(ipos).output_size(), 9u);
+    EXPECT_EQ(PdoCodec(ipos).input_size(), 32u);
     ASSERT_TRUE(ipos.error_register.has_value());
     EXPECT_EQ(ipos.error_register->index, 0x2000);
     EXPECT_EQ(ipos.error_register->size, 2u);

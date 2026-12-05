@@ -35,19 +35,28 @@ pdo_mapping:
 # DC SYNC0 through ESC registers instead. 0x1600/0x1A00 take up to 8 entries each.
 # 0x603F (error code) exists but is NOT PDO-mappable (SDO write to 0x1A00 refused); read it by
 # SDO after a fault instead. 0x6502 = 0x000303E5: PP, PV, HM, IP, CSP, CSV and CST supported.
-rx_pdo:                # master -> drive (7 bytes)
+# Firmware F6CBI (the second-hand drives, 2026-12-04): has the touch probe objects 0x60B8-0x60BD,
+# brake status 0x2102, digital outputs 0x60FE / 0x2090 and the homing objects; the mapping below
+# reached OP with the drive. There are only four TxPDOs (0x1A00-0x1A03: 0x1A04 does not exist),
+# so the inputs are ordered to fill each of them to exactly 64 bits.
+rx_pdo:                # master -> drive (9 bytes)
   - {index: 0x6040, sub: 0, type: u16, field: controlword}
   - {index: 0x6060, sub: 0, type: i8,  field: mode}
   - {index: 0x607A, sub: 0, type: i32, field: target_position}
+  - {index: 0x60B8, sub: 0, type: u16, field: touch_probe_function}  # homing; bit 6: limit switches
 
-tx_pdo:                # drive -> master (21 bytes, 7 entries; 3 PDOs of <= 64 bits)
+tx_pdo:                # drive -> master (32 bytes, 11 entries; 4 PDOs of exactly 64 bits)
   - {index: 0x6041, sub: 0, type: u16, field: statusword}
-  - {index: 0x6061, sub: 0, type: i8,  field: mode_display}
   - {index: 0x6064, sub: 0, type: i32, field: position_actual}
-  - {index: 0x606C, sub: 0, type: i32, field: velocity_actual}
   - {index: 0x6077, sub: 0, type: i16, field: torque_actual}
   - {index: 0x60F4, sub: 0, type: i32, field: following_error}
   - {index: 0x60FD, sub: 0, type: u32, field: digital_inputs}
+  - {index: 0x606C, sub: 0, type: i32, field: velocity_actual}
+  - {index: 0x60BA, sub: 0, type: i32, field: touch_probe_1}       # position at probe 1 (LSP) edge
+  - {index: 0x60BC, sub: 0, type: i32, field: touch_probe_2}       # position at probe 2 (zero impulse)
+  - {index: 0x60B9, sub: 0, type: u16, field: touch_probe_status}
+  - {index: 0x6061, sub: 0, type: i8,  field: mode_display}
+  - {index: 0x2102, sub: 0, type: u8,  field: brake_status}        # nonzero: brake applied
 
 capabilities:
   velocity_offset: false

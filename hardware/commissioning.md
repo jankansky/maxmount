@@ -188,8 +188,10 @@ instead (no motion), wire them to J2 and then:
    per revolution, the direction, and the reference mark on Z1±; record the raw sin/cos levels
    (CoE 0x208B / 0x208C; list them in the descriptor's `service_sdo` to read them through
    mount-rt) to set this drive's sin/cos offsets and gains.
-4. `slaveinfo eth0 -sdo`: are the touch probe objects (0x60B8–0x60BC) and 0x2102 there? Add
-   them to the BX-CAT descriptor's PDOs.
+4. ~~Touch probe and brake status~~ (done 2026-12-04): F6CBI has 0x60B8–0x60BD, 0x2102,
+   0x60FE / 0x2090 and the homing objects, and the BX-CAT descriptor now maps the touch probe
+   and the brake status (the bus reaches OP with them). 0x2103 reads 12,124,160 with the az
+   setup: the drive's counts per revolution, as predicted.
 5. Erase the previous owner's TML program (0x4000–0x40AF).
 6. **Motor connected, reduced limits first** (`--set` on IMAXS / IMAXP): the a/b start, then
    the current loop and small moves; then the tuned limits.
@@ -366,8 +368,9 @@ Wiring and drive objects:
 - **PDOs:** the descriptor must map `touch_probe_function` (0x60B8, rx), `touch_probe_status`
   (0x60B9), `touch_probe_1` (0x60BA) and `touch_probe_2` (0x60BC), plus `digital_inputs`
   (0x60FD) for a flag; mark-only homing needs 0x60B8, 0x60B9 and 0x60BC. mount-rt refuses the
-  system file otherwise. They are not in the BX-CAT descriptors
-  yet: first check with `slaveinfo eth0 -sdo` that firmware F6CBI has them.
+  system file otherwise. `technosoft_ipos4808_bx_cat` maps all of them (checked on F6CBI: the
+  drive has only four TxPDOs, so the inputs are packed into exactly 64 bits each);
+  `technosoft_ipos4808_bx_cat_dual` (el) does not yet.
 
 Notes:
 - Homing works on the position in 0x6064, which is right for az (motor = load). On a dual-loop
@@ -394,8 +397,8 @@ Enabled before moving.
 - **Check on the drive first:** BRAKECFG's bits and the delays' units are not documented (the
   values are EasyMotion's for the CAN setup, and the delays are assumed in ms). With the motor
   disconnected, use Drives → Brake → Release / Engage and listen for the brake. Then time the
-  release against Operation Enabled. Map 0x2102 (brake status) into the PDOs if F6CBI allows
-  it (`slaveinfo -sdo`); mount-rt then uses the drive's report instead of the timing.
+  release against Operation Enabled. The descriptor maps 0x2102 (brake status), so mount-rt
+  uses the drive's own report rather than the timing.
 - **Release for the encoder test:** Drives → Brake → Release brings the drive to Switched On,
   where the brake opens and the motor has no torque, so az turns by hand. mount-rt allows it
   only with the axis disabled. Engage, Enable, Home, Disable, STOP, a fault or a trip end it.
