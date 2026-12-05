@@ -1291,7 +1291,9 @@ class Gateway:
         if job.state == "ok" and self.settings.site is not None:
             now = time.time_ns()
             eph = job.ephem
-            out["sky"] = neo.sky_summary(self.settings.site, eph, now, self.settings.tracking.horizon_min_el_deg)
+            h, h_src = neo.event_h(ev)
+            out["sky"] = neo.sky_summary(self.settings.site, eph, now, self.settings.tracking.horizon_min_el_deg, h=h)
+            out["sky"]["h_used"], out["sky"]["h_source"] = h, h_src
             out["ephem_source"] = eph.source
             out["fetched_ns"] = eph.fetched_ns
             if eph.unc_arcmin is not None:

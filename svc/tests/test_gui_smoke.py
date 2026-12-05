@@ -997,6 +997,7 @@ def test_neo_screen_and_alerts(gui_url, tmp_path, engine):
                 break
         assert found, "no path point found under the mouse"
         assert "UTC" in tip.text_content() and "Sun" in tip.text_content() and "range" in tip.text_content(), tip.text_content()
+        assert "V ≈" in tip.text_content() and "from H" in tip.text_content(), tip.text_content()  # the brightness estimate
         page.screenshot(path=os.environ.get("MAXMOUNT_SHOT", str(tmp_path / "neo.png")))
         page.mouse.move(box["x"] - 50, box["y"] - 50)
         assert tip.count() == 0

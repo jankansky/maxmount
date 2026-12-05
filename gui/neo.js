@@ -113,7 +113,9 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
   const sel = focus;
   const hoverPts = useMemo(() => (detail?.sky?.path || []).map((p) => ({ az: p.az_deg, el: p.el_deg,
     lines: [`${utcDT(p.t_ns)} UTC`, `az ${p.az_deg.toFixed(1)}° el ${p.el_deg.toFixed(1)}°`,
-      ...(p.range_km ? [rangeText(p.range_km)] : []), sunText(p.sun_el_deg)] })), [detail?.sky]);
+      ...(p.range_km ? [rangeText(p.range_km)] : []),
+      ...(p.vmag != null ? [`V ≈ ${p.vmag.toFixed(1)} (from ${detail.sky.h_source === 'H' ? `H ${Number(detail.sky.h_used).toFixed(1)}` : 'its size'}; ±0.5 or more)`] : []),
+      sunText(p.sun_el_deg)] })), [detail?.sky]);
   const [hover, onSkyMove, onSkyLeave, setHover] = useSkyHover(skyRef, hoverPts);
   useEffect(() => setHover(null), [sel]);
 

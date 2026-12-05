@@ -484,10 +484,43 @@ class NeoFeeds:
         return job
 
 
-def sky_summary(site: Site, eph: Ephem, now_ns: int, mask_deg: float) -> dict:
+ALBEDO_TYPICAL = 0.14  # a NEO's geometric albedo when only its diameter is known
+
+
+def event_h(ev: dict) -> tuple[float | None, str]:
+    """The absolute magnitude H to estimate brightness from: the feeds' H, or one from the
+    diameter at a typical albedo (H = 5 log10(1329 km / (D sqrt(p)))), or None."""
+    if ev.get("h") is not None:
+        return float(ev["h"]), "H"
+    d = ev.get("diameter_km")
+    if d:
+        return 5 * math.log10(1329.0 / (float(d) * math.sqrt(ALBEDO_TYPICAL))), f"diameter at albedo {ALBEDO_TYPICAL:g}"
+    return None, ""
+
+
+def vmag_hg_path(h: float, g_km: np.ndarray, t_ns: np.ndarray, site: Site, slope: float = 0.15) -> np.ndarray:
+    """V along a path from H (the H-G system, G = 0.15) and the geometry at each time:
+    heliocentric and topocentric distances and the phase angle (g_km: N x 3 astrometric
+    geocentric positions). As acquire.vmag_hg, for many times at once."""
+    from . import astrometry as am, skyframe
+
+    t = np.asarray(t_ns, dtype=np.int64)
+    sun = skyframe.geocentric("sun", t)                                  # au
+    obj = np.asarray(g_km, float) / AU_KM
+    obs = am.observer_gcrs_km(site, t) / AU_KM
+    rv, dv = obj - sun, obj - obs
+    r, d = np.linalg.norm(rv, axis=-1), np.linalg.norm(dv, axis=-1)
+    alpha = np.arccos(np.clip(np.sum(rv * dv, axis=-1) / (r * d), -1.0, 1.0))
+    phi1 = np.exp(-3.33 * np.tan(alpha / 2) ** 0.63)
+    phi2 = np.exp(-1.87 * np.tan(alpha / 2) ** 1.22)
+    return h + 5 * np.log10(r * d) - 2.5 * np.log10((1 - slope) * phi1 + slope * phi2)
+
+
+def sky_summary(site: Site, eph: Ephem, now_ns: int, mask_deg: float, h: float | None = None) -> dict:
     """What the site sees: az/el, range, rate now; the path (every 5 min, with the Sun's
-    elevation at each point: dark, twilight or daylight) and the intervals above the horizon
-    mask within the table, each with its astronomically dark part (Sun below -18 deg)."""
+    elevation at each point: dark, twilight or daylight, the range and, given H, the
+    estimated V) and the intervals above the horizon mask within the table, each with its
+    astronomically dark part (Sun below -18 deg)."""
     from . import planner
     from .targets import EphemTarget
 
@@ -508,10 +541,13 @@ def sky_summary(site: Site, eph: Ephem, now_ns: int, mask_deg: float) -> dict:
     _sa, sun_el = sun.observed(ts)
     from . import skyframe as _skyf
 
-    prng = _skyf.topocentric(tgt.geocentric_km(ts) / AU_KM, ts, site)[2] * AU_KM  # from the site, km
+    g_path = tgt.geocentric_km(ts)
+    prng = _skyf.topocentric(g_path / AU_KM, ts, site)[2] * AU_KM  # from the site, km
+    vm = vmag_hg_path(h, g_path, ts, site) if h is not None else [None] * len(ts)
     path = [{"t_ns": int(t), "az_deg": round(math.degrees(a), 3), "el_deg": round(math.degrees(e), 3),
-             "sun_el_deg": round(math.degrees(s), 1), "range_km": round(float(r), 1)}
-            for t, a, e, s, r in zip(ts, paz, pel, sun_el, prng)]
+             "sun_el_deg": round(math.degrees(s), 1), "range_km": round(float(r), 1),
+             **({"vmag": round(float(v), 1)} if v is not None else {})}
+            for t, a, e, s, r, v in zip(ts, paz, pel, sun_el, prng, vm)]
     t_start = max(tgt.t0_ns, now_ns)
     up = planner.find_passes(tgt, t_start, tgt.t1_ns, math.radians(mask_deg), step_s=60) if tgt.t1_ns > t_start + 60 * NS else []
 
