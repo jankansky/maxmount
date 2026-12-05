@@ -16,7 +16,9 @@
 # so stop/status also see ones started by hand in a terminal.
 #
 # Environment: SYS (system file, default config/systems/sim-altaz/system.yaml),
-# MM_RT_CPU (CPU for mount-rt's RT thread, default 3).
+# MM_RT_CPU (CPU for mount-rt's RT thread, default 3), MM_REAL (components among dslr, optics,
+# zwo and widefield to run on real hardware, without --sim: e.g. MM_REAL="zwo optics" with
+# SYS=config/systems/bench-optics/system.yaml; the system file then says which backend each uses).
 set -u
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,6 +27,12 @@ SYS="${SYS:-config/systems/sim-altaz/system.yaml}"
 RT_CPU="${MM_RT_CPU:-3}"
 LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/maxmount"
 SVC="svc/.venv/bin/mount-svc"
+REAL=" ${MM_REAL:-} "
+for n in ${MM_REAL:-}; do
+  case "$n" in dslr|optics|zwo|widefield) ;; *) echo "mm: MM_REAL: '$n' has no simulator switch (dslr, optics, zwo, widefield)" >&2; exit 2 ;; esac
+done
+# --sim, unless the component is named in MM_REAL.
+sim() { case "$REAL" in *" $1 "*) ;; *) echo " --sim" ;; esac; }
 
 ORDER=(rt serve gui adsb dslr optics zwo widefield)
 
@@ -35,10 +43,10 @@ cmd_of() {
     serve)     echo "$SVC --system $SYS serve" ;;
     gui)       echo "$SVC --system $SYS gui" ;;
     adsb)      echo "$SVC --system $SYS adsb-sim" ;;
-    dslr)      echo "$SVC --system $SYS dslr --sim" ;;
-    optics)    echo "$SVC --system $SYS optics --sim" ;;
-    zwo)       echo "$SVC --system $SYS zwo --sim" ;;
-    widefield) echo "$SVC --system $SYS widefield --sim" ;;
+    dslr)      echo "$SVC --system $SYS dslr$(sim dslr)" ;;
+    optics)    echo "$SVC --system $SYS optics$(sim optics)" ;;
+    zwo)       echo "$SVC --system $SYS zwo$(sim zwo)" ;;
+    widefield) echo "$SVC --system $SYS widefield$(sim widefield)" ;;
     *) return 1 ;;
   esac
 }
@@ -148,7 +156,7 @@ case "$action" in
   start)
     check_names "$@"; prepare
     names=("$@"); [ ${#names[@]} -eq 0 ] && names=("${ORDER[@]}")
-    echo "starting with $SYS (logs in $LOGDIR)"
+    echo "starting with $SYS (logs in $LOGDIR)${MM_REAL:+; real hardware: $MM_REAL}"
     rc=0
     for n in "${ORDER[@]}"; do
       [[ " ${names[*]} " == *" $n "* ]] || continue

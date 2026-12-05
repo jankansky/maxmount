@@ -1,0 +1,244 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Bench system: the real ASI533MM Pro and EFW on the Pi, everything else simulated (the mount,
+# the widefield camera, the DSLR). No focuser (no EAF yet). Everything else is sim-altaz's
+# (config/systems/sim-altaz); keep them in step. Run the camera and the wheel without --sim:
+#
+#   SYS=config/systems/bench-optics/system.yaml MM_REAL="zwo optics" tools/mm restart
+#
+# The camera sees no sky here (the simulated mount does not move it), so it is for checking the
+# camera, the wheel, exposures, darks and the GUI on the bench.
+system: bench-optics
+kinematics: altaz_over_the_top
+
+fieldbus:
+  backend: sim
+  cycle_us: 1000
+
+realtime:
+  cpu: -1
+  priority: 80
+  command_lead_us: 1000
+
+# Observatory site (mount-svc): Mount Wilson, as an example for simulation.
+site:
+  latitude_deg: 34.2247
+  longitude_deg: -118.0570
+  height_m: 1742
+  pressure_hpa: 830
+  temperature_c: 10
+  humidity: 0.3
+  dut1_s: auto            # UT1-UTC from IERS Bulletin A (cached weekly), or seconds
+
+# C8 imaging profiles (see the reference system): which camera is on the C8.
+imaging:
+  default: c8_zwo
+  profiles:
+    c8_zwo:
+      name: "C8 + 0.63x corrector + ASI533MM Pro"
+      camera: ZWO ASI533MM Pro
+      camera_service: zwo
+      pixel_um: 3.76
+      sensor_px: [3008, 3008]
+      color: false
+      focal_mm: 1350
+    c8_d500:
+      name: "C8 + 0.63x corrector + Nikon D500"
+      camera: Nikon D500
+      camera_service: dslr
+      pixel_um: 4.22
+      sensor_px: [5568, 3712]
+      color: true
+      focal_mm: 1350
+
+# Widefield finder (`mount-svc widefield --sim`): Allied Vision GS1380 + 35 mm lens, as the reference system.
+# The simulator draws catalogue stars where the mount REALLY points: the encoder angles through
+# sim_model, the "true" pointing errors that a pointing run (GUI: Pointing model) should find.
+cameras:
+  widefield:
+    backend: sim
+    pixel_um: 6.45
+    width: 1360
+    height: 1024
+    focal_mm: 35
+    exposure_ms: 500
+    sim_distortion_k1: 0.008  # a typical machine-vision lens: 0.8 % at the corners; solves fit it
+    sim_rotation_deg: 12
+    sim_model: {IA: 420, IE: -300, CA: 150, NPAE: 40, AN: 90, AW: -60, TF: 30}
+  # The C8 camera (`mount-svc zwo --sim`) sits on the same tube: its true pointing is the
+  # widefield's plus its own offset (CA +100", IE -60": its centre points -100" in cross-elevation
+  # and +60" in elevation from the widefield's). Run a pointing model first; then Pointing >
+  # Boresights measures the offset.
+  zwo:
+    backend: sdk              # the real ASI533MM Pro (ZWO's ASI SDK 1.42, /usr/local/lib)
+    sdk_lib: /usr/local/lib/libASICamera2.so
+    data_dir: ~/maxmount-data # frames (FITS) and videos (SER) go to <data_dir>/zwo/<date>/
+    liveview_fps: 8
+    record_buffer_mb: 512
+    record_min_free_mb: 2048
+
+# The C8's filter wheel: the real EFW (ZWO's EFW SDK 1.8.6, /usr/local/lib); no focuser yet.
+optics:
+  id: c8
+  focuser:
+    backend: none             # no EAF yet
+  filter_wheel:
+    backend: efw              # or manual: no wheel, the SA200 screwed in by hand
+    sdk_lib: /usr/local/lib/libEFWFilter.so
+    slots:
+      - {name: L, kind: filter, focus_offset: 0}
+      - {name: "r'", kind: filter, focus_offset: 0}
+      - name: SA200
+        kind: grating
+        # The SA200's first order focuses distance x (1 - cos theta) in front of the zero order:
+        # ~340 um at 650 nm; in steps it depends on the EAF on the knob (estimate: autofocus finds it).
+        focus_offset: 680
+        grating: {lines_per_mm: 200, distance_mm: 40, angle_deg: 0, wl_min_nm: 380, wl_max_nm: 950, focus_nm: 650}
+      - {name: IR685, kind: filter, focus_offset: 0}
+      - {name: Dark, kind: dark, focus_offset: 0}
+      - {name: Empty, kind: empty, focus_offset: 0}    # no glass: deepest detection; measure its offset
+      - {name: "g'", kind: filter, focus_offset: 0}
+      - {name: "i'", kind: filter, focus_offset: 0}    # optional; spare until bought
+      # Polarimetry is not planned for now (docs/design.md, "Later: satellite polarimetry").
+
+pointing_run:
+  settle_s: 1
+
+tracking:
+  horizon_min_el_deg: 10
+  sun_min_sep_deg: 30
+  slew_vel_deg_s: 10
+  slew_acc_deg_s2: 10
+  rate_margin: 0.9
+  over_the_top_tolerance_deg: 1.0
+  point_rate_hz: 20
+  lookahead_s: 5
+
+# Near-Earth object alerts (NEOs screen; gateway neo.py): MPC NEO Confirmation Page, JPL Scout,
+# JPL close approaches and JPL Sentry, polled from the internet. Only the global lists and
+# designation queries go out; ephemerides are geocentric and the parallax is applied here, so
+# the site's position is never sent.
+neo:
+  enabled: true
+  poll_s: 600            # feed refresh
+  alert_level: high      # banner + sound for: critical | high | medium
+  close_ld: 1.0          # close approach within this many lunar distances: high
+  near_ld: 10.0          # ... within this: medium
+  cad_days: 30           # close approaches listed this far ahead
+  alert_days: 7          # ... alert when at most this far ahead
+  sentry_ps_min: -6.0    # Sentry objects listed from this Palermo value up
+  sentry_ps_high: -3.0   # ... high priority from here (Torino >= 1: critical)
+
+# Measure & report (NEOs screen): the header of ADES reports for the Minor Planet Center and
+# the frames' timing. Reports are files on the Pi (<data_dir>/reports/); nothing is submitted.
+reporting:
+  mpc_code: ""             # your MPC observatory code, once assigned (reports say XXX until then)
+  submitter: ""            # e.g. "J. Doe"
+  institution: ""
+  observers: ""            # names separated by ;
+  measurers: ""
+  aperture_m: 0.203
+  design: Schmidt-Cassegrain
+  detector: CMO            # CMOS
+  mode: CMO
+  f_ratio: 6.3
+  latency_ms: 0            # camera time stamp minus the true end of exposure: measure it
+  gaia_g_max: 19.0         # Gaia DR3 stars for the plate solutions (VizieR cone search, cached)
+  pointing_err_arcsec: 600 # how far a frame's centre may be from the prediction
+
+# Acquire (NEOs screen, ZWO): plan and take a series of the selected object, then measure it.
+acquire:
+  seeing_arcsec: 3.0
+  sky_mag_arcsec2: 20.0       # suburban; 21.5 at a dark site
+  zp_mag: 20.5                # magnitude giving 1 e-/s: C8 f/6.3 + ASI224MC ~20.5 (mono ~21.3)
+  read_noise_e: 0.8
+  gain: 200                   # ZWO gain (0.1 dB units)
+  target_snr: 15              # combined over the series
+  min_exp_s: 0.5
+  max_exp_s: 30
+  star_trail_max_arcsec: 12   # tracking the object, the stars trail at most this per frame
+  min_frames: 8
+  max_frames: 150
+  min_motion_fwhm: 4          # the object must move this many seeing discs over the series
+  max_series_min: 30
+  settle_s: 8
+  slew_timeout_s: 240
+  center: true                # plate-solve a first frame and put the object in the centre
+  center_tolerance_arcsec: 45
+
+# Zenoh bridge (needs mount-rt built with -DMAXMOUNT_WITH_ZENOH=ON). Keys: maxmount/<site>/mount/...
+zenoh:
+  site: sim
+  mode: peer              # peer, client or router
+  connect: []             # e.g. ["tcp/192.168.1.10:7447"] to reach a router or the laptop
+  listen: []
+  multicast_scouting: true
+  publish_raw: true       # every-cycle telemetry on mount/telemetry/raw
+
+axes:
+  - name: az
+    drive: sim_cia402
+    bus_position: 0
+    counts_per_rev: 16777216
+    limits: {min_deg: -270, max_deg: 270, max_vel_deg_s: 30, max_acc_deg_s2: 20, max_following_error_deg: 1.0}
+    # Holding brake, operated by the drive (setup: OUT0, 100 ms apply/release delays): released
+    # from Switch On, applied when the power stage turns off. mount-rt waits release_ms after
+    # Operation Enabled before moving; Drives -> Brake releases it with the motor unpowered.
+    brake: {release_ms: 100}
+    # Homing (mount-rt, CSP) on the encoder ring's reference mark alone, as on the real az (no
+    # flag, no limit switches). The mark repeats every turn and the cable wrap spans 540 deg, so
+    # the turn comes from the position mount-rt saved while az was last homed (the brake holds it
+    # while off), or from an approximate position the operator gives. Homing heads for the mark
+    # nearest that position and refuses to set the frame if the mark is more than
+    # hint_tolerance_deg from where expected. The final approach is slow and positive, latched
+    # by touch probe 2 (zero impulse).
+    homing:
+      flag: none
+      approach: positive
+      hint_tolerance_deg: 10
+      fast_deg_s: 5
+      slow_deg_s: 0.5
+      backoff_deg: 3
+      home_deg: 0          # az of the mark (set from the pointing model once known)
+    # Simulated mechanics and drive servo (simulator only; load-side SI units). Starting values
+    # from the archived EasyMotion setup (hardware/easymotion/can-f514i/maxmount_az_notched):
+    # measured inertia, the three structural modes it notched, its 10 Hz speed loop (the
+    # position gain is lower than its 30 rad/s, which under-damps this simpler model).
+    sim:
+      inertia: 0.544             # kg m^2
+      modes:                     # ADRT direct drive: one encoder, so motor = load participation
+        - {freq_hz: 211, zeta: 0.02, motor: 0.3, load: 0.3}
+        - {freq_hz: 369, zeta: 0.02, motor: 0.15, load: 0.15}
+        - {freq_hz: 422, zeta: 0.02, motor: 0.1, load: 0.1}
+      # rated_torque only scales the reported torque (per mille): 1 N m gives 1 mN m steps, as
+      # fine as the iPOS current reading (coarser steps would bias the identification).
+      # torque_limit: at a 48 V bus the ADRT150-115 takes at most ~9.4 A at standstill
+      # (sqrt(3) x 2.8 ohm phase resistance), i.e. ~7 N m, not its 11.4 N m catalogue peak.
+      servo: {kp_pos: 12, kv: 34, ki_speed: 12, torque_limit: 7, rated_torque: 1}
+      filters:                   # on the torque reference, at the 1 kHz loop (like the iPOS BiQuads)
+        - {type: notch, freq_hz: 211, q: 0.95}
+        - {type: notch, freq_hz: 369, q: 0.95}
+        - {type: notch, freq_hz: 422, q: 0.95}
+      noise: {encoder_counts: 0.5, torque: 0.0005}  # load encoder counts, N m (sigma per cycle)
+      # The ring's reference mark, once a revolution, 4 deg from the simulator's zero: the sim
+      # starts at az -4 deg, so a first homing with "approximately 0" finds it.
+      index_every_deg: 360
+      index_phase_deg: 4
+  - name: el
+    drive: sim_cia402
+    bus_position: 1
+    counts_per_rev: 16777216
+    limits: {min_deg: -45, max_deg: 180, max_vel_deg_s: 10, max_acc_deg_s2: 10, max_following_error_deg: 1.0}
+    # ServoBelt 5:1 with a C8. Motor: Teknic Hudson M-2321P-LN-16D, rotor 4.8e-6 kg m^2 (from
+    # hardware/easymotion/can-f514i/maxmount_el_celestron), x 5^2 = 1.2e-4 kg m^2 at the load:
+    # some 2000 x less than the C8 side, so a speed loop on the motor encoder cannot reach the
+    # load and the drive closes it on the load encoder (the archived setup ran a position PID
+    # without a speed loop). The belt stiffness is a placeholder until measured (load
+    # antiresonance 40 Hz; the resonance is then ~1.8 kHz, above the 1 kHz loop's band).
+    # Torque limit: the Hudson's 10 A peak x 0.0965 N m/A x 5 = 4.8 N m at the load.
+    sim:
+      two_mass: {motor_inertia: 0.00012, load_inertia: 0.25, stiffness: 15791, zeta: 0.03}
+      servo: {kp_pos: 15, kv: 15.7, ki_speed: 12, torque_limit: 4.8, rated_torque: 1, speed_feedback: load}
+      filters:
+        - {type: lowpass, freq_hz: 400, q: 0.707}   # as in the archived setup
+      motor_counts_per_rev: 80000  # Hudson 4000 lines x4 x 5:1, per load revolution
+      noise: {encoder_counts: 0.5, torque: 0.0005}
