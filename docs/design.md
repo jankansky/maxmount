@@ -204,6 +204,10 @@ only the site terms.
 ## Cameras and focus
 
 - **Widefield (GigE, Aravis):** 1–10 fps, plate solving for the pointing model, satellite acquisition. Own USB-Ethernet port, static IP, jumbo frames if supported, raised socket receive buffer.
+  - **Colour cameras** (Bayer only, such as the bench's Imaging Source 5 MP, 2592 × 1944): solving and the preview use a full-resolution luminance (the four 2 × 2 cells around each pixel averaged, so the colour pattern cancels and stars stay round); captures keep the raw mosaic with BAYERPAT. Auto exposure, gain and white balance are switched off.
+  - **Bin and ROI** (cameras that can bin): 1, 2 or 4, and centred ROIs of 1920 × 1080 and 1280 × 720 (offsets even, so the Bayer phase is kept); solving scales the pixel size by the binning. The camera free-runs at the fastest rate the exposure allows.
+  - **Video recording:** SER, every frame with its time, the raw mosaic for a colour camera (BAYER_GRBG), with a JSON sidecar, as for the ZWO. Measured with the bench camera over GigE (jumbo packets) to the Pi's SD card, 4 s each with nothing dropped: 2 × 2 binned 1296 × 972 at 36 fps (46 MB/s), 1920 × 1080 at 33 fps (68 MB/s); full frame reaches 15 fps (8-bit) or 10 fps (16-bit). Long recordings at these rates need a fast disk (a USB 3 SSD); the 512 MB RAM pool bridges a few seconds of a slow card.
+  - **Rolling shutter** (this camera): rows are exposed one after another, so a fast satellite is sheared slightly and a detection's time depends on its row; a per-row time correction is still to do.
 - **Narrow field (ZWO SDK):** region-of-interest capture at 50–200 fps during tracking; full frame for imaging and autofocus.
 - **The C8 carries one camera at a time:** the ZWO (tracking, lucky imaging) or the Nikon D500 (stills, over USB through libgphoto2). The widefield GigE camera has its own lens, like a finder scope, and stays mounted. The active imaging profile names the camera on the C8, so the GUI shows that camera's panel next to the widefield one.
 - **Live view:** compressed preview (JPEG or H.264) to the GUI over WiFi, never raw frames.

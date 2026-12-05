@@ -225,6 +225,8 @@ class WidefieldSettings:
     solver: str = "builtin"           # builtin | astap
     astap_path: str = "astap_cli"
     search_radius_deg: float = 5.0    # how far from the mount's position a solve looks
+    record_buffer_mb: float = 512.0   # SER recording: frames queued in RAM while the disk catches up
+    record_min_free_mb: float = 2048.0  # recording stops when the disk has less free space than this
     # Simulator only: how the camera really sits and the mount's true pointing errors.
     sim_rotation_deg: float = 12.0    # sensor +x from +azimuth towards +elevation
     sim_flip: bool = False

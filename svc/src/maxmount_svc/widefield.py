@@ -37,6 +37,7 @@ import numpy as np
 
 from . import astro, boresight, kinematics, platesolve, pointfit, skycat
 from .camera import CameraError, CameraService, Shot
+from .zwo import Recorder
 from .closedloop import CameraGeometry
 from .config import SystemSettings, WidefieldSettings
 from .pointing import PointingModel
@@ -48,6 +49,9 @@ NS = 1_000_000_000
 DEG = math.pi / 180
 ARCSEC = DEG / 3600
 FORMATS = ["MONO16", "MONO8"]
+# Frame geometry offered by cameras that can bin and crop (the Aravis backend): ROIs are centred
+# in the (binned) sensor; "full" is all of it.
+ROI_PRESETS = ["full", "1920x1080", "1280x720"]
 # A colour (Bayer) camera's formats: 16 or 8 bits of the raw mosaic.
 BAYER_FORMATS = ["RAW16", "RAW8"]
 # GenICam Bayer pixel formats (first row, first two pixels) -> FITS BAYERPAT (the 2 x 2 cell).
@@ -163,8 +167,10 @@ def render_sky(cfg: WidefieldSettings, site, t_ns: int, a: float, e: float, expo
 class _WidefieldBase:
     storage = ("pi",)
     bulb_supported = False
-    records_video = False
+    records_video = True
     simulated = False
+    record_buffer_bytes = 512_000_000
+    record_min_free_bytes = 2_000_000_000
 
     def __init__(self, cfg: WidefieldSettings):
         self.cfg = cfg
@@ -187,6 +193,25 @@ class _WidefieldBase:
         self._temperature = float("nan")
         self.bayer = ""         # colour camera: its FITS BAYERPAT (e.g. GRBG); "" for mono
         self.formats = list(FORMATS)
+        self.bins: list[int] = []  # binning factors the camera offers ([]: no bin / ROI settings)
+        self.v["bin"], self.v["roi"] = "1", "full"
+        self._rec: Recorder | None = None
+
+    @property
+    def bin(self) -> int:
+        return int(self.v["bin"])
+
+    def frame_size(self) -> tuple[int, int]:
+        """The frames' width and height with the current bin and ROI."""
+        w, h = self.sensor[0] // self.bin, self.sensor[1] // self.bin
+        if self.v["roi"] != "full":
+            rw, rh = (int(x) for x in self.v["roi"].split("x"))
+            w, h = min(rw, w), min(rh, h)
+        return w, h
+
+    def rois(self) -> list[str]:
+        w, h = self.sensor[0] // self.bin, self.sensor[1] // self.bin
+        return [r for r in ROI_PRESETS if r == "full" or (int(r.split("x")[0]) < w and int(r.split("x")[1]) < h)]
 
     def luminance(self, frame: np.ndarray) -> np.ndarray:
         """What plate solving and the preview see: the frame, or a colour camera's mosaic as
@@ -199,8 +224,12 @@ class _WidefieldBase:
             lo, hi, step = self.limits[name]
             return {"name": name, "label": label, "value": f"{self.v[name]:g}", "numeric": True, "min": lo, "max": hi,
                     "step": step, "unit": unit}
-        return [num("exposure_ms", "Exposure", "ms"), num("gain", "Gain", "dB"),
-                {"name": "format", "label": "Format", "value": self.v["format"], "choices": self.formats}]
+        out = [num("exposure_ms", "Exposure", "ms"), num("gain", "Gain", "dB"),
+               {"name": "format", "label": "Format", "value": self.v["format"], "choices": self.formats}]
+        if self.bins:
+            out += [{"name": "bin", "label": "Bin", "value": self.v["bin"], "choices": [str(b) for b in self.bins]},
+                    {"name": "roi", "label": "ROI", "value": self.v["roi"], "choices": self.rois()}]
+        return out
 
     def set(self, name: str, value: str) -> None:
         if name in self.limits:
@@ -214,12 +243,21 @@ class _WidefieldBase:
             new = x
         elif name == "format" and value in self.formats:
             new = value
+        elif name == "bin" and value in [str(b) for b in self.bins]:
+            new = value
+        elif name == "roi" and value in self.rois():
+            new = value
         else:
             raise CameraError(f"{name}: '{value}' not offered")
-        was = self._video and name == "format"
+        geometry = name in ("format", "bin", "roi")
+        if geometry and self.recording:
+            raise CameraError(f"stop recording before changing {name}")
+        was = self._video and geometry
         if was:
             self._stop_video()
         self.v[name] = new
+        if name == "bin" and self.v["roi"] not in self.rois():
+            self.v["roi"] = "full"
         with self._cam:
             self._apply(name)
         if was:
@@ -235,9 +273,47 @@ class _WidefieldBase:
         return 65535.0 if self.v["format"] in ("MONO16", "RAW16") else 255.0
 
     def extra_status(self) -> dict:
-        w, h = self.sensor
-        return {"fps": self._fps if self._video else 0.0, "dropped": self._dropped, "temperature_c": self._temperature,
-                "roi": [0, 0, w, h], "sensor_width": w, "sensor_height": h}
+        sw, sh = self.sensor
+        w, h = self.frame_size()
+        out = {"fps": self._fps if self._video else 0.0, "dropped": self._dropped, "temperature_c": self._temperature,
+               "roi": [(sw // self.bin - w) // 2, (sh // self.bin - h) // 2, w, h], "sensor_width": sw, "sensor_height": sh}
+        if self._rec is not None:
+            out.update(self._rec.status())
+        return out
+
+    # -- SER recording (raw Bayer for colour cameras) -------------------------------------------
+    @property
+    def recording(self) -> bool:
+        return self._rec is not None and not self._rec.done.is_set()
+
+    def start_record(self, directory: Path, stem: str, max_frames: int = 0, max_s: float = 0.0, on_done=None) -> Recorder:
+        """Record the video stream (which must be running) to <directory>/<stem>_<format>_<w>x<h>.ser:
+        every frame, the raw mosaic for a colour camera (SER BAYER_..), with its time."""
+        if self.recording:
+            raise CameraError("still writing the last recording" if self._rec.stopping else "already recording")
+        if not self._video:
+            raise CameraError("start live view before recording")
+        w, h = self.frame_size()
+        deep = self.v["format"] in ("MONO16", "RAW16")
+        color = f"BAYER_{self.bayer}" if self.bayer else "MONO"
+        directory = Path(directory)
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{stem}_{self.v['format']}_{w}x{h}_{self.v['exposure_ms']:g}ms.ser"
+        try:
+            self._rec = Recorder(path, (h, w), np.uint16 if deep else np.uint8, color, 16 if deep else 8, self.model,
+                                 max_frames=max_frames, max_s=max_s, pool_bytes=self.record_buffer_bytes,
+                                 min_free_bytes=self.record_min_free_bytes, on_done=on_done)
+        except OSError as e:
+            raise CameraError(f"cannot record to {path}: {e}") from None
+        return self._rec
+
+    def stop_record(self, reason: str = "stopped", wait_s: float = 0.0) -> Recorder | None:
+        rec = self._rec
+        if rec is not None and not rec.done.is_set():
+            rec.stop(reason)
+            if wait_s:
+                rec.wait(wait_s)
+        return rec
 
     def _out(self, adu12: np.ndarray) -> np.ndarray:
         """12-bit ADU -> the frame in the current format (16-bit: left-aligned, like the camera)."""
@@ -261,6 +337,7 @@ class _WidefieldBase:
         self._thread.start()
 
     def _stop_video(self) -> None:
+        self.stop_record("video stopped")
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=10)
@@ -280,6 +357,11 @@ class _WidefieldBase:
                 self._dropped += 1
                 time.sleep(0.05)
                 continue
+            rec = self._rec
+            if rec is not None and not rec.stopping:
+                # SER times are the start of each exposure (mid-exposure minus half of it).
+                x, y, w, h = self.extra_status()["roi"]
+                rec.offer(frame, t_mid - int(self.exposure_s() * NS / 2), (x, y, self.bin, None, None, None, ""))
             with self._lock:
                 self._latest, self._latest_t, self._latest_exp = frame, t_mid, self.exposure_s()
                 self._seq += 1
@@ -328,7 +410,9 @@ class _WidefieldBase:
         }
         if self.bayer:  # the raw mosaic is saved; debayering software reads the pattern
             hdr.update(BAYERPAT=self.bayer, XBAYROFF=0, YBAYROFF=0)
-        w, h = self.sensor
+        if self.bin > 1:
+            hdr.update(XBINNING=self.bin, YBINNING=self.bin, XPIXSZ=self.pixel_um * self.bin, YPIXSZ=self.pixel_um * self.bin)
+        h, w = frame.shape[:2]
         name = f"{self.v['format']}_{w}x{h}_{self.v['exposure_ms']:g}ms.fits"
         bits = 16 if frame.dtype == np.uint16 else 8
         return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self.luminance(frame), full_scale=self.full_scale(),
@@ -463,6 +547,12 @@ class AravisBackend(_WidefieldBase):
             cam.get_device().set_string_feature_value("BalanceWhiteAuto", "Off")
         except Exception:  # noqa: BLE001
             pass
+        try:
+            if cam.is_binning_available():
+                bmax = int(cam.get_x_binning_bounds()[1])
+                self.bins = [b for b in (1, 2, 4) if b <= bmax]
+        except Exception:  # noqa: BLE001 - no binning: no bin / ROI settings
+            self.bins = []
         lo, hi = cam.get_exposure_time_bounds()
         self.limits["exposure_ms"] = (lo / 1000, min(hi / 1000, 30000.0), 0.01)
         if cam.is_gain_available():
@@ -473,7 +563,7 @@ class AravisBackend(_WidefieldBase):
                 cam.gv_set_packet_size(int(self.cfg.packet_size))
             else:
                 cam.gv_auto_packet_size()
-        for n in ("format", "exposure_ms", "gain"):
+        for n in ("geometry", "format", "exposure_ms", "gain"):
             self._apply(n)
         return self.model
 
@@ -486,8 +576,18 @@ class AravisBackend(_WidefieldBase):
         if self.cam is None:
             return
         A = self.Aravis
-        if name == "exposure_ms":
+        if name in ("bin", "roi", "geometry"):
+            # Binning, then the ROI centred in the binned sensor (offsets even: the Bayer phase).
+            b = self.bin
+            if self.bins:
+                self.cam.set_binning(b, b)
+            w, h = self.frame_size()
+            sw, sh = self.sensor[0] // b, self.sensor[1] // b
+            self.cam.set_region((sw - w) // 2 // 8 * 8, (sh - h) // 2 // 2 * 2, w, h)
+            self._free_run()
+        elif name == "exposure_ms":
             self.cam.set_exposure_time(self.v["exposure_ms"] * 1000)
+            self._free_run()
         elif name == "gain" and self.cam.is_gain_available():
             self.cam.set_gain(self.v["gain"])
         elif name == "format" and self.bayer:
@@ -495,6 +595,7 @@ class AravisBackend(_WidefieldBase):
             deep = self.v["format"] == "RAW16" and f"Bayer{self._bayer_code}16" in self._offered
             self.cam.set_pixel_format_from_string(f"Bayer{self._bayer_code}{16 if deep else 8}")
             self._bits = 16 if deep else 8
+            self._free_run()
         elif name == "format":
             # Deep frames: Mono16 if the camera has it, else Mono12 in 16-bit words (the
             # Allied Vision GS1380 offers Mono8 / Mono12 / Mono12Packed, not Mono16).
@@ -511,6 +612,14 @@ class AravisBackend(_WidefieldBase):
                         return
                 log.warning("widefield: neither Mono16 nor Mono12 offered (%s); using Mono8", sorted(offered))
             self.cam.set_pixel_format(A.PIXEL_FORMAT_MONO_8)
+
+    def _free_run(self) -> None:
+        """As many frames per second as the exposure and the geometry allow (video at 30 fps
+        needs exposures under 33 ms)."""
+        try:
+            self.cam.set_frame_rate(self.cam.get_frame_rate_bounds()[1])
+        except Exception:  # noqa: BLE001 - no frame rate control: the camera free-runs anyway
+            pass
 
     def _begin_video(self) -> None:
         A = self.Aravis
@@ -697,7 +806,7 @@ class WidefieldService(CameraService):
             r = platesolve.solve_astap(fits_bytes(lum, hdr), frame.shape[1], frame.shape[0], bra, bdec, cfg.fov_deg[1],
                                        math.degrees(radius), cfg.astap_path)
         else:
-            r = platesolve.solve(adu, bra, bdec, cfg.arcsec_per_px * ARCSEC, search_radius=radius,
+            r = platesolve.solve(adu, bra, bdec, cfg.arcsec_per_px * getattr(self.backend, "bin", 1) * ARCSEC, search_radius=radius,
                                  frame=ObservedFrame(site, t_mid), k1=cfg.distortion_k1)
         sol.ok, sol.message, sol.solve_s = r.ok, r.message, r.solve_s
         sol.stars, sol.matched = r.stars, r.matched

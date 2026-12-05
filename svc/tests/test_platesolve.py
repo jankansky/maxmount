@@ -135,3 +135,24 @@ def test_bayer_luminance_removes_the_mosaic():
     sx = math.sqrt((v * (xx - cx) ** 2).sum() / v.sum())
     sy = math.sqrt((v * (yy - cy) ** 2).sum() / v.sum())
     assert sx == pytest.approx(sy, rel=0.05)
+
+
+def test_widefield_records_ser(tmp_path):
+    """The widefield camera records its video stream to SER (every frame with its time); a
+    colour camera's would be the raw mosaic (SER BAYER_..), the simulator's is mono."""
+    from maxmount_svc import ser, widefield
+
+    cfg = WidefieldSettings(width=320, height=240, exposure_ms=20)
+    b = widefield.WidefieldSimBackend(cfg, None, time_scale=1.0)
+    b.open()
+    assert b.records_video and not b.bins  # the simulator has no bin / ROI settings
+    with pytest.raises(widefield.CameraError):
+        b.start_record(tmp_path, "x")  # live view first
+    b.set_liveview(True)
+    rec = b.start_record(tmp_path, "t", max_s=1.0)
+    assert rec.wait(10)
+    b.set_liveview(False)
+    s = ser.read_ser(rec.path)
+    assert s["color"] == "MONO" and s["frames"].shape[1:] == (240, 320) and len(s["frames"]) >= 2  # the simulator renders a few frames a second
+    assert rec.path.name.startswith("t_MONO16_320x240_20ms") and rec.reason == "1 s recorded"
+    b.close()

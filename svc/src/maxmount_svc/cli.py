@@ -422,6 +422,8 @@ def cmd_widefield(args, sys_: SystemSettings) -> int:
     sim = args.sim or cfg.backend == "sim"
     try:
         backend = WidefieldSimBackend(cfg, sys_.site) if sim else AravisBackend(cfg)
+        backend.record_buffer_bytes = int(cfg.record_buffer_mb * 1e6)
+        backend.record_min_free_bytes = int(cfg.record_min_free_mb * 1e6)
     except CameraError as e:
         print(f"mount-svc: {e}", file=sys.stderr)
         return 1

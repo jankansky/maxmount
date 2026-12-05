@@ -575,7 +575,7 @@ function WidefieldPanel({ cam, frames, send, hello }) {
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}
         onClick=${() => cmd({ liveview: !cam.liveview })}>${cam.liveview ? 'Live view on' : 'Live view'}</button>
-      ${field('exposure_ms')}${field('gain')}${field('format')}
+      ${field('exposure_ms')}${field('gain')}${field('format')}${field('bin')}${field('roi')}
       <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} />
       <button class="btn" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>Capture frame</button>
       ${inspectLink(frames?.capture) && html`<a class="btn" href=${inspectLink(frames.capture)} target="_blank" rel="noopener"
@@ -583,6 +583,7 @@ function WidefieldPanel({ cam, frames, send, hello }) {
       <button class="btn primary" disabled=${!cam.connected || cam.solving} onClick=${() => cmd({ solve: {} })}
         title="Plate-solve the next frame: where the camera points, and the mount's pointing error">${cam.solving ? 'Solving…' : 'Solve'}</button>
     </div>
+    <${RecordBar} cam=${cam} cmd=${cmd} disabled=${off} />
     <div class="solution small mono" aria-label="Plate solution">
       ${cam.solving ? 'solving the next frame…'
         : !has ? html`<span class="muted">No solve yet.</span>`
