@@ -9,9 +9,9 @@ A browser GUI runs the whole system over the local network.
 
 > **Status:**
 > - **On hardware:** the SOEM EtherCAT backend brings the reference mount's Technosoft iPOS4808
->   BX-CAT drives to OP at 1 kHz with distributed clocks, in monitor mode. Both drives (second-hand,
->   with custom firmware that EasyMotion refuses) are set up over RS-232 without EasyMotion. Powered
->   motion waits for the axes to be commissioned
+>   BX-CAT drives to OP at 1 kHz with distributed clocks, in monitor mode. Both drives are set up
+>   from the Pi over RS-232, without EasyMotion Studio. Powered motion waits for the axes to be
+>   commissioned
 >   ([`hardware/commissioning.md`](hardware/commissioning.md)). On the bench the ZWO ASI533MM Pro,
 >   the ZWO EFW and a colour GigE widefield camera run on the real hardware.
 > - **In the simulator:** everything else runs end to end today: a simulated mount with
@@ -100,12 +100,15 @@ A browser GUI runs the whole system over the local network.
   identification checks: known asteroids, satellites, Gaia sources, and the fit to the orbit.
   The result is a report in the MPC's ADES format. Nothing is ever submitted automatically.
 
-### Drive setup without EasyMotion
-- **RS-232 tools** for Technosoft drives: a read-only reader (identity, setup table, EEPROM:
+### Drive setup without EasyMotion Studio
+Technosoft drives can be set up from Linux (the Pi itself) instead of EasyMotion Studio II on
+Windows. The setup is a reviewable, version-controlled table built by a script, written over the
+drive's RS-232 port and verified against what the drive reads back.
+- **RS-232 tools:** a read-only reader (identity, setup table, EEPROM:
   `tools/tml_serial_read.py`) and a setup-table writer with verification and limits
-  (`tools/tml_eeprom_write.py`), from a decoded EasyMotion session.
-- **Setup builder:** `hardware/easymotion/build_bxcat_setup.py` turns an archived CAN setup into
-  a BX-CAT setup table (motor, encoders, start method, brake, protections).
+  (`tools/tml_eeprom_write.py`), using Technosoft's binary serial protocol.
+- **Setup builder:** `hardware/easymotion/build_bxcat_setup.py` builds an iPOS BX-CAT setup table
+  (motor, encoders, start method, brake, protections), here from an archived CAN setup.
 - See [`hardware/commissioning.md`](hardware/commissioning.md).
 
 ### Drive tuning
