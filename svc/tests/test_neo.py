@@ -100,3 +100,18 @@ def test_event_h_from_h_or_diameter():
     h, how = neo.event_h({"h": None, "diameter_km": 0.14})
     assert h == pytest.approx(5 * math.log10(1329 / (0.14 * math.sqrt(0.14))), abs=1e-9) and 21.9 < h < 22.1 and "diameter" in how
     assert neo.event_h({}) == (None, "")
+
+
+
+def test_scout_follows_one_sampled_orbit(settings):
+    """Scout lists its sampled orbits in a different order at different times; the path follows
+    one of them by its idx (the one nearest the median at the start), so the range stays smooth
+    (following the n-th row jumped between orbits 20 % nearer and 25 % farther)."""
+    f = neo_sample.fake_feeds(settings)
+    t0 = f.sample_now
+    ts, xyz, note, _unc, imp = neo.scout_vectors("TST0001", t0, t0 + 3 * 3600 * 10**9, 5, fetch=f.fetch)
+    rng = np.linalg.norm(xyz, axis=1)
+    assert "orbit 1 of 3" in note
+    assert np.max(np.abs(np.diff(rng)) / rng[1:]) < 0.01, rng[:6]
+    # The median orbit: at the true distance (geocentric here, from the site there: an Earth radius).
+    assert rng[0] == pytest.approx(neo_sample.DIST_AU * neo.AU_KM, abs=6500)

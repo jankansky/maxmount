@@ -308,7 +308,11 @@ def scout_vectors(des: str, t0_ns: int, t1_ns: int, step_min: int, n_orbits: int
     ix = {k: fields.index(k) for k in ("ra", "dec", "re", "imp") if k in fields}
     if len(ix) < 4:
         raise RuntimeError(f"Scout: unexpected ephemeris fields {fields}")
-    i_orb = len(fields)  # orbits=true appends the sampled orbit index
+    # The sampled orbit's index: the "idx" field (Scout lists it among data-fields), or an
+    # unnamed column after them (older responses). Not the row's place in the list: Scout's
+    # order of the orbits changes between times (it did at 00:00 UTC), and following "the 49th
+    # row" jumped between unrelated orbits (the range from 1.2 million km to 0.19 and back).
+    i_orb = fields.index("idx") if "idx" in fields else len(fields)
     tabs = []
     for e in doc["eph"]:
         t = int(_timegm(time.strptime(e["time"], "%Y-%m-%d %H:%M:%S")) * NS)

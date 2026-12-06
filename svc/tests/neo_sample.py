@@ -125,20 +125,24 @@ def make_fetch(site, calls=None, now=None, known_rows=()):
             t1 = calendar.timegm(time.strptime(p["eph-stop"], "%Y-%m-%dT%H:%M:%S")) * 10**9
             step = int(p["eph-step"].rstrip("m"))
             eph = []
-            for t in range(t0, t1 + 1, step * 60 * 10**9):
+            for n, t in enumerate(range(t0, t1 + 1, step * 60 * 10**9)):
                 g = syn.at(t)
                 rows = []
-                for k, dra in enumerate((-0.01, 0.0, 0.01)):  # three sampled orbits; the middle one is the median
+                # Three sampled orbits (idx 0-2; 1 is the median, at the true distance; the others
+                # nearer and farther). As Scout does, the order of the rows changes between times.
+                for k, (dra, fr) in enumerate(((-0.01, 0.8), (0.0, 1.0), (0.01, 1.25))):
                     r = np.linalg.norm(g)
                     ra = math.degrees(math.atan2(g[1], g[0])) % 360 + dra
                     dec = math.degrees(math.asin(g[2] / r))
                     rows.append([f"{ra:.7f}", f"{dec:.7f}", "40", "90", "19.4", "120", "90", 1, 0, 0, int(k == 2),
-                                 f"{r / neo.AU_KM:.6g}", "1.0", k])
+                                 f"{r * fr / neo.AU_KM:.6g}", "1.0", k])
                 med = rows[1]
+                rows = rows[n % 3:] + rows[:n % 3]
                 eph.append({"time": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime(t / 1e9)), "sigma-pos": "12",
                             "median": {"ra": med[0], "dec": med[1]}, "data": rows})
             return json.dumps({"signature": {"version": "1.3"}, "eph": eph,
-                               "data-fields": ["ra", "dec", "rate", "pa", "vmag", "elong", "moon", "neo", "pha", "geo", "imp", "re", "rs"]})
+                               "data-fields": ["ra", "dec", "rate", "pa", "vmag", "elong", "moon", "neo", "pha", "geo", "imp", "re", "rs",
+                                               "idx"]})
         if url.endswith("/viz-bin/asu-tsv"):
             ra, dec = (float(v) for v in p["-c"].split())
             return vizier_tsv(ra, dec, float(p["-c.rm"]) / 60)
