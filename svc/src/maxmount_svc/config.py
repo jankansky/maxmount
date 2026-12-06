@@ -286,6 +286,21 @@ class AdsbSettings:
 
 
 @dataclass
+class SocratesSettings:
+    """CelesTrak SOCRATES conjunction alerts (gateway, socrates.py; system file socrates:).
+    Every check_min the gateway reloads SOCRATES (downloaded again only once it is older than
+    a SOCRATES run, 8 h: the ~20 MB file, at most three times a day) and alerts on
+    conjunctions within alert_hours that pass within alert_max_range_m, with the event above
+    the horizon mask, sunlit, and the Sun at alert_sun_max_deg or lower at the site (visible at
+    night). Co-orbiting pairs (formation flyers, docked) are left out."""
+    alert: bool = True
+    alert_max_range_m: float = 20.0
+    alert_hours: float = 168.0          # SOCRATES looks 7 days ahead
+    alert_sun_max_deg: float = -6.0     # civil twilight and darker
+    check_min: float = 60.0
+
+
+@dataclass
 class NeoSettings:
     """Near-Earth object alerts (gateway, neo.py): the MPC NEO Confirmation Page, JPL Scout
     (hazard assessment of NEOCP objects), JPL close approaches (CAD) and JPL Sentry (impact
@@ -443,6 +458,7 @@ class SystemSettings:
     fieldbus: dict = field(default_factory=dict)
     adsb: AdsbSettings = field(default_factory=AdsbSettings)
     neo: NeoSettings = field(default_factory=NeoSettings)
+    socrates: SocratesSettings = field(default_factory=SocratesSettings)
     reporting: ReportingSettings = field(default_factory=ReportingSettings)
     acquire: AcquireSettings = field(default_factory=AcquireSettings)
     imaging: ImagingSettings = field(default_factory=ImagingSettings)
@@ -644,6 +660,7 @@ def load_system(path: str | Path) -> SystemSettings:
         adsb=AdsbSettings(**{k: (str(v) if k == "source" else float(v))
                              for k, v in (doc.get("adsb") or {}).items() if k in AdsbSettings.__dataclass_fields__}),
         neo=_typed(NeoSettings, doc.get("neo") or {}, "neo"),
+        socrates=_typed(SocratesSettings, doc.get("socrates") or {}, "socrates"),
         reporting=_typed(ReportingSettings, doc.get("reporting") or {}, "reporting"),
         acquire=_typed(AcquireSettings, doc.get("acquire") or {}, "acquire"),
     )

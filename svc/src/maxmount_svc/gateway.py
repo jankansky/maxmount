@@ -280,6 +280,9 @@ class Gateway:
         # NEO alerts (neo.py): feeds polled in a thread; alerts pushed to every GUI.
         self.neo = neo.NeoFeeds(settings.neo)
         self._neo_alerts: list[dict] = []
+        self._conj_alerts: list[dict] = []   # SOCRATES conjunctions to alert on (_conj_alert_loop)
+        self._conj_note = ""
+        self._conj_stop = threading.Event()
         # Axes whose counts_per_rev is set: the others report raw counts, not angles.
         self._commissioned = {a["name"]: bool(a.get("commissioned", True)) for a in (settings.axes_info or [])}
         self._tonight_cache: dict = {}   # event key -> (time bucket, assessment): neo_list's "Tonight"
@@ -1266,7 +1269,46 @@ class Gateway:
                 self.loop.call_soon_threadsafe(self._broadcast, self._neo_alert_msg())
 
     def _neo_alert_msg(self) -> dict:
-        return {"type": "neo_alerts", "level": self.settings.neo.alert_level, "alerts": self._neo_alerts}
+        """The alert banner's list: NEO alerts, then SOCRATES conjunction alerts."""
+        return {"type": "neo_alerts", "level": self.settings.neo.alert_level, "alerts": self._neo_alerts + self._conj_alerts}
+
+    # -- SOCRATES conjunction alerts -------------------------------------------------------------
+    def conj_alerts_now(self, now_ns: int | None = None) -> list[dict]:
+        """Screen SOCRATES (loaded, downloaded again when older than a run) for alerts."""
+        cfg = self.settings.socrates
+        if self.settings.site is None:
+            return []
+        now = now_ns or time.time_ns()
+        conj = self.socrates.load()
+        try:
+            self.satcat.load()
+        except Exception as e:  # noqa: BLE001 - magnitudes are optional
+            log.info("satcat for conjunction alerts: %s", e)
+        rows = socrates.screen(conj, self._active_tles(), self.settings.site, now, now + int(cfg.alert_hours * 3600 * NS),
+                               cfg.alert_max_range_m / 1000, self.settings.tracking.horizon_min_el_deg)
+        for r in rows:
+            phase = r.pop("phase_rad")
+            mags = [self._mag_at(r[f"cat{k}"], r["obs_range_km"], phase, r["el_deg"])[0] for k in ("1", "2")] if r["sunlit"] else []
+            known = [m for m in mags if m is not None]
+            r["mag"] = min(known) if known else None
+        return socrates.alerts(rows, cfg.alert_max_range_m, cfg.alert_sun_max_deg, COORBIT_KM_S)
+
+    def _conj_alert_loop(self) -> None:
+        """Background: every check_min, reload SOCRATES and update the conjunction alerts."""
+        cfg = self.settings.socrates
+        while not self._conj_stop.is_set():
+            try:
+                al = self.conj_alerts_now()
+                note = self.socrates.note
+            except Exception as e:  # noqa: BLE001 - offline: keep the last alerts, try again later
+                log.warning("SOCRATES alerts: %s", e)
+                al, note = self._conj_alerts, f"SOCRATES check failed: {e}"
+            self._conj_note = note
+            if al != self._conj_alerts:
+                self._conj_alerts = al
+                if self.loop:
+                    self.loop.call_soon_threadsafe(self._broadcast, self._neo_alert_msg())
+            self._conj_stop.wait(max(60.0, cfg.check_min * 60))
 
     def _neo_event(self, key: str) -> dict:
         ev = next((e for e in self.neo.events() if e["key"] == key), None)
@@ -1885,6 +1927,8 @@ class Gateway:
             self.neo.on_update = self._neo_updated
             self._neo_updated()  # alerts from the disk cache right away
             self.neo.start()
+        if self.settings.socrates.alert and self.settings.site is not None:
+            threading.Thread(target=self._conj_alert_loop, daemon=True, name="socrates-alerts").start()
         self._runner = web.AppRunner(self.make_app())
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.host, self.port)
@@ -1894,6 +1938,7 @@ class Gateway:
     async def stop(self) -> None:
         self._pump.cancel()
         self.neo.stop()
+        self._conj_stop.set()
         self._pool.shutdown(wait=False, cancel_futures=True)
         for ws in list(self.clients):
             await ws.close()

@@ -1452,7 +1452,9 @@ function App() {
     <${Header} theme=${theme} setTheme=${setTheme} line=${line} status=${status} tel=${tel} hello=${hello} connected=${connected}
       imaging=${imaging} send=${send}
       screen=${screen} setScreen=${setScreen} />
-    <${NeoAlertBanner} alerts=${neoAlerts} open=${(key) => { setNeoFocus(key); setScreen('neo'); }} />
+    <${NeoAlertBanner} alerts=${neoAlerts} open=${(a) => {
+      if (a.kind === 'conjunction') { setListTab('conj'); setScreen('passes'); } else { setNeoFocus(a.event); setScreen('neo'); }
+    }} />
     <div class="neo-wrap" hidden=${screen !== 'neo'}>
       <${NeoScreen} active=${screen === 'neo' && connected} ask=${ask} send=${send} hello=${hello} tel=${tel}
         focus=${neoFocus} setFocus=${setNeoFocus} />

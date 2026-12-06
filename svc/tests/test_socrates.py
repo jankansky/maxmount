@@ -73,3 +73,19 @@ def test_screen_keeps_what_the_site_can_see(site):
     assert len(out) == 2 and all(c["primary"] == "25544" for c in out)
     assert socrates.screen(conj, tles, site, t1, t1 + 10**9, 5.0, 10.0) == []   # outside the window
     assert socrates.screen(conj, {}, site, t0, t1, 5.0, 10.0) == []             # no elements for either
+
+
+
+def test_alerts_close_dark_sunlit_fast(site):
+    """Alerts: within the range limit, sunlit, the Sun low enough, not co-orbiting; keyed by the
+    pair (either order) and the minute of TCA."""
+    base = {"cat1": "25544", "name1": "ISS (ZARYA) [+]", "cat2": "99001", "name2": "TEST DEBRIS [-]", "tca_ns": "1800000000000000000",
+            "range_km": 0.012, "speed_km_s": 9.5, "sunlit": True, "sun_el_deg": -14.0, "az_deg": 120.0, "el_deg": 55.0,
+            "obs_range_km": 520.0, "mag": 2.1}
+    al = socrates.alerts([base], 20.0, -6.0, 0.1)
+    assert len(al) == 1 and al[0]["kind"] == "conjunction" and al[0]["key"] == "conj:25544-99001:30000000"
+    assert "12 m apart" in al[0]["reasons"][0] and "mag ~2.1" in al[0]["reasons"][2]
+    swapped = {**base, "cat1": "99001", "cat2": "25544"}
+    assert socrates.alerts([swapped], 20.0, -6.0, 0.1)[0]["key"] == al[0]["key"]
+    for change in ({"range_km": 0.025}, {"sunlit": False}, {"sun_el_deg": -3.0}, {"speed_km_s": 0.02}):
+        assert socrates.alerts([{**base, **change}], 20.0, -6.0, 0.1) == [], change

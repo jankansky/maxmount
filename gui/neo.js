@@ -55,9 +55,10 @@ function beep() {
   } catch (e) { /* no audio */ }
 }
 
-// Banner across the top of every screen for unacknowledged alerts; a sound and (if allowed) a
-// desktop notification the first time each one appears. Acknowledged alerts are remembered in
-// this browser; a higher priority for the same object is a new alert.
+// Banner across the top of every screen for unacknowledged alerts (NEOs, and SOCRATES
+// conjunctions that are close and visible at night); a sound and (if allowed) a desktop
+// notification the first time each one appears. Acknowledged alerts are remembered in this
+// browser; a higher priority for the same object is a new alert.
 export function NeoAlertBanner({ alerts, open }) {
   const [ack, setAck] = useState(loadAck);
   const told = useRef(new Set());
@@ -69,7 +70,7 @@ export function NeoAlertBanner({ alerts, open }) {
     beep();
     try {
       if (window.Notification && Notification.permission === 'granted') {
-        for (const a of fresh) new Notification(`NEO ${a.priority}: ${a.des}`, { body: a.reasons.join('; '), tag: a.key });
+        for (const a of fresh) new Notification(`${a.kind === 'conjunction' ? 'Conjunction' : `NEO ${a.priority}`}: ${a.des}`, { body: a.reasons.join('; '), tag: a.key });
       }
     } catch (e) { /* not available (needs https or localhost) */ }
   });
@@ -80,11 +81,12 @@ export function NeoAlertBanner({ alerts, open }) {
     savePref(ACK_KEY, [...s].slice(-500));
   };
   const a = list[0];
+  const conj = a.kind === 'conjunction';
   return html`<div class=${'neo-alert ' + a.priority} role="alert">
-    <b>NEO alert${list.length > 1 ? ` (${list.length})` : ''}:</b>
-    <span><b>${a.des}</b> · ${a.kind} · ${a.priority} · ${a.reasons.join('; ')}${a.time_ns ? ` · ${utcFull(a.time_ns)} UTC` : ''}</span>
+    <b>${conj ? 'Conjunction alert' : 'NEO alert'}${list.length > 1 ? ` (${list.length})` : ''}:</b>
+    <span><b>${a.des}</b> · ${conj ? '' : `${a.kind} · ${a.priority} · `}${a.reasons.join('; ')}${a.time_ns ? ` · ${utcFull(a.time_ns)} UTC` : ''}</span>
     <span class="grow"></span>
-    <button class="btn" onClick=${() => open(a.event)}>Show</button>
+    <button class="btn" title=${conj ? 'Passes → Conjunctions (widen "within" hours if it is further ahead)' : ''} onClick=${() => open(a)}>Show</button>
     <button class="btn" onClick=${() => acknowledge([a.key])}>Acknowledge</button>
     ${list.length > 1 && html`<button class="btn" onClick=${() => acknowledge(list.map((x) => x.key))}>Acknowledge all</button>`}
   </div>`;

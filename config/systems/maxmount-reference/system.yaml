@@ -266,6 +266,18 @@ adsb:
   max_age_s: 10                       # hold the mount if the tracked aircraft's position is older
   max_track_s: 600
 
+# SOCRATES conjunction alerts (gateway): every check_min the gateway reloads CelesTrak SOCRATES
+# (the ~20 MB file is downloaded again only when older than a SOCRATES run, 8 h) and alerts on
+# conjunctions in the next alert_hours closer than alert_max_range_m that the site can see at
+# night: above the horizon mask, sunlit, the Sun at alert_sun_max_deg or lower. Co-orbiting
+# pairs are left out. The alerts share the NEO alert banner and desktop notifications.
+socrates:
+  alert: true
+  alert_max_range_m: 20
+  alert_hours: 168
+  alert_sun_max_deg: -6
+  check_min: 60
+
 # Near-Earth object alerts (NEOs screen; gateway neo.py): MPC NEO Confirmation Page, JPL Scout,
 # JPL close approaches and JPL Sentry, polled from the internet. Only the global lists and
 # designation queries go out; ephemerides are geocentric and the parallax is applied here, so

@@ -58,6 +58,7 @@ def serve_system(tmp_path, patch=None):
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
     )
     settings = load_system(sys_dir / "system.yaml")
+    settings.socrates.alert = False  # no SOCRATES download behind a test's back (test_socrates screens canned data)
     settings.zenoh.listen = []
     settings.zenoh.connect = [f"tcp/127.0.0.1:{port}"]
     try:

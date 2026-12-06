@@ -205,3 +205,24 @@ def screen(conj: list[Conjunction], tles: dict[str, tuple[str, str, str]], site,
             "phase_rad": float(np.arccos(np.clip(-(enu[i] / rng[i]) @ sun_enu[k], -1, 1))),
         })
     return out
+
+
+def alerts(rows: list[dict], max_range_m: float, sun_max_deg: float, min_speed_km_s: float) -> list[dict]:
+    """Alerts for screened conjunctions (screen(); with mag from the gateway when known): within
+    max_range_m, sunlit, the Sun at sun_max_deg or lower at the site, not co-orbiting. Keyed by
+    the pair and the minute of TCA, so a new SOCRATES run with the same event keeps its key."""
+    out = []
+    for r in rows:
+        if r["range_km"] * 1000 > max_range_m or not r["sunlit"] or r["sun_el_deg"] > sun_max_deg or r["speed_km_s"] < min_speed_km_s:
+            continue
+        a, b = sorted((r["cat1"], r["cat2"]))
+        tca = int(r["tca_ns"])
+        mag = r.get("mag")
+        out.append({
+            "key": f"conj:{a}-{b}:{tca // (60 * NS)}", "event": f"conj:{a}-{b}:{tca}", "kind": "conjunction", "priority": "high",
+            "des": f"{r['name1']} × {r['name2']}", "time_ns": tca,
+            "reasons": [f"{r['range_km'] * 1000:.0f} m apart at closest approach ({r['speed_km_s']:.1f} km/s)",
+                        f"az {r['az_deg']:.0f}° el {r['el_deg']:.0f}°, {r['obs_range_km']:.0f} km away",
+                        f"sunlit, Sun {r['sun_el_deg']:.0f}°" + (f", mag ~{mag:.1f}" if mag is not None else "")]})
+    out.sort(key=lambda x: x["time_ns"])
+    return out

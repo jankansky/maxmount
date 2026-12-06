@@ -678,3 +678,37 @@ def test_telemetry_has_no_sky_position_from_an_uncommissioned_axis():
     assert msg["sky"]["az_deg"] is None and msg["sky"]["ra_h"] is None and "az not commissioned" in msg["sky"]["unknown"]
     assert msg["sky"]["lst_h"] is not None
     assert [a["commissioned"] for a in msg["axes"]] == [False, True]
+
+
+
+def test_conjunction_alerts_from_socrates(site):
+    """The gateway screens SOCRATES for alerts (the background check calls this): a 12 m miss at
+    the ISS's highest point alerts when sunlit under a dark enough sky; the alert joins the
+    banner's list after the NEO alerts."""
+    from maxmount_svc import socrates
+    from maxmount_svc.config import load_system
+
+    from .conftest import ISS
+    from .test_socrates import iss_conjunctions
+
+    settings = load_system(str(Path(__file__).resolve().parents[2] / "config/systems/sim-altaz/system.yaml"))
+    settings.site = site
+    text, p = iss_conjunctions(site, settings.tracking.horizon_min_el_deg)
+    text = text.replace(",0.600,0.050,", ",0.012,7.5,")  # the culmination one: 12 m at 7.5 km/s
+    gw = Gateway(settings, host="127.0.0.1", port=0)
+    gw.socrates = socrates.Socrates.from_text(text)
+    gw._active_tles = lambda: {"25544": ("ISS (ZARYA)",) + ISS}
+    gw.satcat = SatCatalog.from_text(SAMPLE, overrides=OVERRIDES)
+    t0 = p.rise_ns - 3600 * 10**9
+    rows = socrates.screen(socrates.parse_csv(text), gw._active_tles(), site, t0, t0 + 24 * 3600 * 10**9, 0.02,
+                           settings.tracking.horizon_min_el_deg)
+    expect = rows[0]["sunlit"] and rows[0]["sun_el_deg"] <= settings.socrates.alert_sun_max_deg
+    al = gw.conj_alerts_now(t0)
+    assert len(al) == int(expect), (rows[0]["sunlit"], rows[0]["sun_el_deg"])
+    settings.socrates.alert_sun_max_deg = 90.0  # any sky: the 12 m miss alerts if it is sunlit
+    al = gw.conj_alerts_now(t0)
+    assert len(al) == int(rows[0]["sunlit"]) and all("12 m apart" in a["reasons"][0] for a in al)
+    if al:
+        gw._conj_alerts = al
+        msg = gw._neo_alert_msg()
+        assert msg["alerts"][-1]["kind"] == "conjunction"

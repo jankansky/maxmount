@@ -126,6 +126,11 @@ Follow the current target. The screen shows:
   sky), magnitude and angular size. Each pass shows the planned mode and its peak rates.
 - **Preview:** a selected pass is drawn on the ground track and the sky dome.
 - **Other tabs:** satellite conjunctions (CelesTrak SOCRATES) and live aircraft (ADS-B).
+- **Conjunction alerts:** the gateway rechecks SOCRATES every hour (downloading it again only
+  after each 8-hourly SOCRATES run) and raises an alert, in the same banner and desktop
+  notifications as the NEO alerts, for any conjunction in the next 7 days closer than 20 m that
+  the site can see at night (above the mask, sunlit, Sun below −6°). Settings: `socrates:` in the
+  system file.
 
 ![Passes screen: an ISS pass previewed on the ground track and the sky, with its details](docs/images/passes.png)
 
