@@ -280,6 +280,8 @@ class Gateway:
         # NEO alerts (neo.py): feeds polled in a thread; alerts pushed to every GUI.
         self.neo = neo.NeoFeeds(settings.neo)
         self._neo_alerts: list[dict] = []
+        # Axes whose counts_per_rev is set: the others report raw counts, not angles.
+        self._commissioned = {a["name"]: bool(a.get("commissioned", True)) for a in (settings.axes_info or [])}
         self._tonight_cache: dict = {}   # event key -> (time bucket, assessment): neo_list's "Tonight"
         self._limit_tables: dict = {}    # (rate bin, pixel, colour, sky) -> neosky.limit_table
         self._night = None               # (time bucket, neosky.Night)
@@ -690,6 +692,15 @@ class Gateway:
         }
         if "az" in pos and "el" in pos:
             msg["sky"] = self._sky(pos["az"], pos["el"], m.t_ns)
+            # An axis without counts_per_rev reads raw counts (1 count = 1 rad in mount-rt):
+            # no sky position from it, only the sidereal time.
+            raw = [n for n in ("az", "el") if not self._commissioned.get(n, True)]
+            if raw:
+                for k in ("az_deg", "el_deg", "ra_h", "dec_deg"):
+                    msg["sky"][k] = None
+                msg["sky"]["unknown"] = f"{' and '.join(raw)} not commissioned (counts_per_rev unset): no sky position"
+        for ax in axes:
+            ax["commissioned"] = self._commissioned.get(ax["axis"], True)
         sun = self._sun_pos()
         if sun:
             msg["sun"] = {"az_deg": sun[0], "el_deg": sun[1]}

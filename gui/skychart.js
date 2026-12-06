@@ -671,7 +671,7 @@ export function SkyChartScreen({ active, hello, tel, status, profile, send, ask 
         </div>
         ${[['const', 'Constellations'], ['dso', 'Deep sky'], ['labels', 'Labels'], ['ground', 'Ground'], ['grid', view.mode === 'horizon' ? 'Alt-az grid' : 'RA/Dec grid'], ['color', 'Star colours']].map(([k, t]) => html`
           <label class="check"><input type="checkbox" checked=${show[k]} onChange=${(e) => setShow(k, e.target.checked)} />${t}</label>`)}
-        <button class="btn small" onClick=${() => tel?.sky && setView(view.mode === 'horizon' ? clampView({ ...view, az: tel.sky.az_deg, alt: tel.sky.el_deg }) : clampView({ ...view, ra: tel.sky.ra_h * 15, dec: tel.sky.dec_deg }))}>Centre on mount</button>
+        <button class="btn small" disabled=${!Number.isFinite(tel?.sky?.az_deg)} title=${tel?.sky?.unknown || ''} onClick=${() => Number.isFinite(tel?.sky?.az_deg) && setView(view.mode === 'horizon' ? clampView({ ...view, az: tel.sky.az_deg, alt: tel.sky.el_deg }) : clampView({ ...view, ra: tel.sky.ra_h * 15, dec: tel.sky.dec_deg }))}>Centre on mount</button>
         <span class="small">drag: pan · wheel/pinch: zoom · click: select · double-click: zoom in</span>
       </div>
     </section>

@@ -654,3 +654,27 @@ def _read(body: bytes):
     from maxmount_svc.astrometry import read_fits
 
     return read_fits(body)
+
+
+def test_telemetry_has_no_sky_position_from_an_uncommissioned_axis():
+    """An axis without counts_per_rev reads raw counts (1 count = 1 rad in mount-rt), so a
+    count's flicker would swing the mount marker by 57 deg: no sky position then, the
+    sidereal time still, and the axis flagged."""
+    from maxmount_svc.config import load_system
+    from maxmount_svc.proto import mpb
+
+    settings = load_system(str(Path(__file__).resolve().parents[2] / "config/systems/sim-altaz/system.yaml"))
+    m = mpb.MountTelemetry(t_ns=1_800_000_000_000_000_000)
+    m.axes.add(axis="az", act_position_rad=381.0, cmd_position_rad=381.0)
+    m.axes.add(axis="el", act_position_rad=0.5, cmd_position_rad=0.5)
+    gw = Gateway(settings, host="127.0.0.1", port=0)
+    sky = gw._telemetry_msg(m)["sky"]
+    assert sky["az_deg"] is not None and "unknown" not in sky  # both commissioned in sim-altaz
+    for a in settings.axes_info:
+        if a["name"] == "az":
+            a["commissioned"] = False
+    gw = Gateway(settings, host="127.0.0.1", port=0)
+    msg = gw._telemetry_msg(m)
+    assert msg["sky"]["az_deg"] is None and msg["sky"]["ra_h"] is None and "az not commissioned" in msg["sky"]["unknown"]
+    assert msg["sky"]["lst_h"] is not None
+    assert [a["commissioned"] for a in msg["axes"]] == [False, True]

@@ -7,7 +7,7 @@ import { html, useState, useEffect, useRef, useMemo } from './vendor/preact-htm-
 import { Select } from './lib/ui.js';
 import { drawSky } from './lib/charts.js';
 import { useSkyHover, SkyTip, skyState, sunText, rangeText } from './lib/skyhover.js';
-import { utc, loadPref, savePref } from './lib/util.js';
+import { utc, loadPref, savePref, mountAzEl } from './lib/util.js';
 
 const LD_KM = 384400;
 const iso = (ns) => new Date(Number(ns) / 1e6).toISOString();
@@ -176,7 +176,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
     const s = detail?.sky;
     drawSky(skyRef.current, {
       maskEl: hello?.tracking?.horizon_min_el_deg ?? 10,
-      mount: tel?.sky ? [tel.sky.az_deg, tel.sky.el_deg] : null,
+      mount: mountAzEl(tel),
       sun: tel?.sun ? [tel.sun.az_deg, tel.sun.el_deg] : null,
       preview: s ? s.path.map((p) => [p.az_deg, p.el_deg, true, skyState(p.sun_el_deg)]) : null,
       points: s ? [{ az: s.az_deg, el: s.el_deg, label: detail.event.des, sel: true }] : null,

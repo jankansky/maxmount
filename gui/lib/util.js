@@ -27,3 +27,10 @@ export function loadPref(key, fallback) {
   try { const v = localStorage.getItem('maxmount.' + key); return v === null ? fallback : JSON.parse(v); } catch (e) { return fallback; }
 }
 export function savePref(key, value) { try { localStorage.setItem('maxmount.' + key, JSON.stringify(value)); } catch (e) { /* private mode */ } }
+
+// The mount's sky position [az, el] (deg) from telemetry, or null when unknown (an axis not yet
+// commissioned reads raw counts, and the gateway sends no position).
+export function mountAzEl(tel) {
+  const s = tel?.sky;
+  return s && Number.isFinite(s.az_deg) && Number.isFinite(s.el_deg) ? [s.az_deg, s.el_deg] : null;
+}

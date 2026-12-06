@@ -4,7 +4,7 @@ import { html, render, useState, useEffect, useRef, useCallback, useMemo } from 
 import { Select } from './lib/ui.js';
 import { connect } from './lib/ws.js';
 import { drawStrip, drawSky, drawMap, drawHist, cssVar } from './lib/charts.js';
-import { pad, dms, hms, utc, dur, loadPref, savePref } from './lib/util.js';
+import { pad, dms, hms, utc, dur, loadPref, savePref, mountAzEl } from './lib/util.js';
 import { DrivesScreen } from './drives.js';
 import { SkyChartScreen } from './skychart.js';
 import { PointingScreen } from './pointing.js';
@@ -150,6 +150,7 @@ function MountPanel({ tel, act }) {
       <span class="k">LST</span><span class="v">${hms(sky.lst_h, 0)}</span>
       <span class="k">UTC</span><span class="v">${utcNow}</span>
     </div>
+    ${sky.unknown && html`<span class="small warn">${sky.unknown}: the raw counts are on the Drives screen.</span>`}
     <div class="leds">
       ${led('az', 'az')} ${led('el', 'el')}
       <span class=${'led ' + (tel?.enabled ? 'on' : '')}><i></i>enabled</span>
@@ -1069,7 +1070,7 @@ function SkyNow({ status, tel, hello, air }) {
       maskEl: hello?.tracking?.horizon_min_el_deg ?? 10,
       path: (status?.path || []).map((p) => [Number(p.az_deg), Number(p.el_deg)]),
       target: status?.target_name ? [Number(status.target_az_deg), Number(status.target_el_deg)] : null,
-      mount: tel?.sky ? [tel.sky.az_deg, tel.sky.el_deg] : null,
+      mount: mountAzEl(tel),
       sun: tel?.sun ? [tel.sun.az_deg, tel.sun.el_deg] : null,
       ...(air ? { points: air.aircraft.map((a) => ({ az: a.az_deg, el: a.el_deg, label: a.label, sel: a.icao === air.sel })),
         preview: sel?.sky || null, labels: ['', '+10 min'] } : {}),
@@ -1157,7 +1158,7 @@ function PassViews({ status, tel, hello, track, land, preview, air }) {
         maskEl: hello?.tracking?.horizon_min_el_deg ?? 10,
         path: (status?.path || []).map((p) => [Number(p.az_deg), Number(p.el_deg)]),
         target: status?.target_name ? [Number(status.target_az_deg), Number(status.target_el_deg)] : null,
-        mount: tel?.sky ? [tel.sky.az_deg, tel.sky.el_deg] : null,
+        mount: mountAzEl(tel),
         sun: tel?.sun ? [tel.sun.az_deg, tel.sun.el_deg] : null,
         points: air.aircraft.map((a) => ({ az: a.az_deg, el: a.el_deg, label: a.label, sel: a.icao === air.sel })),
         preview: sel?.sky || null, labels: ['', '+10 min'], // the path starts at the aircraft's own dot
@@ -1171,7 +1172,7 @@ function PassViews({ status, tel, hello, track, land, preview, air }) {
       maskEl: hello?.tracking?.horizon_min_el_deg ?? 10,
       path: live ? (status?.path || []).map((p) => [Number(p.az_deg), Number(p.el_deg)]) : [],
       target: live && status?.target_name ? [Number(status.target_az_deg), Number(status.target_el_deg)] : null,
-      mount: tel?.sky ? [tel.sky.az_deg, tel.sky.el_deg] : null,
+      mount: mountAzEl(tel),
       sun: live && tel?.sun ? [tel.sun.az_deg, tel.sun.el_deg] : null,
       preview: preview?.sky || null,
       preview2: preview?.sky2 || null,
