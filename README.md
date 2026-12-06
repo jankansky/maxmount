@@ -9,9 +9,11 @@ A browser GUI runs the whole system over the local network.
 
 > **Status:**
 > - **On hardware:** the SOEM EtherCAT backend brings the reference mount's Technosoft iPOS4808
->   BX-CAT drives to OP at 1 kHz with distributed clocks, in monitor mode. Powered motion on
->   hardware waits for the drives to be commissioned
->   ([`hardware/commissioning.md`](hardware/commissioning.md)).
+>   BX-CAT drives to OP at 1 kHz with distributed clocks, in monitor mode. Both drives (second-hand,
+>   with custom firmware that EasyMotion refuses) are set up over RS-232 without EasyMotion. Powered
+>   motion waits for the axes to be commissioned
+>   ([`hardware/commissioning.md`](hardware/commissioning.md)). On the bench the ZWO ASI533MM Pro,
+>   the ZWO EFW and a colour GigE widefield camera run on the real hardware.
 > - **In the simulator:** everything else runs end to end today: a simulated mount with
 >   realistic axis dynamics and simulated cameras. All the screenshots below are from it.
 
@@ -29,6 +31,14 @@ A browser GUI runs the whole system over the local network.
   and diagnostics. Distributed clocks, and a monitor mode that never enables the drives.
 - **Zenoh bridge:** accepts trajectories and commands, and publishes 50 Hz telemetry plus
   every-cycle raw telemetry.
+- **Homing:** to a flag (with the touch probe or polled), or, for an axis with only an encoder
+  reference mark (the azimuth stage), to the mark nearest a saved position, with a tolerance check.
+  Homed positions are kept in the state directory.
+- **Holding brake:** released and applied by the drive (Switch On / power stage off), with a
+  manual release for encoder work; STOP brings the axes to rest and applies the brakes before
+  the power stages turn off.
+- **Uncommissioned axes:** without `counts_per_rev` an axis reads raw counts; it cannot be
+  enabled, and the GUI shows no sky position from it.
 - **Simulator:** each axis can have a rigid inertia plus mechanical modes, or a two-mass belt
   drive, behind a model of the iPOS servo. The model has position and speed loops, velocity and
   acceleration feedforward, BiQuad filters, a torque limit and encoder noise.
@@ -55,6 +65,9 @@ A browser GUI runs the whole system over the local network.
   grating is in. Per-filter focus offsets and automatic refocus. With the SA200, the camera
   tracks the zero order and reads out spectra live. Integrations record every frame. With darks
   and a standard star, the reduction gives ARAS / AAVSO AVSpec FITS spectra; you upload them.
+- **Collimation check:** at the end of an autofocus run, defocused stars on both sides of focus
+  give the secondary's collimation (the shadow's offset, with the corrector's field coma fitted
+  out), the sensor tilt and the focal-plane movement per focuser step.
 - **Camera closed loop:** ZWO region-of-interest centroids become tracking corrections. For
   satellites they are time and cross-track offsets; for other targets, axis offsets. The camera
   geometry is calibrated automatically.
@@ -62,20 +75,38 @@ A browser GUI runs the whole system over the local network.
   removed), plus IERS UT1−UTC.
 
 ### Cameras
-- **ZWO ASI (narrow field):** live view, ROI tracking and SER recording.
-- **GigE Vision widefield finder (Aravis):** live view and plate solving.
+- **ZWO ASI (narrow field):** live view, ROI tracking and SER recording; RAW16 by default; the
+  cooler (on/off, target, power) and the anti-dew heater on cooled cameras.
+- **GigE Vision widefield finder (Aravis):** live view and plate solving. Mono cameras, or colour
+  (Bayer) ones: solving on luminance, a colour preview, raw mosaics saved with `BAYERPAT`. Bin
+  and centred ROIs, and SER video: the bench's 5 MP colour camera records 1920 × 1080 at 33 fps
+  or 2 × 2 binned at 36 fps with nothing dropped.
 - **Nikon D500:** stills over USB (gphoto2).
+- **Previews:** scaled on the Pi (zscale by default, asinh, minmax or linear) with the levels
+  shown; colour maps, invert, and DS9-style contrast and bias (right-drag or shift-drag) in the
+  browser; nearest-neighbour pixels when zoomed. **Inspect** opens a FITS capture in
+  [JS9](https://js9.si.edu) (pixel values, scales, regions, radial profiles), binned on request.
 - **Simulators** for all three. They render the sky the mount is actually pointing at,
   including its pointing error.
 
 ### Near-Earth objects
 - **Alerts:** the MPC NEOCP and JPL Scout, CAD and Sentry feeds are polled and prioritized. An
-  alert appears on every screen.
+  alert appears on every screen, with a sound and a desktop notification.
+- **Tonight:** whether each object can be measured from the site tonight, with the Moon (see the
+  NEOs screen below).
 - **Acquire (ZWO):** plans the exposure and frame count from an S/N model, tracks the object,
   centres it on a plate-solved frame and records the series.
 - **Measure & report:** Gaia DR3 astrometry of the series by shift-and-stack, then eight
   identification checks: known asteroids, satellites, Gaia sources, and the fit to the orbit.
   The result is a report in the MPC's ADES format. Nothing is ever submitted automatically.
+
+### Drive setup without EasyMotion
+- **RS-232 tools** for Technosoft drives: a read-only reader (identity, setup table, EEPROM:
+  `tools/tml_serial_read.py`) and a setup-table writer with verification and limits
+  (`tools/tml_eeprom_write.py`), from a decoded EasyMotion session.
+- **Setup builder:** `hardware/easymotion/build_bxcat_setup.py` turns an archived CAN setup into
+  a BX-CAT setup table (motor, encoders, start method, brake, protections).
+- See [`hardware/commissioning.md`](hardware/commissioning.md).
 
 ### Drive tuning
 - **Frequency response:** measures each axis's plant and closed loop with the drive's own loops
@@ -90,10 +121,11 @@ A browser GUI runs the whole system over the local network.
 
 A browser app served by the gateway on the Pi (`mount-svc gui`, port 8080). It has Dark and
 Red (night-vision) themes. The header on every screen carries:
-- a local, UTC and date clock from the Pi's clock;
+- a local, UTC and date clock from the Pi's clock (a steady estimate of its offset);
 - the status line;
 - chips for clock quality, site source, EtherCAT lost frames and Sun elevation;
-- the imaging-profile picker.
+- the imaging-profile picker;
+- the alert banner, for NEO and conjunction alerts.
 
 See [`gui/README.md`](gui/README.md) for every control.
 
@@ -124,7 +156,8 @@ Follow the current target. The screen shows:
 ### Passes
 - **Upcoming passes:** from a CelesTrak group or a watch list. Filters: lighting (sunlit, dark
   sky), magnitude and angular size. Each pass shows the planned mode and its peak rates.
-- **Preview:** a selected pass is drawn on the ground track and the sky dome.
+- **Preview:** a selected pass is drawn on the ground track and the sky dome; hovering over its
+  sky path gives the time, position, range, lighting and the sky at the site.
 - **Other tabs:** satellite conjunctions (CelesTrak SOCRATES) and live aircraft (ADS-B).
 - **Conjunction alerts:** the gateway rechecks SOCRATES every hour (downloading it again only
   after each 8-hourly SOCRATES run) and raises an alert, in the same banner and desktop
@@ -206,9 +239,9 @@ svc/       Python services: mount-svc (targets, planner, pointing, camera loop, 
 gui/       Web frontend (Preact + htm, no build step)
 schemas/   Protobuf messages and Zenoh key expressions
 config/    Drive descriptors and complete system configurations (sim-altaz, maxmount-reference)
-hardware/  Archived drive setups, the commissioning sheet; vendor manuals (not in git)
-deploy/    Raspberry Pi setup: RT kernel, time (gpsd/chrony), networking
-tools/     tools/mm (start and stop everything), Docker cross-build
+hardware/  Archived drive setups, the BX-CAT setup builder, the commissioning sheet; vendor manuals (not in git)
+deploy/    Raspberry Pi setup: RT kernel, EtherCAT link and interrupts, time (gpsd/chrony), networking
+tools/     tools/mm (start and stop everything), Technosoft RS-232 and drive-memory tools, Docker cross-build
 docs/      Design document and README images
 ```
 
@@ -255,9 +288,10 @@ MAXMOUNT_README_SHOTS=docs/images TMPDIR=/tmp/maxmount-shots \
 
 ### Running everything on the Pi
 
-`tools/mm` starts, stops and checks all components at once. Currently all are simulated:
-`mount-rt --serve`, `mount-svc serve`, `gui`, `adsb-sim`, and `optics` (focuser and filter
-wheel), `dslr`, `zwo` and `widefield` with `--sim`.
+`tools/mm` starts, stops and checks all components at once: `mount-rt --serve`, `mount-svc
+serve`, `gui`, `adsb-sim`, and `optics` (focuser and filter wheel), `dslr`, `zwo` and `widefield`.
+The camera and optics services run with `--sim` unless named in `MM_REAL`; the system file says
+which mount axes are real.
 
 ```sh
 tools/mm start            # everything, in order; prints the GUI address
@@ -269,6 +303,10 @@ tools/mm stop             # everything, in reverse order (Ctrl-C to each)
 
 - **After logging out:** components keep running.
 - **Another system file:** `SYS=... tools/mm start`.
+- **Real cameras and optics:** e.g. the bench, with the real az drive, ZWO, EFW and widefield:
+  `SYS=config/systems/bench-az/system.yaml MM_REAL="zwo optics widefield" tools/mm restart`.
+  Bench systems: `bench-az` and `bench-el` (one real drive, the other axis simulated) and
+  `bench-optics` (real ZWO and EFW, everything else simulated).
 - **After a reboot:** `start` recreates `/run/readsb` for the ADS-B simulator (needs
   passwordless sudo).
 - **After pulling changes to `rt/` or `schemas/`:** rebuild with `cmake --build build`, then
@@ -291,6 +329,9 @@ cmake --build build
 - **Supervised moves:** once an axis is commissioned and its `counts_per_rev` is set in the
   system file, `--jog AXIS --by DEG` moves that axis alone.
 - **Stopping:** Ctrl-C decelerates and disables; press it twice to quick-stop.
+- **Interrupts:** on the Pi, `deploy/pi/ethercat-irq@.service` puts the EtherCAT port's
+  interrupts on `mount-rt`'s isolated core, above its loop; without it, camera traffic (a GigE
+  capture) lost EtherCAT frames. See [`deploy/README.md`](deploy/README.md).
 
 See [`rt/src/fieldbus/soem/README.md`](rt/src/fieldbus/soem/README.md).
 
@@ -324,8 +365,9 @@ A custom alt-az mount:
   Renishaw RGH41 tape encoder on the load.
 - **Drives:** two Technosoft iPOS4808 BX-CAT, on a 48 V bus.
 - **Computer:** a Raspberry Pi 4 with a u-blox GPS.
-- **Telescope and cameras:** a Celestron C8 with a 0.63× corrector; ZWO ASI cameras, a GigE
-  widefield finder and a Nikon D500.
+- **Telescope and cameras:** a Celestron C8 with a Starizona SCT Corrector IV (0.63×); a ZWO
+  ASI533MM Pro with a ZWO EFW 8 × 1.25″ (filters and a Star Analyser 200 grating); a GigE widefield
+  finder (on the bench, a 5 MP colour Imaging Source camera); and a Nikon D500.
 
 See:
 - [`config/systems/maxmount-reference`](config/systems/maxmount-reference) for the system file;
