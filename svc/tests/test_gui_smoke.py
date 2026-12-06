@@ -75,6 +75,13 @@ def test_main_screen(gui_url):
         txt = clock.text_content()
         assert re.search(r"UTC \d\d:\d\d:\d\d", txt) and re.search(r"\d{4}-\d\d-\d\d", txt), txt
         page.wait_for_function(f"() => document.querySelector('[aria-label=Clock]').textContent !== {txt!r}", timeout=3000)
+        # It only ever moves forward (each telemetry message's own offset made the second
+        # flicker back and forth at its boundary): sampled every 50 ms for 4 s.
+        seq = page.evaluate("""async () => { const out = []; for (let i = 0; i < 80; i++) {
+            out.push(document.querySelector('[aria-label=Clock]').textContent.match(/UTC (\\d\\d:\\d\\d:\\d\\d)/)[1]);
+            await new Promise((r) => setTimeout(r, 50)); } return out; }""")
+        secs = [int(h) * 3600 + int(m) * 60 + int(x) for h, m, x in (t.split(":") for t in seq)]
+        assert all(b >= a or (a > 86000 and b < 400) for a, b in zip(secs, secs[1:])), seq
         page.mouse.wheel(0, 2000)
         page.wait_for_timeout(200)
         assert -1 <= clock.bounding_box()["y"] < 60

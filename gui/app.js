@@ -83,10 +83,24 @@ function ImagingPicker({ imaging, send }) {
 // Local and UTC time, always in the header. The Pi's clock (GPS-disciplined, from the telemetry)
 // when there is one, else this computer's; the zone is this browser's.
 const LOCAL_FMT = new Intl.DateTimeFormat([], { hourCycle: 'h23', hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short' });
+// The Pi's clock minus this computer's: each telemetry message is a little late (the gateway's
+// 10 Hz pump, WiFi), never early, so the largest offset over the last 10 s is the best estimate.
+// Taking each message's own offset made the shown second flicker at its boundary.
+const OFFSET_WINDOW_MS = 10000;
+function clockOffset(samples, tNs, nowMs) {
+  samples.push([nowMs, tNs / 1e6 - nowMs]);
+  while (samples.length && samples[0][0] < nowMs - OFFSET_WINDOW_MS) samples.shift();
+  return Math.max(...samples.map((x) => x[1]));
+}
 function Clock({ tel }) {
   const offset = useRef(null);
+  const samples = useRef([]);
+  const lastT = useRef(null);
   const [now, setNow] = useState(Date.now());
-  if (tel?.t_ns) offset.current = Number(tel.t_ns) / 1e6 - Date.now();
+  if (tel?.t_ns && tel.t_ns !== lastT.current) {
+    lastT.current = tel.t_ns;
+    offset.current = clockOffset(samples.current, Number(tel.t_ns), Date.now());
+  }
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 250);
     return () => clearInterval(id);
