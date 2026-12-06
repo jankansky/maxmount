@@ -348,3 +348,8 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .viewctl { display: inline-flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .viewctl select { font: inherit; }
 a.btn { text-decoration: none; display: inline-flex; align-items: center; }
+
+.tonight { white-space: nowrap; }
+.tonight.ok { color: var(--ok, #5cb85c); font-weight: 600; }
+.tonight.warn { color: var(--warn, #d0a040); }
+.tonight.muted { color: var(--muted); }

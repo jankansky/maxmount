@@ -101,8 +101,30 @@ function darkness(u) {
   return best < -6 ? 'twilight, no dark sky' : worst >= -6 ? 'daylight' : 'daylight / twilight';
 }
 
+// Tonight (gateway neosky.py): is it worth observing from here? The best moment in tonight's
+// dark hours (Sun below -12 deg) above the mask: predicted V against the faintest V the C8 + ZWO
+// can measure there (the sky with the Moon, the object's rate, extinction).
+const VERDICT = {
+  good: ['good', 'ok'], marginal: ['marginal', 'warn'], 'too faint': ['too faint', 'muted'], 'not up': ['not up', 'muted'],
+  'no dark sky': ['no dark sky', 'muted'], 'no brightness': ['V unknown', 'muted'], pending: ['…', 'muted'],
+};
+function tonightTitle(t) {
+  if (!t) return 'select it to fetch its ephemeris';
+  if (t.note && t.v == null) return t.note + (t.limit != null ? ` · limit V ${t.limit} at ${utc(t.best_ns).slice(0, 5)} UTC` : '');
+  return `best ${utc(t.best_ns).slice(0, 5)} UTC: V ${t.v} against a limit of ${t.limit} (${t.margin >= 0 ? `${t.margin} mag to spare` : `${-t.margin} mag too faint`})`
+    + ` · el ${t.el_deg}° · sky ${t.sky_mag} mag/″² · Moon ${Math.round(t.moon_illum_best * 100)}% lit, ${t.moon_el_deg > 0 ? `${t.moon_sep_deg}° away` : 'down'}`
+    + (t.window ? ` · measurable ${utc(t.window[0]).slice(0, 5)}–${utc(t.window[1]).slice(0, 5)} UTC` : '') + ` · from ${t.from}, ${t.rate_arcsec_min}″/min`;
+}
+function TonightBadge({ t }) {
+  if (!t) return html`<span class="muted" title=${tonightTitle(t)}>—</span>`;
+  const [label, cls] = VERDICT[t.verdict] || [t.verdict, 'muted'];
+  return html`<span class=${'tonight ' + cls} title=${tonightTitle(t)}>${label}${t.best_ns && (t.verdict === 'good' || t.verdict === 'marginal') ? ` ${utc(t.best_ns).slice(0, 5)}` : ''}</span>`;
+}
+
 export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
   const [minPrio, setMinPrioState] = useState(loadPref('neo_min', 'medium'));
+  const [obsOnly, setObsOnlyState] = useState(loadPref('neo_obs_only', false));
+  const setObsOnly = (v) => { setObsOnlyState(v); savePref('neo_obs_only', v); };
   const [list, setList] = useState(null);
   const [detail, setDetail] = useState(null);
   const [reply, setReply] = useState(null);
@@ -115,6 +137,8 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
     lines: [`${utcDT(p.t_ns)} UTC`, `az ${p.az_deg.toFixed(1)}° el ${p.el_deg.toFixed(1)}°`,
       ...(p.range_km ? [rangeText(p.range_km)] : []),
       ...(p.vmag != null ? [`V ≈ ${p.vmag.toFixed(1)} (from ${detail.sky.h_source === 'H' ? `H ${Number(detail.sky.h_used).toFixed(1)}` : 'its size'}; ±0.5 or more)`] : []),
+      ...(p.limit != null && p.el_deg > 0 ? [`limit V ${p.limit.toFixed(1)} · sky ${p.sky_mag.toFixed(1)} mag/″²${p.moon_el_deg > 0 ? ` (Moon ${Math.round(p.moon_illum * 100)}% lit, ${p.moon_sep_deg}° away)` : ' (Moon down)'}`
+        + (p.vmag != null ? (p.vmag <= p.limit ? ' · measurable' : ' · too faint') : '')] : []),
       sunText(p.sun_el_deg)] })), [detail?.sky]);
   const [hover, onSkyMove, onSkyLeave, setHover] = useSkyHover(skyRef, hoverPts);
   useEffect(() => setHover(null), [sel]);
@@ -164,6 +188,10 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
   // Hovering over the path: the time, position and sky at the nearest point.
 
   const events = list?.events || [];
+  // Observable tonight only: good, then marginal, each by priority then by the margin to spare.
+  const ok = (e) => ['good', 'marginal'].includes(e.tonight?.verdict);
+  const shown = !obsOnly ? events : events.filter(ok).sort((a, b) => (a.tonight.verdict === 'good' ? 0 : 1) - (b.tonight.verdict === 'good' ? 0 : 1)
+    || b.rank - a.rank || (b.tonight.margin ?? 0) - (a.tonight.margin ?? 0));
   const ev = detail?.event || events.find((e) => e.key === sel);
   const s = detail?.sky;
   const wf = hello?.widefield?.fov_deg;
@@ -181,15 +209,18 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
       <div class="head"><h2>Near-Earth objects</h2>
         <label class="small">Show <${Select} aria-label="Minimum priority" value=${minPrio} onChange=${setMinPrio}
           options=${[['critical', 'critical only'], ['high', 'high and up'], ['medium', 'medium and up'], ['low', 'everything']]} /></label>
+        <label class="check small" title="Only what the C8 + ZWO can measure tonight from here (good or marginal), best first">
+          <input type="checkbox" checked=${obsOnly} onChange=${(e) => setObsOnly(e.target.checked)} /> Observable tonight</label>
         ${window.Notification && Notification.permission === 'default' && html`<button class="btn small" onClick=${() => Notification.requestPermission().then(() => setNow(Date.now()))}>Desktop notifications</button>`}
       </div>
       <span class="small">${list ? list.message : 'loading…'}${feedLine ? ` · feeds: ${feedLine}` : ''}</span>
       <div class="tablewrap"><table>
         <thead><tr><th>Priority</th><th>Object</th><th>Kind</th><th>When</th><th title="closest approach to Earth, lunar distances (LD)">Dist</th><th>V</th>
-          <th title="motion against the stars (Scout)">Rate</th><th title="1-sigma position uncertainty (Scout)">Unc.</th><th title="altitude now (rough position)">Alt</th><th>Why</th></tr></thead>
+          <th title="motion against the stars (Scout)">Rate</th><th title="1-sigma position uncertainty (Scout)">Unc.</th><th title="altitude now (rough position)">Alt</th>
+          <th title="Worth observing tonight? Predicted V against the faintest the C8 + ZWO can measure at its best moment in tonight's dark hours, with the Moon. Hover for details.">Tonight</th><th>Why</th></tr></thead>
         <tbody class="mono">
-          ${!events.length && html`<tr class="empty"><td colspan="10">${list ? 'Nothing at this priority.' : 'Loading…'}</td></tr>`}
-          ${events.map((e) => html`<tr class=${e.key === sel ? 'selected' : ''} tabindex="0" aria-selected=${e.key === sel}
+          ${!shown.length && html`<tr class="empty"><td colspan="11">${list ? (obsOnly ? 'Nothing observable tonight at this priority.' : 'Nothing at this priority.') : 'Loading…'}</td></tr>`}
+          ${shown.map((e) => html`<tr class=${e.key === sel ? 'selected' : ''} tabindex="0" aria-selected=${e.key === sel}
               onClick=${() => setFocus(e.key === sel ? null : e.key)} onKeyDown=${(k) => { if (k.key === 'Enter') setFocus(e.key); }}>
             <td><span class=${'prio ' + e.priority}>${PRIO_LABEL[e.priority]}</span></td>
             <td style="font-family:inherit"><b>${e.des}</b></td>
@@ -200,6 +231,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
             <td>${e.rate_arcsec_min != null ? `${Number(e.rate_arcsec_min).toFixed(1)}″/m` : '—'}</td>
             <td>${e.unc_arcmin != null ? `${Number(e.unc_arcmin).toFixed(0)}′` : '—'}</td>
             <td>${e.el_now_deg != null ? `${Number(e.el_now_deg).toFixed(0)}°` : '—'}</td>
+            <td style="font-family:inherit"><${TonightBadge} t=${e.tonight} /></td>
             <td class="why" style="font-family:inherit">${e.reasons.join('; ')}</td>
           </tr>`)}
         </tbody></table></div>
@@ -229,6 +261,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
               ${row('Range', `${Math.round(s.range_km).toLocaleString()} km (${(s.range_km / LD_KM).toFixed(2)} LD) · parallax ${s.parallax_deg >= 0.1 ? s.parallax_deg.toFixed(2) + '°' : (s.parallax_deg * 3600).toFixed(0) + '″'}`)}
               ${row('Motion', `${(s.rate_stars_arcsec_min).toFixed(1)}″/min against the stars · mount ${s.rate_arcsec_s.toFixed(1)}″/s`)}
               ${row('Closest', `${utcDT(s.closest_ns)} UTC · ${Math.round(s.closest_km).toLocaleString()} km from the site`)}
+              ${detail.tonight && row('Tonight', html`<${TonightBadge} t=${detail.tonight} /> <span class="small">${tonightTitle(detail.tonight)}</span>`)}
               ${row('Above mask', s.up.length ? html`${s.up.slice(0, 4).map((u) => html`${utcDT(u.rise_ns)}–${utc(u.set_ns).slice(0, 5)} (max ${u.max_el_deg.toFixed(0)}°) · ${darkness(u)}<br />`)}` : 'not within the ephemeris')}
               ${row('Ephemeris', `${detail.ephem_source} · fetched ${utc(detail.fetched_ns)} UTC`)}
             </tbody></table>`}

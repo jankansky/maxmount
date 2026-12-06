@@ -576,6 +576,10 @@ def test_neo_alerts_and_tracking(stack):
                 rep = await ask(1, "neo_list", {"min_priority": "medium"})
                 assert rep["ok"] and [e["des"] for e in rep["data"]["events"]] == ["TST0001", "2099 ZZ"], rep
                 assert "el_now_deg" in rep["data"]["events"][0]  # NEOCP/Scout: rough position known
+                # Tonight's assessment (the verdict depends on the night at the test's time).
+                t0 = rep["data"]["events"][0].get("tonight")
+                assert t0 and t0["verdict"] in ("good", "marginal", "too faint", "not up", "no dark sky", "no brightness"), t0
+                assert "observable tonight" in rep["message"]
                 key = rep["data"]["events"][1]["key"]
                 for i in range(100):
                     rep = await ask(10 + i, "neo_detail", {"key": key})
@@ -584,6 +588,8 @@ def test_neo_alerts_and_tracking(stack):
                         break
                     await asyncio.sleep(0.1)
                 sky = rep["data"]["sky"]
+                p0 = sky["path"][0]  # each point: the sky with the Moon and the limiting V there
+                assert 12 < p0["sky_mag"] <= 22.5 and 10 < p0["limit"] < 23 and 0 <= p0["moon_illum"] <= 1
                 # Placed at EL when the feeds were made; the sky has turned a little since.
                 drift = (__import__("time").time_ns() - gw.neo.sample_now) / 1e9 * 15 / 3600
                 assert sky["el_deg"] == pytest.approx(neo_sample.EL, abs=0.05 + drift) and sky["up"]

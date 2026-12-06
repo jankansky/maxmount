@@ -54,7 +54,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, planner, satcat, socrates, tuning
+from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, neosky, planner, satcat, socrates, tuning
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -280,6 +280,9 @@ class Gateway:
         # NEO alerts (neo.py): feeds polled in a thread; alerts pushed to every GUI.
         self.neo = neo.NeoFeeds(settings.neo)
         self._neo_alerts: list[dict] = []
+        self._tonight_cache: dict = {}   # event key -> (time bucket, assessment): neo_list's "Tonight"
+        self._limit_tables: dict = {}    # (rate bin, pixel, colour, sky) -> neosky.limit_table
+        self._night = None               # (time bucket, neosky.Night)
         # Measure & report (neomeasure.py): frames -> checked tracklet -> ADES file.
         self.measurer = neomeasure.Measurer(settings, self.neo, tles=self._active_satellites)
         self.acquirer = self._make_acquirer()
@@ -1260,6 +1263,64 @@ class Gateway:
             raise ValueError(f"no NEO event '{key}' (gone from the feeds?)")
         return ev
 
+    # -- tonight: is it worth observing? (neosky.py) ---------------------------------------------
+    def _neo_camera(self):
+        """The C8 camera's pixel (arcsec) and whether it is colour, for the limiting magnitude."""
+        try:
+            p = self.acquirer.profile("zwo")
+            return p.arcsec_per_px, bool(p.color)
+        except Exception:  # noqa: BLE001 - no ZWO profile: a C8 at f/6.3 with 3.76 um pixels
+            return 0.57, False
+
+    def _tonight_night(self, now: int):
+        bucket = now // (600 * NS)
+        if self._night is None or self._night[0] != bucket:
+            self._night = (bucket, neosky.Night(self.settings.site, now))
+        return self._night[1]
+
+    def _limit_table(self, rate: float):
+        pix, color = self._neo_camera()
+        rb = round(math.log10(max(rate, 0.1)) * 10)  # ~25 % rate bins share a table
+        key = (rb, round(pix, 3), color, self.settings.acquire.sky_mag_arcsec2)
+        if key not in self._limit_tables:
+            self._limit_tables[key] = neosky.limit_table(10 ** (rb / 10), pix, color, self.settings.acquire)
+        return self._limit_tables[key]
+
+    def _tonight(self, ev: dict, now: int, eph=None) -> dict | None:
+        """Tonight's assessment of an event: from its ephemeris when there is one, else from the
+        feeds' rough position (NEOCP/Scout); None when neither is known."""
+        site = self.settings.site
+        if site is None:
+            return None
+        night = self._tonight_night(now)
+        mask = self.settings.tracking.horizon_min_el_deg
+        pix, color = self._neo_camera()
+        if not night.dark:
+            return neosky.assess(night, [], [], None, 1.0, pix, color, self.settings.acquire, mask)
+        if eph is not None:
+            from .targets import EphemTarget
+
+            tgt = EphemTarget(site, eph.t_ns, eph.xyz_km, ev["des"])
+            t = np.clip(night.t, tgt.t0_ns, tgt.t1_ns)
+            az, el = tgt.observed(t)
+            el = np.where((night.t >= tgt.t0_ns) & (night.t <= tgt.t1_ns), el, -1.0)  # outside the table: unknown
+            h, _src = neo.event_h(ev)
+            vmag = neo.vmag_hg_path(h, tgt.geocentric_km(t), t, site) if h is not None else ev.get("vmag")
+            u = astro.azel_to_enu(az, el)
+            step_min = max(float(np.diff(night.t).mean()) / NS / 60, 1e-6) if len(t) > 1 else 10.0
+            rate_sky = np.degrees(np.arccos(np.clip(np.sum(u[1:] * u[:-1], axis=-1), -1, 1))) * 3600 / step_min if len(t) > 1 else [30.0]
+            rate = float(ev.get("rate_arcsec_min") or np.median(rate_sky))
+        elif ev.get("ra_deg") is not None and ev.get("dec_deg") is not None:
+            az, el = night.azel_icrs(math.radians(ev["ra_deg"]), math.radians(ev["dec_deg"]))
+            vmag = ev.get("vmag")
+            rate = float(ev.get("rate_arcsec_min") or 30.0)
+        else:
+            return None
+        out = neosky.assess(night, az, el, vmag, rate, pix, color, self.settings.acquire, mask, table=self._limit_table(rate))
+        out["rate_arcsec_min"] = round(rate, 1)
+        out["from"] = "ephemeris" if eph is not None else "the feeds' position"
+        return out
+
     def _neo_list(self, args: dict):
         """Events at min_priority or above (low | medium | high | critical), highest first, with
         the altitude now where a rough position is known (NEOCP/Scout), and the feeds' state."""
@@ -1274,11 +1335,35 @@ class Gateway:
                                                   np.radians([e["dec_deg"] for e in pos]))
                 for e, a, h in zip(pos, np.atleast_1d(az), np.atleast_1d(el)):
                     e["az_now_deg"], e["el_now_deg"] = round(math.degrees(a), 1), round(math.degrees(h), 1)
+            # Tonight: from a fetched ephemeris (close approaches about now are fetched here), or
+            # the feeds' rough position; cached for 10 min per event.
+            bucket = now // (600 * NS)
+            for e in rows:
+                job = None
+                if e.get("kind") == "close approach" and e.get("current"):
+                    job = self.neo.ephemeris(e, now)
+                elif e["key"] in getattr(self.neo, "_jobs", {}):
+                    job = self.neo.ephemeris(e, now)
+                eph = job.ephem if job is not None and job.state == "ok" else None
+                ck = (e["key"], eph is not None, e.get("vmag"))
+                hit = self._tonight_cache.get(ck)
+                if hit is None or hit[0] != bucket:
+                    try:
+                        hit = (bucket, self._tonight(e, now, eph))
+                    except Exception as ex:  # noqa: BLE001 - one bad row must not break the list
+                        log.warning("tonight %s: %s", e["des"], ex)
+                        hit = (bucket, None)
+                    self._tonight_cache[ck] = hit
+                if hit[1] is not None:
+                    e["tonight"] = hit[1]
+                elif job is not None and job.state == "pending":
+                    e["tonight"] = {"verdict": "pending", "note": "fetching its ephemeris"}
         feeds = self.neo.feed_status()
         bad = [k for k, v in feeds.items() if not v.get("ok")]
         n = {k: sum(1 for e in rows if e["priority"] == k) for k in neo.LEVELS}
+        nobs = sum(1 for e in rows if (e.get("tonight") or {}).get("verdict") in ("good", "marginal"))
         msg = (f"{len(rows)} events: {n['critical']} critical, {n['high']} high, {n['medium']} medium, {n['low']} low"
-               + (f"; feeds failing: {', '.join(bad)}" if bad else ""))
+               f"; {nobs} observable tonight" + (f"; feeds failing: {', '.join(bad)}" if bad else ""))
         return True, msg, {"events": rows[:400], "feeds": feeds, "alerts": self._neo_alerts,
                            "alert_level": self.settings.neo.alert_level}
 
@@ -1292,8 +1377,23 @@ class Gateway:
             now = time.time_ns()
             eph = job.ephem
             h, h_src = neo.event_h(ev)
-            out["sky"] = neo.sky_summary(self.settings.site, eph, now, self.settings.tracking.horizon_min_el_deg, h=h)
-            out["sky"]["h_used"], out["sky"]["h_source"] = h, h_src
+            sky = out["sky"] = neo.sky_summary(self.settings.site, eph, now, self.settings.tracking.horizon_min_el_deg, h=h)
+            sky["h_used"], sky["h_source"] = h, h_src
+            # Per path point: the sky there with the Moon, and the faintest V measurable.
+            pix, color = self._neo_camera()
+            pts = sky["path"]
+            if pts:
+                lim = neosky.path_limits(self.settings.site, [p["t_ns"] for p in pts], np.radians([p["az_deg"] for p in pts]),
+                                         np.radians([p["el_deg"] for p in pts]), max(sky["rate_stars_arcsec_min"], 0.1),
+                                         pix, color, self.settings.acquire)
+                for i, p in enumerate(pts):
+                    p.update(sky_mag=round(float(lim["sky_mag"][i]), 1), limit=round(float(lim["limit"][i]), 1),
+                             moon_sep_deg=round(float(lim["moon_sep_deg"][i])), moon_el_deg=round(float(lim["moon_el_deg"][i])),
+                             moon_illum=round(float(lim["moon_illum"][i]), 2))
+            try:
+                out["tonight"] = self._tonight(ev, now, eph)
+            except Exception as ex:  # noqa: BLE001
+                log.warning("tonight %s: %s", ev["des"], ex)
             out["ephem_source"] = eph.source
             out["fetched_ns"] = eph.fetched_ns
             if eph.unc_arcmin is not None:

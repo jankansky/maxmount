@@ -132,6 +132,13 @@ Follow the current target. The screen shows:
 ### NEOs
 - **Events:** NEOCP, Scout, close-approach and Sentry events, prioritized, with the alert
   banner, each event's details and its path across the sky from the site.
+- **Tonight:** whether each object is worth observing from the site tonight (`neosky.py`): its
+  predicted V at its best moment in the dark hours (Sun below −12°, above the horizon mask)
+  against the faintest V the C8 + ZWO can measure there. The limit comes from the Acquire
+  exposure model at the object's rate, the sky brightness with moonlight (Krisciunas &
+  Schaefer 1991) on top of `acquire.sky_mag_arcsec2`, and extinction. The verdict is good,
+  marginal, too faint or not up, and a filter shows only what is observable. The sky-path hover
+  gives the range, the estimated V and the limit with the Moon at each point.
 
 ![NEOs screen with a (canned) critical alert, the event list and an object's path from the site](docs/images/neos.png)
 
