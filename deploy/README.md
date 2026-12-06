@@ -89,6 +89,21 @@ sudo systemctl enable --now ethercat-link@eth0
 ip link show eth0        # want <...,UP,LOWER_UP> once a drive is connected
 ```
 
+Then put the port's interrupts on `mount-rt`'s isolated core, above its loop's priority (FIFO 90
+against mount-rt's 80). Out of the box both of `eth0`'s interrupt threads run on core 0 at FIFO
+50, the same as the USB controller, and a GigE camera's 10 MB capture over the USB-Ethernet
+adapter delayed EtherCAT replies past their cycle. On the reference Pi five full-frame widefield
+captures lost 13 frames; with this, none (and none in 20 s idle, against 4 before):
+
+```sh
+sudo install -m 755 deploy/pi/ethercat-irq.sh /usr/local/sbin/ethercat-irq
+sudo cp deploy/pi/ethercat-irq@.service /etc/systemd/system/
+sudo systemctl enable --now ethercat-irq@eth0
+ps -eLo psr,cls,rtprio,comm | grep eth0  # want 3 FF 90 for each irq/NN-eth0 thread
+```
+
+The USB controller's interrupt (PCIe MSI) cannot be moved off core 0-2, and need not be.
+
 To inspect the drives on the bus, build SOEM's `slaveinfo` tool with
 `cmake -S . -B build -DSOEM_BUILD_SAMPLES=ON && cmake --build build --target slaveinfo`, then
 run `sudo build/_deps/soem-build/samples/slaveinfo/slaveinfo eth0 -map`.

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Puts the EtherCAT interface's interrupts on mount-rt's isolated CPU, above its loop's priority
+# (deploy/pi/ethercat-irq.sh), after the link is up (ethercat-link@.service).
+#   sudo install -m 755 deploy/pi/ethercat-irq.sh /usr/local/sbin/ethercat-irq
+#   sudo cp deploy/pi/ethercat-irq@.service /etc/systemd/system/
+#   sudo systemctl enable --now ethercat-irq@eth0
+[Unit]
+Description=EtherCAT interrupts on the real-time CPU for %i
+After=ethercat-link@%i.service
+Wants=ethercat-link@%i.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/ethercat-irq %i 3 90
+
+[Install]
+WantedBy=multi-user.target

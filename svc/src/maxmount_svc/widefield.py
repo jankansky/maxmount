@@ -523,6 +523,7 @@ class AravisBackend(_WidefieldBase):
         self._bits = 16
         self._offered: set[str] = set()
         self._bayer_code = ""
+        self._bufs: list = []  # frame buffers, reused by every stream
 
     def full_scale(self) -> float:
         return float((1 << self._bits) - 1)
@@ -591,6 +592,8 @@ class AravisBackend(_WidefieldBase):
     def close(self) -> None:
         if self._video:
             self._stop_video()
+        self.stream = None
+        self._bufs = []
         self.cam = None
 
     def _apply(self, name: str) -> None:
@@ -642,13 +645,24 @@ class AravisBackend(_WidefieldBase):
         except Exception:  # noqa: BLE001 - no frame rate control: the camera free-runs anyway
             pass
 
+    N_BUFFERS = 6
+
     def _begin_video(self) -> None:
+        """Start acquiring on a new stream, with frame buffers kept between acquisitions
+        (captures with live view off start and stop one each) and allocated again only when
+        the frame size changes: allocating and freeing ~60 MB per capture maps and unmaps
+        memory, and on ARM that broadcasts TLB invalidations to every core, the real-time one
+        too. (A stream kept across start/stop hands back cut-off buffers that time out one
+        after another, so the stream is new each time; the buffers are not.)"""
         A = self.Aravis
         self.cam.set_acquisition_mode(A.AcquisitionMode.CONTINUOUS)
+        payload = self.cam.get_payload()
+        if payload != self._payload or not self._bufs:
+            self._bufs = [A.Buffer.new_allocate(payload) for _ in range(self.N_BUFFERS)]
+            self._payload = payload
         self.stream = self.cam.create_stream(None, None)
-        self._payload = self.cam.get_payload()
-        for _ in range(6):
-            self.stream.push_buffer(A.Buffer.new_allocate(self._payload))
+        for b in self._bufs:
+            self.stream.push_buffer(b)
         self.cam.start_acquisition()
 
     def _end_video(self) -> None:
@@ -657,17 +671,27 @@ class AravisBackend(_WidefieldBase):
                 self.cam.stop_acquisition()
             except Exception:  # noqa: BLE001
                 pass
-        self.stream = None
+        self.stream = None  # the buffers stay (self._bufs)
 
-    def _pop(self, timeout_s: float) -> tuple[np.ndarray, int]:
+    def _pop(self, timeout_s: float, skip_bad: bool = False) -> tuple[np.ndarray, int]:
+        """The next complete frame. skip_bad: incomplete buffers (one cut off when the last
+        acquisition stopped comes back first from a reused stream) are put back and waited past
+        until timeout_s; otherwise the first one is reported as lost."""
         A = self.Aravis
-        buf = self.stream.timeout_pop_buffer(int(timeout_s * 1e6))
-        if buf is None:
-            raise CameraError("no frame from the camera (timeout)")
-        try:
-            if buf.get_status() != A.BufferStatus.SUCCESS:
+        end = time.monotonic() + timeout_s
+        while True:
+            left = end - time.monotonic()
+            buf = self.stream.timeout_pop_buffer(int(max(left, 0.001) * 1e6)) if left > 0 else None
+            if buf is None:
+                raise CameraError("no frame from the camera (timeout)")
+            if buf.get_status() == A.BufferStatus.SUCCESS:
+                break
+            status = buf.get_status().value_nick
+            self.stream.push_buffer(buf)
+            if not skip_bad:
                 self._dropped += 1
-                raise CameraError(f"frame lost ({buf.get_status().value_nick})")
+                raise CameraError(f"frame lost ({status})")
+        try:
             w, h = buf.get_image_width(), buf.get_image_height()
             dtype = np.uint16 if self._bits > 8 else np.uint8
             a = np.frombuffer(buf.get_data(), dtype=dtype)[: w * h].reshape(h, w).copy()
@@ -684,7 +708,7 @@ class AravisBackend(_WidefieldBase):
     def _snapshot(self):
         self._begin_video()
         try:
-            return self._pop(self.exposure_s() + 5.0)
+            return self._pop(self.exposure_s() + 5.0, skip_bad=True)
         finally:
             self._end_video()
 
