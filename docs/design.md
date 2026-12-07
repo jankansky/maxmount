@@ -244,16 +244,35 @@ only the site terms.
 
 **Optical train for the ASI533MM Pro.** No off-axis guider until there is a derotator: without
 one, field rotation limits sub-exposures to seconds, and the main camera's frames serve as the
-guider. The train, scope to camera:
-- Corrector IV and its 35.3 mm M42 spacer, which together leave the standard 55 mm;
-- ZWO EFW 8 × 1.25″ (20 mm);
-- about 28.5 mm of M42 spacers, which a rotator and an OAG can replace later;
-- the camera (6.5 mm).
+guider.
 
-The 1.25″ filters sit about 40–47 mm in front of the sensor (the camera's 6.5 mm, the
-28.5 mm of spacers and part of the wheel). The IMX533's light cone at f/6.3 needs about 23 mm
-there, inside a 1.25″ cell's ~26 mm clear aperture. Each filter gets its own
-focus offset: a 2 mm glass moves focus by about 0.7 mm, several times the critical focus zone.
+The Corrector IV wants 90.3 mm from its camera-side thread to the sensor with no glass in the
+path. A filter pushes focus back by about a third of its thickness (t (n − 1)/n: 0.7 mm for 2 mm
+of glass), so with the 1.25″ filters the target is about 91.0 mm. The wheel (20 mm) and the
+camera (6.5 mm) take 26.5 mm, leaving **64.5 mm of M42 spacers** (63.8 mm with no glass). From
+the M42 spacers to hand (30, 30, 20, 15, 12, 10, 7, 5 and 3 mm) and steel shims (0.1–1 mm):
+30 + 30 + 3 + shims 1.0 + 0.5 = 64.5 mm. The same parts give both wheel positions; moving one
+30 mm spacer from in front of the wheel to behind it changes the SA200's distance to the sensor
+(below):
+
+| Arrangement, scope to camera | Spacers in front of the wheel | Behind it | Grating to sensor | For |
+| --- | --- | --- | --- | --- |
+| A: wheel against the camera | 30 + 30 + 3 + shims 1.5 | — | ~17 mm | satellites and faint objects (more signal per pixel) |
+| B: a spacer behind the wheel | 30 + 3 + shims 1.5 | 30 | ~45 mm | bright-star spectra (finer dispersion) |
+
+- **Fewer joints:** 30 + 20 + 15 = 65 mm needs no shims and is 0.5 mm long, well inside the
+  corrector's ±2 mm; the shims are for trimming once the spacing has been measured.
+- **Shims at the camera end:** they also set the camera's rotation on the last thread (square
+  the sensor to the axes before the final tightening).
+- **Measure the stack:** calipers from the corrector's thread shoulder to the camera's front
+  face, before trusting the nominal lengths. This assumes M42 on the corrector's camera side and
+  on both sides of the wheel; any adapter's length counts.
+- **Later:** a rotator and an OAG replace spacers in front of the wheel.
+
+The 1.25″ filters sit about 15–19 mm in front of the sensor in A (the camera's 6.5 mm and part
+of the wheel), 45–49 mm in B. The IMX533's light cone at f/6.3 needs about 18–23 mm there,
+inside a 1.25″ cell's ~26 mm clear aperture. Each filter gets its own focus offset: a 2 mm
+glass moves focus by about 0.7 mm, several times the critical focus zone.
 
 | Slot | Filter | Use |
 | --- | --- | --- |
@@ -389,13 +408,13 @@ With the SA200 selected on the wheel, the C8 camera service works in spectrum mo
   - autofocus on the spectrum lands where 650 nm is sharp.
 
 **Grating distance.** The SA200‑F (200 lines/mm, low-profile cell, 5.2 mm above the thread)
-sits in a wheel slot, so its distance to the sensor is set by the order of the wheel and the
-spacers. Back focus is the same either way, so both orders are a minute's M42 swap:
+sits in a wheel slot, so its distance to the sensor is set by where the spacers are (the train
+above). Back focus is the same either way, so the change is a minute's M42 swap:
 
-| Order, scope to camera | Grating to sensor | nm/px | Zero order to 400 / 700 / 950 nm | Seeing-limited resolution |
+| Arrangement (train above) | Grating to sensor | nm/px | Zero order to 400 / 700 / 950 nm | Seeing-limited resolution |
 | --- | --- | --- | --- | --- |
-| Wheel → 28.5 mm spacers → camera (the train above) | ~45 mm | 0.42 | 960 / 1690 / 2320 px | ~2 nm |
-| Spacers → wheel → camera | ~17 mm | 1.1 | 360 / 640 / 875 px | ~5.5 nm |
+| B: a 30 mm spacer behind the wheel | ~45 mm | 0.42 | 960 / 1690 / 2320 px | ~2 nm |
+| A: wheel against the camera | ~17 mm | 1.1 | 360 / 640 / 875 px | ~5.5 nm |
 
 - **Seeing limit:** a star is about 5 px wide (2.5″ at ~0.53″/px) whatever the distance, so a
   closer grating packs more nanometres into each star image and resolves less. It does not fix
@@ -411,8 +430,13 @@ spacers. Back focus is the same either way, so both orders are a minute's M42 sw
 - **Choice:** ~17 mm for satellites and faint stars (short exposures, broad reflectance
   features); ~45 mm for bright stars (Balmer lines, classification). Both fit the 3008 px
   sensor along the dispersion, with the zero order placed as above.
+- **Chosen: A (~17 mm).** The spectroscopy is for NEOs and satellites: faint or fast targets
+  whose reflectance features (asteroid slopes and the 0.9–1 µm silicate edge, solar-cell and
+  paint colours) are tens of nm wide, so sensitivity matters more than resolution. The short
+  spectrum also keeps the zero order and the whole first order in a small ROI.
 - **Configuration:** the wavelength scale comes from `grating.distance_mm`, so it must match the
-  order in use (the reference and simulated systems say 40 mm). Measure the actual distance from
+  order in use (the reference and bench systems say 17 mm for A; the simulated system keeps
+  40 mm). Measure the actual distance from
   the spacing between known lines (Hα and Hβ in an A star) and set it from that.
 
 The table and limits above are estimates; Paton Hawksley's online calculator gives the

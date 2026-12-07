@@ -165,7 +165,7 @@ optics:
         # The SA200's first order focuses distance x (1 - cos theta) in front of the zero order:
         # ~340 um at 650 nm; in steps it depends on the EAF on the knob (estimate: autofocus finds it).
         focus_offset: 680
-        grating: {lines_per_mm: 200, distance_mm: 40, angle_deg: 0, wl_min_nm: 380, wl_max_nm: 950, focus_nm: 650}
+        grating: {lines_per_mm: 200, distance_mm: 17, angle_deg: 0, wl_min_nm: 380, wl_max_nm: 950, focus_nm: 650}
       - {name: IR685, kind: filter, focus_offset: 0}
       - {name: Dark, kind: dark, focus_offset: 0}
       - {name: Empty, kind: empty, focus_offset: 0}    # no glass: deepest detection; measure its offset
