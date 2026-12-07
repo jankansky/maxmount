@@ -59,6 +59,8 @@ def serve_system(tmp_path, patch=None):
     )
     settings = load_system(sys_dir / "system.yaml")
     settings.socrates.alert = False  # no SOCRATES download behind a test's back (test_socrates screens canned data)
+    settings.transients.enabled = False  # nor GraceDB / the supernova list (test_transients uses canned data)
+    settings.notify.enabled = False      # and never a push notification
     settings.zenoh.listen = []
     settings.zenoh.connect = [f"tcp/127.0.0.1:{port}"]
     try:

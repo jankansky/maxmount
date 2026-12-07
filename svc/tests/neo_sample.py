@@ -110,6 +110,8 @@ def make_fetch(site, calls=None, now=None, known_rows=()):
             return NEOCP
         if url == neo.SCOUT_URL and "tdes" not in p:
             return json.dumps(scout_list())
+        if url == neo.CAD_URL and p.get("body") == "Moon":
+            return json.dumps({**cad(), "count": 0, "data": []})
         if url == neo.CAD_URL:
             return json.dumps(cad())
         if url == neo.SENTRY_URL:

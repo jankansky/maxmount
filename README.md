@@ -92,6 +92,19 @@ A browser GUI runs the whole system over the local network.
 ### Near-Earth objects
 - **Alerts:** the MPC NEOCP and JPL Scout, CAD and Sentry feeds are polled and prioritized. An
   alert appears on every screen, with a sound and a desktop notification.
+- **Impacts:** an "impact" level above critical for a certain or likely hit on the Earth or the
+  Moon. It is raised when at least half of Scout's sampled orbits hit (each orbit is checked against
+  the Earth and against ERFA's Moon), when Sentry gives a probability of 0.99 or more or Torino 8+,
+  or when a JPL lunar close approach passes nominally inside the Moon. Each one says whether the
+  site can see it: the object before an Earth impact, or the Moon at the time of a lunar impact.
+- **Transients:** very bright supernovae (12.5 mag or brighter, from the Rochester "Latest
+  Supernovae" list) and neutron-star mergers from LIGO/Virgo/KAGRA (GraceDB public alerts: BNS
+  or NSBH, within 200 Mpc, with at least 10 % of the sky map up in tonight's dark hours). They
+  show in the same banner. Settings: `transients:` in the system file.
+- **Push notifications (ntfy):** impacts the site can see and transient alerts go to the ntfy
+  app on a phone or desktop, so they arrive with no browser open. Put a private topic name in
+  `~/.config/maxmount/ntfy-topic` on the Pi (or `MM_NTFY_TOPIC`) and subscribe to it in the
+  app. Messages name the object and the alert, never the site. Settings: `notify:`.
 - **Tonight:** whether each object can be measured from the site tonight, with the Moon (see the
   NEOs screen below).
 - **Acquire (ZWO):** plans the exposure and frame count from an S/N model, tracks the object,

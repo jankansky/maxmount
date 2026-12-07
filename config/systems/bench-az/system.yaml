@@ -276,6 +276,19 @@ socrates:
   alert_sun_max_deg: -6
   check_min: 60
 
+transients:
+  enabled: true
+  sn_max_mag: 12.5
+  gw_max_dist_mpc: 200
+
+notify:
+  enabled: true
+  server: https://ntfy.sh
+  topic_file: ~/.config/maxmount/ntfy-topic
+  neo_level: impact
+  transients: true
+  conjunctions: false
+
 # Near-Earth object alerts (NEOs screen; gateway neo.py): MPC NEO Confirmation Page, JPL Scout,
 # JPL close approaches and JPL Sentry, polled from the internet. Only the global lists and
 # designation queries go out; ephemerides are geocentric and the parallax is applied here, so

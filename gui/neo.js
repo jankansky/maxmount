@@ -13,7 +13,8 @@ const LD_KM = 384400;
 const iso = (ns) => new Date(Number(ns) / 1e6).toISOString();
 const utcFull = (ns) => iso(ns).slice(0, 19).replace('T', ' ');   // 2026-12-04 00:35:00
 const utcDT = (ns) => iso(ns).slice(5, 16).replace('T', ' ');     // 12-04 00:35
-const PRIO_LABEL = { critical: 'CRITICAL', high: 'high', medium: 'medium', low: 'low' };
+const PRIO_LABEL = { impact: 'IMPACT', critical: 'CRITICAL', high: 'high', medium: 'medium', low: 'low' };
+const TRANSIENT = new Set(['bright supernova', 'neutron star merger']);
 const fmtDays = (dt) => (Math.abs(dt) < 1 ? `${(dt * 24).toFixed(1)} h` : `${dt.toFixed(1)} d`);
 
 function when(e, now) {
@@ -55,9 +56,11 @@ function beep() {
   } catch (e) { /* no audio */ }
 }
 
-// Banner across the top of every screen for unacknowledged alerts (NEOs, and SOCRATES
-// conjunctions that are close and visible at night); a sound and (if allowed) a desktop
-// notification the first time each one appears. Acknowledged alerts are remembered in this
+// Banner across the top of every screen for unacknowledged alerts (NEOs, impacts on the Earth
+// or the Moon, very bright supernovae and neutron-star mergers up tonight, and SOCRATES
+// conjunctions that are close and visible at night), highest priority first; a sound and (if
+// allowed) a desktop notification the first time each one appears. With the browser closed the
+// gateway's ntfy push notifications cover impacts and transients. Acknowledged alerts are remembered in this
 // browser; a higher priority for the same object is a new alert.
 export function NeoAlertBanner({ alerts, open }) {
   const [ack, setAck] = useState(loadAck);
@@ -70,7 +73,7 @@ export function NeoAlertBanner({ alerts, open }) {
     beep();
     try {
       if (window.Notification && Notification.permission === 'granted') {
-        for (const a of fresh) new Notification(`${a.kind === 'conjunction' ? 'Conjunction' : `NEO ${a.priority}`}: ${a.des}`, { body: a.reasons.join('; '), tag: a.key });
+        for (const a of fresh) new Notification(`${alertTitle(a)}: ${a.des}`, { body: a.reasons.join('; '), tag: a.key });
       }
     } catch (e) { /* not available (needs https or localhost) */ }
   });
@@ -81,15 +84,23 @@ export function NeoAlertBanner({ alerts, open }) {
     savePref(ACK_KEY, [...s].slice(-500));
   };
   const a = list[0];
-  const conj = a.kind === 'conjunction';
+  const conj = a.kind === 'conjunction', tr = TRANSIENT.has(a.kind);
+  const showTip = conj ? 'Passes → Conjunctions (widen "within" hours if it is further ahead)' : tr ? 'Open the source page' : '';
   return html`<div class=${'neo-alert ' + a.priority} role="alert">
-    <b>${conj ? 'Conjunction alert' : 'NEO alert'}${list.length > 1 ? ` (${list.length})` : ''}:</b>
-    <span><b>${a.des}</b> · ${conj ? '' : `${a.kind} · ${a.priority} · `}${a.reasons.join('; ')}${a.time_ns ? ` · ${utcFull(a.time_ns)} UTC` : ''}</span>
+    <b>${alertTitle(a)}${list.length > 1 ? ` (${list.length})` : ''}:</b>
+    <span><b>${a.des}</b> · ${conj || tr ? '' : `${a.kind} · ${PRIO_LABEL[a.priority] || a.priority} · `}${a.reasons.join('; ')}${a.visibility ? ` · ${a.visibility}` : ''}${a.time_ns ? ` · ${utcFull(a.time_ns)} UTC${tr ? ' (best tonight)' : ''}` : ''}</span>
     <span class="grow"></span>
-    <button class="btn" title=${conj ? 'Passes → Conjunctions (widen "within" hours if it is further ahead)' : ''} onClick=${() => open(a)}>Show</button>
+    <button class="btn" title=${showTip} onClick=${() => open(a)}>Show</button>
     <button class="btn" onClick=${() => acknowledge([a.key])}>Acknowledge</button>
     ${list.length > 1 && html`<button class="btn" onClick=${() => acknowledge(list.map((x) => x.key))}>Acknowledge all</button>`}
   </div>`;
+}
+
+function alertTitle(a) {
+  if (a.kind === 'conjunction') return 'Conjunction alert';
+  if (a.kind === 'bright supernova') return 'Supernova alert';
+  if (a.kind === 'neutron star merger') return 'GW merger alert';
+  return a.priority === 'impact' ? 'IMPACT ALERT' : 'NEO alert';
 }
 
 // ---- screen ------------------------------------------------------------------------------------
@@ -210,7 +221,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
     <section class="panel" aria-label="NEO events">
       <div class="head"><h2>Near-Earth objects</h2>
         <label class="small">Show <${Select} aria-label="Minimum priority" value=${minPrio} onChange=${setMinPrio}
-          options=${[['critical', 'critical only'], ['high', 'high and up'], ['medium', 'medium and up'], ['low', 'everything']]} /></label>
+          options=${[['impact', 'impacts only'], ['critical', 'critical and up'], ['high', 'high and up'], ['medium', 'medium and up'], ['low', 'everything']]} /></label>
         <label class="check small" title="Only what the C8 + ZWO can measure tonight from here (good or marginal), best first">
           <input type="checkbox" checked=${obsOnly} onChange=${(e) => setObsOnly(e.target.checked)} /> Observable tonight</label>
         ${window.Notification && Notification.permission === 'default' && html`<button class="btn small" onClick=${() => Notification.requestPermission().then(() => setNow(Date.now()))}>Desktop notifications</button>`}

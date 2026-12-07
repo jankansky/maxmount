@@ -1453,7 +1453,9 @@ function App() {
       imaging=${imaging} send=${send}
       screen=${screen} setScreen=${setScreen} />
     <${NeoAlertBanner} alerts=${neoAlerts} open=${(a) => {
-      if (a.kind === 'conjunction') { setListTab('conj'); setScreen('passes'); } else { setNeoFocus(a.event); setScreen('neo'); }
+      if (a.kind === 'conjunction') { setListTab('conj'); setScreen('passes'); }
+      else if (a.url && (a.kind === 'bright supernova' || a.kind === 'neutron star merger')) window.open(a.url, '_blank', 'noopener');
+      else { setNeoFocus(a.event); setScreen('neo'); }
     }} />
     <div class="neo-wrap" hidden=${screen !== 'neo'}>
       <${NeoScreen} active=${screen === 'neo' && connected} ask=${ask} send=${send} hello=${hello} tel=${tel}

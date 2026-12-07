@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import collections
 import json
 import logging
 import math
@@ -54,7 +55,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, neosky, planner, satcat, socrates, tuning
+from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, neosky, notify, planner, satcat, socrates, transients, tuning
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -77,6 +78,50 @@ PASS_ROWS_MAX = 300    # passes returned to the GUI
 LIVEVIEW_MAX_FPS = 8   # live view frames forwarded to browsers
 CENTROID_MAX_HZ = 10   # ROI-tracking centroids forwarded to browsers (the stripchart)
 SPECTRUM_MAX_HZ = 2    # slitless spectra forwarded to browsers
+
+
+class _Client:
+    """One browser's WebSocket. Its messages go out in order through one sender task, one at a
+    time. A stream that only matters as its latest value (telemetry, status, live view frames,
+    centroids, quick-look spectra) keeps its place in the queue but only its newest message
+    while the link is busy: a slow link (WiFi) drops frames instead of falling behind, and
+    replies, captures and the clock never wait behind a backlog of stale ones."""
+
+    def __init__(self, ws: web.WebSocketResponse):
+        self.ws = ws
+        self.queue: collections.deque = collections.deque()  # (key, data); data None: in latest[key]
+        self.latest: dict[str, str] = {}
+        self.wake = asyncio.Event()
+        self.dropped = 0
+        self.task = asyncio.ensure_future(self._run())
+
+    def put(self, data: str, key: str | None = None) -> None:
+        if key is not None:
+            if key in self.latest:  # the previous one has not gone out yet: replace it
+                self.latest[key] = data
+                self.dropped += 1
+                return
+            self.latest[key] = data
+            data = None
+        self.queue.append((key, data))
+        self.wake.set()
+
+    async def _run(self) -> None:
+        try:
+            while not self.ws.closed:
+                if not self.queue:
+                    self.wake.clear()
+                    await self.wake.wait()
+                    continue
+                key, data = self.queue.popleft()
+                if data is None:
+                    data = self.latest.pop(key)
+                await self.ws.send_str(data)
+        except (ConnectionError, RuntimeError, asyncio.CancelledError):
+            pass  # closed: the receive side cleans up
+
+    def close(self) -> None:
+        self.task.cancel()
 SPECTRUM_MAX_POINTS = 700
 COORBIT_KM_S = 0.1     # conjunctions slower than this are formation flyers or co-located
 
@@ -283,6 +328,12 @@ class Gateway:
         self._conj_alerts: list[dict] = []   # SOCRATES conjunctions to alert on (_conj_alert_loop)
         self._conj_note = ""
         self._conj_stop = threading.Event()
+        # Transient alerts (transients.py): bright supernovae, neutron-star mergers.
+        self.transients = transients.TransientFeeds(settings.transients, neo._http)
+        self._transient_alerts: list[dict] = []
+        # Push notifications (notify.py, ntfy): impacts, transients; works with no browser open.
+        state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "maxmount"
+        self.notifier = notify.Notifier(settings.notify, state)
         # Axes whose counts_per_rev is set: the others report raw counts, not angles.
         self._commissioned = {a["name"]: bool(a.get("commissioned", True)) for a in (settings.axes_info or [])}
         self._tonight_cache: dict = {}   # event key -> (time bucket, assessment): neo_list's "Tonight"
@@ -297,7 +348,7 @@ class Gateway:
         self._ident_next = 1
         self._ident_lock = threading.Lock()
         self.ident_dir = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "maxmount" / "ident"
-        self.clients: set[web.WebSocketResponse] = set()
+        self.clients: dict[web.WebSocketResponse, _Client] = {}
         # Requests run in their own pool: some wait on the network or the mount (up to tens
         # of seconds), and must not hold up the quick ones behind them.
         self._pool = ThreadPoolExecutor(max_workers=32, thread_name_prefix="gw-req")
@@ -329,7 +380,7 @@ class Gateway:
             m.ParseFromString(payload)
             msg = {"type": "camera", **_msg_to_dict(m)}
             self._cameras[m.camera_id] = msg
-            self._broadcast(msg)
+            self._broadcast(msg, f"camstatus/{m.camera_id}")
             return
         if kind == "camframe":
             self._camera_frame(payload)
@@ -338,8 +389,9 @@ class Gateway:
             m = mpb.FocuserStatus() if kind == "focuser" else mpb.FilterWheelStatus()
             m.ParseFromString(payload)
             msg = {"type": kind, **_msg_to_dict(m)}
-            self._optics[f"{kind}/{m.focuser_id if kind == 'focuser' else m.wheel_id}"] = msg
-            self._broadcast(msg)
+            k = f"{kind}/{m.focuser_id if kind == 'focuser' else m.wheel_id}"
+            self._optics[k] = msg
+            self._broadcast(msg, k)
             return
         if kind == "spectrum":
             self._spectrum(payload)
@@ -355,7 +407,7 @@ class Gateway:
             m = mpb.ServiceStatus()
             m.ParseFromString(payload)
             self._latest_status = m
-            self._broadcast({"type": "status", **_msg_to_dict(m)})
+            self._broadcast({"type": "status", **_msg_to_dict(m)}, "status")
             self._maybe_groundtrack(m)
 
     def _centroid(self, payload: bytes) -> None:
@@ -373,7 +425,7 @@ class Gateway:
         b = max(int(c.bin), 1)
         fin = lambda v: v * b if math.isfinite(v) else None  # noqa: E731 - JSON has no NaN
         self._broadcast({"type": "centroid", "camera_id": c.camera_id, "t_ns": str(c.t_ns), "state": c.state,
-                         "dx": fin(c.dx), "dy": fin(c.dy), "snr": c.snr if math.isfinite(c.snr) else None})
+                         "dx": fin(c.dx), "dy": fin(c.dy), "snr": c.snr if math.isfinite(c.snr) else None}, f"centroid/{c.camera_id}")
 
     def _spectrum(self, payload: bytes) -> None:
         """A slitless spectrum to the browsers, at most SPECTRUM_MAX_HZ per camera and binned to
@@ -402,7 +454,7 @@ class Gateway:
                          "angle_deg": fin(sp.angle_deg), "cross_sigma_px": fin(sp.cross_sigma_px), "focus_nm": sp.focus_nm,
                          "zero_x": fin(sp.zero_x), "zero_y": fin(sp.zero_y), "saved": sp.saved, "target": sp.target,
                          "integrating": sp.integrating, "total_frames": sp.total_frames, "total_s": fin(sp.total_s),
-                         "session": sp.session})
+                         "session": sp.session}, None if sp.saved else f"spectrum/{sp.camera_id}")
 
     def _focuser_cmd(self, args: dict):
         """focuser {id, move_to | move_by | stop | abort | autofocus {mode, wavelength_nm, points,
@@ -575,7 +627,7 @@ class Gateway:
             msg.update(roi=list(f.roi), track_state=f.track_state, track_x=fin(f.track_x), track_y=fin(f.track_y))
         if f.kind == "capture":
             self._last_capture[f.camera_id] = msg
-        self._broadcast(msg)
+        self._broadcast(msg, f"liveview/{f.camera_id}" if f.kind == "liveview" else None)
 
     def _camera_cmd(self, args: dict):
         cam = str(args.get("camera_id") or "dslr")
@@ -795,13 +847,15 @@ class Gateway:
         return True, f"preview {sat.name}: {sunlit}", {"ground": ground, "sky": sky, "sunlit": sunlit}
 
     # -- WebSocket ------------------------------------------------------------------------------
-    def _broadcast(self, msg: dict) -> None:
+    def _broadcast(self, msg: dict, key: str | None = None) -> None:
+        """To every browser; with a key, only the newest message of that stream is kept for a
+        browser whose link is behind (_Client)."""
         if not self.clients:
             return
         data = json.dumps(msg)
-        for ws in list(self.clients):
+        for ws, c in list(self.clients.items()):
             if not ws.closed:
-                asyncio.ensure_future(ws.send_str(data))
+                c.put(data, key)
 
     def _hello(self) -> dict:
         s = self.settings
@@ -832,15 +886,16 @@ class Gateway:
     async def _ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20)
         await ws.prepare(request)
-        self.clients.add(ws)
-        await ws.send_str(json.dumps(self._hello()))
+        client = _Client(ws)
+        client.put(json.dumps(self._hello()))
         if self._latest_status is not None:
-            await ws.send_str(json.dumps({"type": "status", **_msg_to_dict(self._latest_status)}))
+            client.put(json.dumps({"type": "status", **_msg_to_dict(self._latest_status)}), "status")
         if self._track_msg:
-            await ws.send_str(json.dumps(self._track_msg))
-        await ws.send_str(json.dumps(self._neo_alert_msg()))
+            client.put(json.dumps(self._track_msg))
+        client.put(json.dumps(self._neo_alert_msg()))
         for msg in [*self._cameras.values(), *self._last_capture.values(), *self._optics.values()]:
-            await ws.send_str(json.dumps(msg))
+            client.put(json.dumps(msg))
+        self.clients[ws] = client
         try:
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
@@ -852,7 +907,10 @@ class Gateway:
                 if req.get("type") == "request":
                     asyncio.ensure_future(self._handle(ws, req))
         finally:
-            self.clients.discard(ws)
+            self.clients.pop(ws, None)
+            client.close()
+            if client.dropped:
+                log.info("browser link: %d stale stream messages skipped while it was behind", client.dropped)
         return ws
 
     async def _handle(self, ws, req: dict) -> None:
@@ -868,8 +926,9 @@ class Gateway:
         dt = time.monotonic() - t0
         if dt > 10:
             log.warning("request %s took %.1f s", op, dt)
-        if not ws.closed:
-            await ws.send_str(json.dumps({"type": "reply", "id": rid, "ok": ok, "message": message, "data": data}))
+        c = self.clients.get(ws)
+        if c is not None and not ws.closed:
+            c.put(json.dumps({"type": "reply", "id": rid, "ok": ok, "message": message, "data": data}))
 
     def _target(self, cmd) -> tuple[bool, str, dict | None]:
         out = self.client.query("svc/target", cmd.SerializeToString(), timeout=30)
@@ -1263,14 +1322,117 @@ class Gateway:
         except Exception:  # noqa: BLE001
             log.exception("NEO alerts failed")
             return
+        for a in al:
+            if a["priority"] == "impact":
+                try:
+                    a.update(self._impact_visibility(a))
+                except Exception as e:  # noqa: BLE001 - unknown visibility: still alert
+                    log.warning("impact visibility %s: %s", a["des"], e)
         if al != self._neo_alerts:
             self._neo_alerts = al
             if self.loop:
                 self.loop.call_soon_threadsafe(self._broadcast, self._neo_alert_msg())
+        self._notify()
+
+    def _impact_visibility(self, a: dict) -> dict:
+        """Can the telescope see it? An Earth impactor: above the mask with the Sun at -6 deg or
+        lower at some time before the impact (Scout's median sampled orbit). A lunar impact: the
+        Moon above the mask with the Sun at -6 deg or lower at the impact time. Sentry objects
+        (years ahead): unknown. {"visible": bool | None, "visibility": text}."""
+        site = self.settings.site
+        mask = self.settings.tracking.horizon_min_el_deg
+        if site is None:
+            return {"visible": None, "visibility": "no site: visibility unknown"}
+        from . import skyframe
+
+        now = time.time_ns()
+        ev = next((e for e in self.neo.events() if e["key"] == a["event"]), {})
+        im = self.neo.impacts.get(ev.get("des", ""))
+        moon = ev.get("kind") == "lunar impact" or (im is not None and im["moon"] >= self.settings.neo.impact_prob)
+        if moon:
+            t = (im or {}).get("moon_t_ns") or ev.get("time_ns")
+            if not t:
+                return {"visible": None, "visibility": "impact time unknown"}
+            _maz, mel, _ = skyframe.body_topocentric("moon", np.array([t], dtype=np.int64), site)
+            _saz, sel, _ = skyframe.body_topocentric("sun", np.array([t], dtype=np.int64), site)
+            el, sun = math.degrees(float(mel[0])), math.degrees(float(sel[0]))
+            vis = el >= mask and sun <= -6
+            return {"visible": vis, "visibility": f"Moon at el {el:.0f} deg, Sun {sun:.0f} deg at the impact time"
+                    + (": impact flash may be visible" if vis else ": not observable from here")}
+        if im is None or not len(im["t_ns"]):
+            return {"visible": None, "visibility": "visibility unknown (no sampled path)"}
+        from .targets import EphemTarget
+
+        t_imp = im.get("earth_t_ns") or int(im["t_ns"][-1])
+        t = np.arange(max(now, int(im["t_ns"][0])), min(t_imp, int(im["t_ns"][-1])), 120 * NS, dtype=np.int64)
+        if not len(t):
+            return {"visible": False, "visibility": "impact time passed"}
+        tgt = EphemTarget(site, im["t_ns"], im["xyz_km"], a["des"])
+        _az, el = tgt.observed(t)
+        _saz, sel, _ = skyframe.body_topocentric("sun", t, site)
+        ok = (np.degrees(el) >= mask) & (np.degrees(sel) <= -6)
+        if not ok.any():
+            return {"visible": False, "visibility": "not above the mask in the dark before the impact"}
+        k = int(np.argmax(np.where(ok, el, -9)))
+        win = t[ok]
+        return {"visible": True, "best_ns": int(t[k]),
+                "visibility": f"visible {time.strftime('%H:%M', time.gmtime(win[0] / NS))}-{time.strftime('%H:%M', time.gmtime(win[-1] / NS))} UTC,"
+                              f" highest el {math.degrees(float(el[k])):.0f} deg"}
+
+    def _notify(self) -> None:
+        """ntfy: NEO alerts at notify.neo_level or above that are not known to be invisible from
+        here, transient alerts, conjunctions if configured."""
+        cfg = self.settings.notify
+        lvl = neo.RANK.get(cfg.neo_level, neo.RANK["impact"])
+        out = [a for a in self._neo_alerts if neo.RANK.get(a["priority"], 0) >= lvl and a.get("visible") is not False]
+        if cfg.transients:
+            out += self._transient_alerts
+        if cfg.conjunctions:
+            out += self._conj_alerts
+        self.notifier.send(out)
 
     def _neo_alert_msg(self) -> dict:
-        """The alert banner's list: NEO alerts, then SOCRATES conjunction alerts."""
-        return {"type": "neo_alerts", "level": self.settings.neo.alert_level, "alerts": self._neo_alerts + self._conj_alerts}
+        """The alert banner's list: NEO, transient and SOCRATES conjunction alerts, highest
+        priority first."""
+        al = sorted(self._neo_alerts + self._transient_alerts + self._conj_alerts,
+                    key=lambda a: -neo.RANK.get(a.get("priority"), neo.RANK["high"]))
+        return {"type": "neo_alerts", "level": self.settings.neo.alert_level, "alerts": al}
+
+    # -- transients (transients.py) ------------------------------------------------------------
+    def transient_alerts_now(self, now_ns: int | None = None) -> list[dict]:
+        now = now_ns or time.time_ns()
+        night = self._tonight_night(now)
+        mask = self.settings.tracking.horizon_min_el_deg
+        cfg = self.settings.transients
+        return (transients.supernova_alerts(self.transients.supernovae, cfg, night, mask, now)
+                + self.transients.gw_alerts(night, mask, now))
+
+    def _transient_loop(self) -> None:
+        """Background: GraceDB every gw_poll_min, the supernova list every sn_poll_min."""
+        cfg = self.settings.transients
+        while not self._conj_stop.is_set():
+            now = time.time_ns()
+            try:
+                self.transients.refresh_gw(now)
+            except Exception as e:  # noqa: BLE001 - offline: keep what we have
+                log.warning("GraceDB: %s", e)
+            if time.time() - self.transients.sn_t > cfg.sn_poll_min * 60:
+                try:
+                    self.transients.refresh_supernovae()
+                except Exception as e:  # noqa: BLE001
+                    log.warning("supernova list: %s", e)
+                    self.transients.sn_t = time.time() - cfg.sn_poll_min * 60 + 600  # retry in 10 min
+            try:
+                al = self.transient_alerts_now(now)
+            except Exception:  # noqa: BLE001
+                log.exception("transient alerts failed")
+                al = self._transient_alerts
+            if al != self._transient_alerts:
+                self._transient_alerts = al
+                if self.loop:
+                    self.loop.call_soon_threadsafe(self._broadcast, self._neo_alert_msg())
+            self._notify()
+            self._conj_stop.wait(max(60.0, cfg.gw_poll_min * 60))
 
     # -- SOCRATES conjunction alerts -------------------------------------------------------------
     def conj_alerts_now(self, now_ns: int | None = None) -> list[dict]:
@@ -1308,6 +1470,7 @@ class Gateway:
                 self._conj_alerts = al
                 if self.loop:
                     self.loop.call_soon_threadsafe(self._broadcast, self._neo_alert_msg())
+                self._notify()
             self._conj_stop.wait(max(60.0, cfg.check_min * 60))
 
     def _neo_event(self, key: str) -> dict:
@@ -1856,7 +2019,7 @@ class Gateway:
             await asyncio.sleep(0.1)  # 10 Hz to browsers
             if self._latest_tel is not None and self.clients:
                 try:
-                    self._broadcast(self._telemetry_msg(self._latest_tel))
+                    self._broadcast(self._telemetry_msg(self._latest_tel), "telemetry")
                 except Exception:  # noqa: BLE001
                     log.exception("telemetry conversion failed")
 
@@ -1929,6 +2092,9 @@ class Gateway:
             self.neo.start()
         if self.settings.socrates.alert and self.settings.site is not None:
             threading.Thread(target=self._conj_alert_loop, daemon=True, name="socrates-alerts").start()
+        if self.settings.transients.enabled and self.settings.site is not None:
+            threading.Thread(target=self._transient_loop, daemon=True, name="transient-alerts").start()
+        log.info("push notifications: %s", self.notifier.note)
         self._runner = web.AppRunner(self.make_app())
         await self._runner.setup()
         site = web.TCPSite(self._runner, self.host, self.port)
@@ -1940,7 +2106,8 @@ class Gateway:
         self.neo.stop()
         self._conj_stop.set()
         self._pool.shutdown(wait=False, cancel_futures=True)
-        for ws in list(self.clients):
+        for ws, c in list(self.clients.items()):
+            c.close()
             await ws.close()
         if self._runner:
             await self._runner.cleanup()

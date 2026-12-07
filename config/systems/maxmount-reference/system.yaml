@@ -285,13 +285,46 @@ socrates:
 neo:
   enabled: true
   poll_s: 600            # feed refresh
-  alert_level: high      # banner + sound for: critical | high | medium
+  alert_level: high      # banner + sound for: impact | critical | high | medium
   close_ld: 1.0          # close approach within this many lunar distances: high
   near_ld: 10.0          # ... within this: medium
   cad_days: 30           # close approaches listed this far ahead
   alert_days: 7          # ... alert when at most this far ahead
   sentry_ps_min: -6.0    # Sentry objects listed from this Palermo value up
   sentry_ps_high: -3.0   # ... high priority from here (Torino >= 1: critical)
+  impact_prob: 0.5       # "impact": this fraction of Scout's sampled orbits hit the Earth or the Moon,
+                         # Sentry IP >= 0.99 or Torino >= 8, or a lunar approach inside the Moon
+  moon_possible_prob: 0.01  # ... "critical" (possible lunar impact) from this fraction up
+  impact_check_ld: 1.5   # Scout objects within this (or rated >= 1): orbits checked vs Earth and Moon
+
+# Transient alerts (gateway transients.py), when up in tonight's dark hours above the horizon
+# mask: very bright supernovae (Rochester "Latest Supernovae" active list) and neutron-star
+# mergers from the gravitational-wave detectors (GraceDB public alerts; the sky map's
+# probability above the mask at the best dark moment). Only global lists are fetched.
+transients:
+  enabled: true
+  sn_poll_min: 180
+  sn_max_mag: 12.5       # supernovae this bright or brighter
+  sn_recent_days: 10     # ... reported within this many days
+  gw_poll_min: 2
+  gw_days: 3             # mergers this recent
+  gw_max_far_hz: 3.9e-7  # significant: at most one false alarm a month
+  gw_min_ns_prob: 0.5    # P(BNS) + P(NSBH)
+  gw_max_dist_mpc: 200   # a kilonova at 200 Mpc peaks near 20.5 mag
+  gw_min_visible: 0.1    # sky-map probability up at the best dark moment
+
+# Push notifications through ntfy (gateway notify.py) for when no browser is open: NEO alerts
+# at neo_level or above that the site can see, transient alerts, conjunctions if set. The topic
+# is a secret: put it in MM_NTFY_TOPIC or the topic_file (not in this file), and subscribe to it
+# in the ntfy app. Messages carry the alert, never the site.
+notify:
+  enabled: true
+  server: https://ntfy.sh
+  topic_file: ~/.config/maxmount/ntfy-topic
+  token_file: ~/.config/maxmount/ntfy-token   # optional access token
+  neo_level: impact      # impact | critical | high
+  transients: true
+  conjunctions: false
 
 # Measure & report (NEOs screen): the header of ADES reports for the Minor Planet Center and
 # the frames' timing. Reports are files on the Pi (<data_dir>/reports/); nothing is submitted.

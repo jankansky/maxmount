@@ -301,6 +301,39 @@ class SocratesSettings:
 
 
 @dataclass
+class TransientSettings:
+    """Transient alerts (gateway, transients.py; system file transients:): very bright
+    supernovae (the Rochester active list, every sn_poll_min) and neutron-star mergers from
+    GraceDB (every gw_poll_min), when up in tonight's dark hours above the horizon mask."""
+    enabled: bool = True
+    sn_poll_min: float = 180.0
+    sn_max_mag: float = 12.5          # supernovae at this magnitude or brighter
+    sn_recent_days: float = 10.0      # ... last reported within this many days
+    gw_poll_min: float = 2.0
+    gw_days: float = 3.0              # mergers this recent
+    gw_max_far_hz: float = 3.9e-7     # significant: false-alarm rate at most once a month
+    gw_min_ns_prob: float = 0.5       # P(BNS) + P(NSBH)
+    gw_max_dist_mpc: float = 200.0    # a kilonova at 200 Mpc peaks near 20.5 mag
+    gw_min_visible: float = 0.1       # sky-map probability above the mask at the best dark moment
+
+
+@dataclass
+class NotifySettings:
+    """Push notifications through ntfy (gateway, notify.py; system file notify:). The topic is
+    a secret and stays out of the system file: the MM_NTFY_TOPIC environment variable or the
+    file topic_file (one line). Sent: NEO alerts at neo_level or above that are visible from the
+    site, transient alerts, and (if conjunctions) SOCRATES conjunction alerts. The message holds
+    the object, the alert's reasons and times, never the site."""
+    enabled: bool = True
+    server: str = "https://ntfy.sh"
+    topic_file: str = "~/.config/maxmount/ntfy-topic"
+    token_file: str = "~/.config/maxmount/ntfy-token"   # optional: access token (self-hosted, reserved topics)
+    neo_level: str = "impact"         # impact | critical | high
+    transients: bool = True
+    conjunctions: bool = False
+
+
+@dataclass
 class NeoSettings:
     """Near-Earth object alerts (gateway, neo.py): the MPC NEO Confirmation Page, JPL Scout
     (hazard assessment of NEOCP objects), JPL close approaches (CAD) and JPL Sentry (impact
@@ -308,13 +341,19 @@ class NeoSettings:
     site never leaves the Pi (ephemerides are geocentric; parallax is applied locally)."""
     enabled: bool = True
     poll_s: float = 600.0
-    alert_level: str = "high"      # GUI alert for events at this priority or above: critical | high | medium
+    alert_level: str = "high"      # GUI alert for events at this priority or above: impact | critical | high | medium
     close_ld: float = 1.0          # a close approach within this (lunar distances) is high priority
     near_ld: float = 10.0          # ... within this, medium
     cad_days: float = 30.0         # close approaches listed this far ahead
     alert_days: float = 7.0        # close approaches alert when at most this far ahead
     sentry_ps_min: float = -6.0    # Sentry objects listed from this Palermo scale value up
     sentry_ps_high: float = -3.0   # ... high priority from this value up (Torino >= 1: critical)
+    impact_prob: float = 0.5       # "impact": this fraction of Scout's sampled orbits hit the Earth or
+                                   # the Moon, a Sentry impact probability >= 0.99 or Torino >= 8, or a
+                                   # JPL lunar close approach nominally inside the Moon
+    moon_possible_prob: float = 0.01  # ... "critical" (possible lunar impact) from this fraction up
+    impact_check_ld: float = 1.5   # Scout objects passing within this (or rated >= 1) get their
+                                   # sampled orbits checked against the Earth and the Moon
 
 
 @dataclass
@@ -459,6 +498,8 @@ class SystemSettings:
     adsb: AdsbSettings = field(default_factory=AdsbSettings)
     neo: NeoSettings = field(default_factory=NeoSettings)
     socrates: SocratesSettings = field(default_factory=SocratesSettings)
+    transients: TransientSettings = field(default_factory=TransientSettings)
+    notify: NotifySettings = field(default_factory=NotifySettings)
     reporting: ReportingSettings = field(default_factory=ReportingSettings)
     acquire: AcquireSettings = field(default_factory=AcquireSettings)
     imaging: ImagingSettings = field(default_factory=ImagingSettings)
@@ -661,6 +702,8 @@ def load_system(path: str | Path) -> SystemSettings:
                              for k, v in (doc.get("adsb") or {}).items() if k in AdsbSettings.__dataclass_fields__}),
         neo=_typed(NeoSettings, doc.get("neo") or {}, "neo"),
         socrates=_typed(SocratesSettings, doc.get("socrates") or {}, "socrates"),
+        transients=_typed(TransientSettings, doc.get("transients") or {}, "transients"),
+        notify=_typed(NotifySettings, doc.get("notify") or {}, "notify"),
         reporting=_typed(ReportingSettings, doc.get("reporting") or {}, "reporting"),
         acquire=_typed(AcquireSettings, doc.get("acquire") or {}, "acquire"),
     )

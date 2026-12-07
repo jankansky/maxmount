@@ -15,7 +15,13 @@ Sources (all public, polled by the gateway every neo.poll_s):
               100 years (impact probability, Palermo and Torino scales).
 
 Priority (NeoSettings thresholds):
-  critical  Scout impact rating >= 2; Sentry Torino >= 1
+  impact    a certain or likely impact on the Earth or the Moon: at least impact_prob of Scout's
+            sampled orbits hit (checked here for objects rated >= 1 or passing within
+            impact_check_ld: Scout's own flag for the Earth, straight segments between the
+            table's times against ERFA's Moon for the Moon); Sentry impact probability >= 0.99 or
+            Torino >= 8; a JPL lunar close approach (CAD, body Moon) nominally inside the Moon
+  critical  Scout impact rating >= 2; Sentry Torino >= 1; at least moon_possible_prob of the
+            orbits hit the Moon; a lunar approach whose 3-sigma minimum is inside the Moon
   high      Scout impact rating 1; a close approach within close_ld (Scout or CAD); Sentry
             Palermo >= sentry_ps_high
   medium    a close approach within near_ld; Scout "possibly geocentric" score >= 50
@@ -60,9 +66,11 @@ NEOCP_URL = "https://www.minorplanetcenter.net/iau/NEO/neocp.txt"
 SCOUT_URL = "https://ssd-api.jpl.nasa.gov/scout.api"
 CAD_URL = "https://ssd-api.jpl.nasa.gov/cad.api"
 SENTRY_URL = "https://ssd-api.jpl.nasa.gov/sentry.api"
+R_MOON_KM = 1737.4
+R_EARTH_KM = 6378.137
 HORIZONS_URL = "https://ssd.jpl.nasa.gov/api/horizons.api"
 
-LEVELS = ("low", "medium", "high", "critical")
+LEVELS = ("low", "medium", "high", "critical", "impact")
 RANK = {k: i for i, k in enumerate(LEVELS)}
 SCOUT_RATING = {0: "negligible", 1: "small", 2: "modest", 3: "moderate", 4: "elevated"}
 
@@ -178,8 +186,11 @@ def _diameter_m(h: float | None) -> str:
     return f"{lo:.0f}-{hi:.0f} m" if hi < 2000 else f"{lo / 1000:.1f}-{hi / 1000:.1f} km"
 
 
-def events(cfg: NeoSettings, neocp: list[dict], scout: list[dict], cad: list[dict], sentry: list[dict], now_ns: int) -> list[dict]:
-    """One row per object and kind, with priority, reasons and the numbers to judge it by."""
+def events(cfg: NeoSettings, neocp: list[dict], scout: list[dict], cad: list[dict], sentry: list[dict], now_ns: int,
+           cad_moon: list[dict] | None = None, impacts: dict | None = None) -> list[dict]:
+    """One row per object and kind, with priority, reasons and the numbers to judge it by.
+    impacts: des -> scout_impacts() result for the NEOCP objects checked against Earth and Moon."""
+    impacts = impacts or {}
     rows = []
     sc = {r["des"]: r for r in scout}
     seen = set()
@@ -217,6 +228,18 @@ def events(cfg: NeoSettings, neocp: list[dict], scout: list[dict], cad: list[dic
         if e.get("geo_score", 0) >= 50:
             level = max(level, "medium", key=RANK.get)
             e["reasons"].append(f"{e['geo_score']:.0f}% geocentric orbits (artificial?)")
+        im = impacts.get(des)
+        if im:
+            e["impact"] = {k: im[k] for k in ("earth", "moon", "earth_t_ns", "moon_t_ns", "n_orbits")}
+            for body, frac, t in (("Earth", im["earth"], im["earth_t_ns"]), ("Moon", im["moon"], im["moon_t_ns"])):
+                when = f" around {time.strftime('%Y-%m-%d %H:%M', time.gmtime(t / NS))} UTC" if t else ""
+                if frac >= cfg.impact_prob:
+                    level = "impact"
+                    e["reasons"].insert(0, f"{body} IMPACT: {frac * 100:.0f}% of {im['n_orbits']} Scout orbits hit{when}")
+                    e["time_ns"] = e["time_ns"] or t
+                elif frac > 0 and (body == "Earth" or frac >= cfg.moon_possible_prob):
+                    level = max(level, "critical", key=RANK.get)
+                    e["reasons"].append(f"possible {body} impact: {frac * 100:.0f}% of the Scout orbits{when}")
         if not e["reasons"]:
             e["reasons"].append(f"NEO score {e.get('neo_score', 0):.0f}")
         e["priority"] = level
@@ -233,15 +256,29 @@ def events(cfg: NeoSettings, neocp: list[dict], scout: list[dict], cad: list[dic
              "t_sigma": c["t_sigma"], "current": -0.25 <= days <= cfg.alert_days, "priority": level,
              "reasons": [f"passes {d:.2f} LD from Earth" + (f" (±{(c['dist_max_ld'] - c['dist_min_ld']) / 2:.2f})" if c["dist_max_ld"] - c["dist_min_ld"] > 0.01 * d else "")]}
         rows.append(e)
+    for c in cad_moon or []:
+        if c["time_ns"] < now_ns - 6 * 3600 * NS:
+            continue
+        d_km, dmin_km = c["dist_ld"] * LD_KM, c["dist_min_ld"] * LD_KM
+        if dmin_km > R_MOON_KM:
+            continue
+        level = "impact" if d_km <= R_MOON_KM else "critical"
+        rows.append({"key": f"cadmoon:{c['des']}:{c['time_ns'] // (3600 * NS)}", "des": c["des"], "kind": "lunar impact",
+                     "source": "JPL CAD (Moon)", "ephem": "horizons", "time_ns": c["time_ns"], "moon_dist_km": d_km,
+                     "moon_dist_min_km": dmin_km, "v_rel_km_s": c["v_rel_km_s"], "h": c["h"], "t_sigma": c["t_sigma"],
+                     "current": (c["time_ns"] - now_ns) / 86400 / NS <= cfg.alert_days, "priority": level,
+                     "reasons": [("Moon IMPACT: nominal path" if level == "impact" else "possible Moon impact: 3-sigma path")
+                                 + f" {(d_km if level == 'impact' else dmin_km):.0f} km from the Moon's centre (radius {R_MOON_KM:.0f} km)"]})
     for s in sentry:
         if s["ps_max"] < cfg.sentry_ps_min and s["ts_max"] < 1:
             continue
-        level = "critical" if s["ts_max"] >= 1 else "high" if s["ps_max"] >= cfg.sentry_ps_high else "low"
+        level = ("impact" if s["ip"] >= 0.99 or s["ts_max"] >= 8 else "critical" if s["ts_max"] >= 1
+                 else "high" if s["ps_max"] >= cfg.sentry_ps_high else "low")
         rows.append({
             "key": f"sentry:{s['des']}", "des": s["des"], "kind": "impact risk", "source": "JPL Sentry", "ephem": "horizons",
             "time_ns": None, "ip": s["ip"], "ps_max": s["ps_max"], "ts_max": s["ts_max"], "impact_years": s["range"],
             "n_imp": s["n_imp"], "h": s["h"], "diameter_km": s["diameter_km"], "v_inf_km_s": s["v_inf_km_s"],
-            "last_obs": s["last_obs"], "current": s["ts_max"] >= 1, "priority": level,
+            "last_obs": s["last_obs"], "current": s["ts_max"] >= 1 or level == "impact", "priority": level,
             "reasons": [f"impact probability {s['ip']:.1e} in {s['range']}" + (f", Torino {s['ts_max']}" if s["ts_max"] else "")
                         + f", Palermo {s['ps_max']:.2f}"]})
     for e in rows:
@@ -347,6 +384,88 @@ def scout_vectors(des: str, t0_ns: int, t1_ns: int, step_min: int, n_orbits: int
     return np.array(ts, dtype=np.int64), np.array(xyz), note, np.array(unc, dtype=float), max(imp)
 
 
+def scout_impacts(des: str, t0_ns: int, t1_ns: int, n_orbits: int = 100, fetch=_http) -> dict:
+    """Of JPL Scout's sampled orbits for a NEOCP object between t0 and t1: the fraction that hit
+    the Earth (Scout's impact flag, or a path through the Earth's radius) and the fraction that
+    pass within the Moon's radius of its centre (straight segments between the table's times,
+    relative to ERFA's Moon), with the median impact times; and the path of the orbit nearest
+    the median sky position (t_ns, xyz_km), for visibility."""
+    from .skyframe import geocentric
+
+    step = max(5, math.ceil((t1_ns - t0_ns) / NS / 60 / 450))  # Scout: at most 500 records
+    fmt = lambda t: time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t / NS))  # noqa: E731
+    params = {"tdes": des, "eph-start": fmt(t0_ns), "eph-stop": fmt(t1_ns), "eph-step": f"{step}m",
+              "obs-code": "500", "ranges": "true", "orbits": "true", "n-orbits": str(n_orbits)}
+    doc = json.loads(fetch(SCOUT_URL, params, 300))
+    if doc.get("error") or not doc.get("eph"):
+        raise RuntimeError(f"Scout: {doc.get('error') or doc.get('message') or 'no ephemeris'}")
+    fields = doc.get("data-fields") or []
+    ix = {k: fields.index(k) for k in ("ra", "dec", "re", "imp") if k in fields}
+    if len(ix) < 4:
+        raise RuntimeError(f"Scout: unexpected ephemeris fields {fields}")
+    i_orb = fields.index("idx") if "idx" in fields else len(fields)
+    times, tabs, meds = [], [], []
+    for e in doc["eph"]:
+        times.append(int(_timegm(time.strptime(e["time"], "%Y-%m-%d %H:%M:%S")) * NS))
+        rows = {}
+        for r in e["data"]:
+            k = int(r[i_orb]) if len(r) > i_orb else len(rows)
+            rows[k] = (float(r[ix["ra"]]), float(r[ix["dec"]]), float(r[ix["re"]]), int(r[ix["imp"]]))
+        tabs.append(rows)
+        med = e.get("median") or {}
+        meds.append((_f(med.get("ra")), _f(med.get("dec"))))
+    orbits = sorted(tabs[0])
+    n_t, n_o = len(times), len(orbits)
+    if n_t < 2 or not n_o:
+        raise RuntimeError("Scout: too few ephemeris rows")
+    pos = np.full((n_o, n_t, 3), np.nan)
+    flag = np.zeros((n_o, n_t), dtype=bool)
+    for j, rows in enumerate(tabs):
+        for i, k in enumerate(orbits):
+            if k in rows:
+                ra, dec, re_au, imp = rows[k]
+                ca, cd = math.cos(math.radians(ra)), math.cos(math.radians(dec))
+                pos[i, j] = np.array([cd * ca, cd * math.sin(math.radians(ra)), math.sin(math.radians(dec))]) * re_au * AU_KM
+                flag[i, j] = bool(imp)
+    t = np.array(times, dtype=np.int64)
+
+    def first_hit(rel, radius):
+        """Per orbit: the time its path first comes within radius of the origin, or None."""
+        d0, v = rel[:, :-1], rel[:, 1:] - rel[:, :-1]
+        vv = np.maximum(np.sum(v * v, axis=-1), 1e-9)
+        s = np.clip(-np.sum(d0 * v, axis=-1) / vv, 0.0, 1.0)
+        dmin = np.linalg.norm(d0 + s[..., None] * v, axis=-1)
+        hit = np.nan_to_num(dmin, nan=np.inf) <= radius
+        out = []
+        for i in range(rel.shape[0]):
+            js = np.nonzero(hit[i])[0]
+            out.append(None if not len(js) else int(t[js[0]] + s[i, js[0]] * (t[js[0] + 1] - t[js[0]])))
+        return out
+
+    moon = geocentric("moon", t) * AU_KM
+    t_moon = first_hit(pos - moon[None], R_MOON_KM)
+    t_earth = first_hit(pos, R_EARTH_KM)
+    for i in range(n_o):
+        if flag[i].any() and t_earth[i] is None:
+            t_earth[i] = int(t[int(np.argmax(flag[i]))])
+    # An orbit that hits the Moon first does not go on to hit the Earth, and the other way round.
+    e_hit = [te for te, tm in zip(t_earth, t_moon) if te is not None and (tm is None or te < tm)]
+    m_hit = [tm for te, tm in zip(t_earth, t_moon) if tm is not None and (te is None or tm < te)]
+    mra, mdec = meds[0]
+    if mra is not None:
+        def sep(k):
+            ra, dec = tabs[0][k][0], tabs[0][k][1]
+            return -(math.sin(math.radians(dec)) * math.sin(math.radians(mdec))
+                     + math.cos(math.radians(dec)) * math.cos(math.radians(mdec)) * math.cos(math.radians(ra - mra)))
+        pick = orbits.index(min(orbits, key=sep))
+    else:
+        pick = 0
+    ok = ~np.isnan(pos[pick, :, 0])
+    return {"earth": len(e_hit) / n_o, "moon": len(m_hit) / n_o, "n_orbits": n_o,
+            "earth_t_ns": int(np.median(e_hit)) if e_hit else None, "moon_t_ns": int(np.median(m_hit)) if m_hit else None,
+            "t_ns": t[ok], "xyz_km": pos[pick][ok]}
+
+
 @dataclass
 class Ephem:
     t_ns: np.ndarray
@@ -376,7 +495,8 @@ class NeoFeeds:
         self.on_update = on_update
         base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
         self.dir = Path(cache_dir) if cache_dir else base / "maxmount" / "neo"
-        self.data: dict[str, list[dict]] = {"neocp": [], "scout": [], "cad": [], "sentry": []}
+        self.data: dict[str, list[dict]] = {"neocp": [], "scout": [], "cad": [], "cad_moon": [], "sentry": []}
+        self.impacts: dict[str, dict] = {}  # des -> scout_impacts(), for Scout's lastRun in "updated"
         self.status: dict[str, dict] = {}
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
@@ -388,10 +508,13 @@ class NeoFeeds:
     def _sources(self):
         cad = {"dist-max": f"{max(self.cfg.near_ld / AU_LD, 0.05):.4f}", "date-min": "now",
                "date-max": f"+{int(self.cfg.cad_days)}", "sort": "date", "diameter": "false"}
+        cad_moon = {"body": "Moon", "dist-max": "0.0005", "date-min": "now", "date-max": f"+{int(self.cfg.cad_days)}",
+                    "sort": "date", "diameter": "false"}  # within ~75,000 km of the Moon
         return {
             "neocp": (NEOCP_URL, None, parse_neocp, False),
             "scout": (SCOUT_URL, None, parse_scout, True),
             "cad": (CAD_URL, cad, parse_cad, True),
+            "cad_moon": (CAD_URL, cad_moon, parse_cad, True),
             "sentry": (SENTRY_URL, None, parse_sentry, True),
         }
 
@@ -421,8 +544,36 @@ class NeoFeeds:
                 with self._lock:
                     old = self.status.get(name, {})
                     self.status[name] = {**old, "ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
+        self._check_impacts()
         if self.on_update:
             self.on_update()
+
+    def _check_impacts(self, now_ns: int | None = None) -> None:
+        """Scout objects rated >= 1 or passing within impact_check_ld: their sampled orbits
+        against the Earth and the Moon over the next 3 days, again whenever Scout reruns."""
+        now = now_ns or time.time_ns()
+        with self._lock:
+            scout = list(self.data["scout"])
+        live = set()
+        for r in scout:
+            if not (r["rating"] >= 1 or (r.get("ca_ld") is not None and r["ca_ld"] <= self.cfg.impact_check_ld)):
+                continue
+            live.add(r["des"])
+            old = self.impacts.get(r["des"])
+            if old and old.get("updated") == r.get("updated"):
+                continue
+            try:
+                im = scout_impacts(r["des"], now - 10 * 60 * NS, now + 3 * 86400 * NS, fetch=self.fetch)
+                im["updated"] = r.get("updated")
+                with self._lock:
+                    self.impacts[r["des"]] = im
+                log.info("Scout orbits of %s: Earth %.2f, Moon %.2f", r["des"], im["earth"], im["moon"])
+            except Exception as e:  # noqa: BLE001 - keep the previous result, try again next poll
+                log.warning("Scout impact check %s: %s", r["des"], e)
+        with self._lock:
+            for des in list(self.impacts):
+                if des not in live:
+                    del self.impacts[des]
 
     def start(self) -> None:
         def loop():
@@ -438,7 +589,8 @@ class NeoFeeds:
     def events(self, now_ns: int | None = None) -> list[dict]:
         with self._lock:
             d = {k: list(v) for k, v in self.data.items()}
-        return events(self.cfg, d["neocp"], d["scout"], d["cad"], d["sentry"], now_ns or time.time_ns())
+            imp = dict(self.impacts)
+        return events(self.cfg, d["neocp"], d["scout"], d["cad"], d["sentry"], now_ns or time.time_ns(), d["cad_moon"], imp)
 
     def alerts(self) -> list[dict]:
         return alerts(self.cfg, self.events())

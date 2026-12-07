@@ -283,9 +283,11 @@ canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block;
 .prio.medium { color: var(--text); }
 .prio.high { background: var(--warn-bg); color: var(--warn); }
 .prio.critical { background: var(--stop); color: var(--stop-text); }
+.prio.impact { background: var(--stop); color: var(--stop-text); font-weight: 700; outline: 2px solid var(--text); }
 .neo-alert { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 14px; font-size: 13px;
   background: var(--warn-bg); color: var(--warn); border-bottom: 1px solid var(--warn); }
 .neo-alert.critical { background: var(--stop); color: var(--stop-text); animation: neo-pulse 1.6s ease-in-out 4; }
+.neo-alert.impact { background: var(--stop); color: var(--stop-text); font-weight: 600; animation: neo-pulse 1s ease-in-out infinite; }
 .neo-alert .grow { flex: 1; }
 .neo-alert .btn { min-height: 28px; }
 @keyframes neo-pulse { 50% { filter: brightness(1.35); } }

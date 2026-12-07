@@ -41,8 +41,14 @@ def test_priorities_and_alerts(settings):
     al = f.alerts()
     assert {a["des"] for a in al} == {"TST0001", "2099 ZZ"}
     assert {a["key"] for a in al} == {"neocp:TST0001@critical", f"{ev['2099 ZZ']['key']}@high"}
-    # Only global lists went out: no coordinates in any request.
-    assert all(not any(k in (p or {}) for k in ("lat", "lon", "obs-code", "SITE_COORD")) for _u, p in calls)
+    # Only global lists went out: no coordinates in any request (Scout's sampled orbits for the
+    # impact check are geocentric: observatory code 500).
+    assert all(not any(k in (p or {}) for k in ("lat", "lon", "SITE_COORD")) and (p or {}).get("obs-code", "500") == "500"
+               for _u, p in calls)
+    # TST0001's sampled orbits were checked: one of the three is flagged as hitting the Earth.
+    im = ev["TST0001"]["impact"]
+    assert im["n_orbits"] == 3 and im["earth"] == pytest.approx(1 / 3) and im["moon"] == 0
+    assert any("possible Earth impact" in r for r in ev["TST0001"]["reasons"])
     # Alert level critical: just the possible impactor.
     f.cfg = NeoSettings(alert_level="critical")
     assert [a["des"] for a in f.alerts()] == ["TST0001"]
