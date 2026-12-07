@@ -589,7 +589,8 @@ def test_neo_alerts_and_tracking(stack):
                     await asyncio.sleep(0.1)
                 sky = rep["data"]["sky"]
                 p0 = sky["path"][0]  # each point: the sky with the Moon and the limiting V there
-                assert 12 < p0["sky_mag"] <= 22.5 and 10 < p0["limit"] < 23 and 0 <= p0["moon_illum"] <= 1
+                assert 0 < p0["sky_mag"] <= 22.5 and 5 < p0["limit"] < 23 and 0 <= p0["moon_illum"] <= 1  # daylight: a very bright sky
+                assert 0 <= p0["elong_deg"] <= 180
                 # Placed at EL when the feeds were made; the sky has turned a little since.
                 drift = (__import__("time").time_ns() - gw.neo.sample_now) / 1e9 * 15 / 3600
                 assert sky["el_deg"] == pytest.approx(neo_sample.EL, abs=0.05 + drift) and sky["up"]

@@ -355,3 +355,4 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .tonight.ok { color: var(--ok, #5cb85c); font-weight: 600; }
 .tonight.warn { color: var(--warn, #d0a040); }
 .tonight.muted { color: var(--muted); }
+.tonight .tag-sun { font-size: 11px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--accent2); color: var(--accent2); font-weight: 500; }

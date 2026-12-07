@@ -75,4 +75,47 @@ def test_night_positions_match_erfa():
     if not up.any():
         pytest.skip("RA 10h, Dec 20 not up tonight at the simulated site")
     assert np.max(np.abs(np.degrees(el - el2)[up])) < 0.05
-    assert np.all(n.sun_el < D(neosky.DARK_SUN_DEG))
+    assert np.all(n.sun_el < D(neosky.TWILIGHT_SUN_DEG))  # the night now includes the twilights
+
+
+def test_twilight_sky():
+    """Dark sky with the Sun below -18; at the zenith ~19.4 at Sun -12 and ~13.3 at -6
+    (Patat et al. 2006); brighter low down and towards the Sun's azimuth; monotonic in the
+    Sun's elevation."""
+    dark = 21.0
+    assert neosky.twilight_sky_mag(dark, 0, D(90), 0, D(-20)) == pytest.approx(dark, abs=1e-9)
+    zen = [float(neosky.twilight_sky_mag(dark, 0, D(90), 0, D(h))) for h in (-18, -15, -12, -9, -6)]
+    assert zen[0] == pytest.approx(dark, abs=0.01) and np.all(np.diff(zen) < 0)
+    assert zen[2] == pytest.approx(19.4, abs=0.3) and zen[4] == pytest.approx(13.3, abs=0.3)
+    toward = float(neosky.twilight_sky_mag(dark, D(90), D(15), D(90), D(-10)))
+    away = float(neosky.twilight_sky_mag(dark, D(270), D(15), D(90), D(-10)))
+    high = float(neosky.twilight_sky_mag(dark, D(90), D(60), D(90), D(-10)))
+    assert toward < away and toward < high
+    assert float(neosky.solar_elongation(D(90), D(15), D(90), D(-10))) == pytest.approx(D(25))
+
+
+def test_dawn_object_gets_a_twilight_verdict():
+    """An object low in the east at dawn, close to the Sun: measurable only in twilight. The
+    verdict says so and flags the low solar elongation; a fainter one is too faint for the
+    bright sky."""
+    cfg = AcquireSettings(zp_mag=21.3, sky_mag_arcsec2=21.0)
+
+    class Dawn:  # the last hour before civil twilight; the Moon down
+        dark = True
+        t = np.arange(7, dtype=np.int64) * 600 * 10**9
+        sun_el = np.radians([-18.0, -16.0, -14.0, -12.0, -10.0, -8.0, -6.5])
+        sun_az = np.radians([100.0] * 7)
+        moon_el = np.radians([-30.0] * 7)
+        moon_az = np.zeros(7)
+        moon_phase = np.zeros(7)
+        moon_illum = np.zeros(7)
+
+        def moon_sep(self, az, el):
+            return np.radians([120.0] * 7)
+
+    az = np.radians([95.0] * 7)
+    el = np.radians([2.0, 4.0, 6.0, 8.0, 11.0, 14.0, 17.0])  # out of the 10 deg mask only from Sun -10 deg
+    r = neosky.assess(Dawn(), az, el, 14.0, 5.0, 0.57, False, cfg, 10.0)
+    assert r["verdict"] in ("good", "marginal") and r["twilight"] and r["low_elong"]
+    assert r["sky_mag"] < 19.5 and r["elong_deg"] < 40
+    assert neosky.assess(Dawn(), az, el, 19.5, 5.0, 0.57, False, cfg, 10.0)["verdict"] == "too faint"

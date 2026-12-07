@@ -1605,7 +1605,7 @@ class Gateway:
                 for i, p in enumerate(pts):
                     p.update(sky_mag=round(float(lim["sky_mag"][i]), 1), limit=round(float(lim["limit"][i]), 1),
                              moon_sep_deg=round(float(lim["moon_sep_deg"][i])), moon_el_deg=round(float(lim["moon_el_deg"][i])),
-                             moon_illum=round(float(lim["moon_illum"][i]), 2))
+                             moon_illum=round(float(lim["moon_illum"][i]), 2), elong_deg=round(float(lim["elong_deg"][i])))
             try:
                 out["tonight"] = self._tonight(ev, now, eph)
             except Exception as ex:  # noqa: BLE001

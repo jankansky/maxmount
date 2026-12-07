@@ -114,9 +114,11 @@ function darkness(u) {
   return best < -6 ? 'twilight, no dark sky' : worst >= -6 ? 'daylight' : 'daylight / twilight';
 }
 
-// Tonight (gateway neosky.py): is it worth observing from here? The best moment in tonight's
-// dark hours (Sun below -12 deg) above the mask: predicted V against the faintest V the C8 + ZWO
-// can measure there (the sky with the Moon, the object's rate, extinction).
+// Tonight (gateway neosky.py): is it worth observing from here? The best moment of tonight
+// (Sun below -6 deg: the dark hours and the twilights) above the mask: predicted V against the
+// faintest V the C8 + ZWO can measure there (the sky with the Moon and the twilight, the
+// object's rate, extinction). "twilight" marks a best moment with the Sun above -12 deg, "near
+// Sun" a solar elongation below 60 deg, where few surveys look and follow-up counts most.
 const VERDICT = {
   good: ['good', 'ok'], marginal: ['marginal', 'warn'], 'too faint': ['too faint', 'muted'], 'not up': ['not up', 'muted'],
   'no dark sky': ['no dark sky', 'muted'], 'no brightness': ['V unknown', 'muted'], pending: ['…', 'muted'],
@@ -126,12 +128,14 @@ function tonightTitle(t) {
   if (t.note && t.v == null) return t.note + (t.limit != null ? ` · limit V ${t.limit} at ${utc(t.best_ns).slice(0, 5)} UTC` : '');
   return `best ${utc(t.best_ns).slice(0, 5)} UTC: V ${t.v} against a limit of ${t.limit} (${t.margin >= 0 ? `${t.margin} mag to spare` : `${-t.margin} mag too faint`})`
     + ` · el ${t.el_deg}° · sky ${t.sky_mag} mag/″² · Moon ${Math.round(t.moon_illum_best * 100)}% lit, ${t.moon_el_deg > 0 ? `${t.moon_sep_deg}° away` : 'down'}`
+    + (t.sun_el_deg != null ? ` · Sun ${t.sun_el_deg}°${t.twilight ? ' (twilight)' : ''}, ${t.elong_deg}° from the object${t.low_elong ? ': near the Sun, few surveys reach it' : ''}` : '')
     + (t.window ? ` · measurable ${utc(t.window[0]).slice(0, 5)}–${utc(t.window[1]).slice(0, 5)} UTC` : '') + ` · from ${t.from}, ${t.rate_arcsec_min}″/min`;
 }
 function TonightBadge({ t }) {
   if (!t) return html`<span class="muted" title=${tonightTitle(t)}>—</span>`;
   const [label, cls] = VERDICT[t.verdict] || [t.verdict, 'muted'];
-  return html`<span class=${'tonight ' + cls} title=${tonightTitle(t)}>${label}${t.best_ns && (t.verdict === 'good' || t.verdict === 'marginal') ? ` ${utc(t.best_ns).slice(0, 5)}` : ''}</span>`;
+  const ok = t.verdict === 'good' || t.verdict === 'marginal';
+  return html`<span class=${'tonight ' + cls} title=${tonightTitle(t)}>${label}${t.best_ns && ok ? ` ${utc(t.best_ns).slice(0, 5)}` : ''}${ok && t.twilight ? ' ☀' : ''}${ok && t.low_elong ? html` <span class="tag-sun">near Sun</span>` : ''}</span>`;
 }
 
 export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
@@ -151,6 +155,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
       ...(p.range_km ? [rangeText(p.range_km)] : []),
       ...(p.vmag != null ? [`V ≈ ${p.vmag.toFixed(1)} (from ${detail.sky.h_source === 'H' ? `H ${Number(detail.sky.h_used).toFixed(1)}` : 'its size'}; ±0.5 or more)`] : []),
       ...(p.limit != null && p.el_deg > 0 ? [`limit V ${p.limit.toFixed(1)} · sky ${p.sky_mag.toFixed(1)} mag/″²${p.moon_el_deg > 0 ? ` (Moon ${Math.round(p.moon_illum * 100)}% lit, ${p.moon_sep_deg}° away)` : ' (Moon down)'}`
+        + (p.elong_deg != null ? ` · ${p.elong_deg}° from the Sun` : '')
         + (p.vmag != null ? (p.vmag <= p.limit ? ' · measurable' : ' · too faint') : '')] : []),
       sunText(p.sun_el_deg)] })), [detail?.sky]);
   const [hover, onSkyMove, onSkyLeave, setHover] = useSkyHover(skyRef, hoverPts);
@@ -230,7 +235,7 @@ export function NeoScreen({ active, ask, send, hello, tel, focus, setFocus }) {
       <div class="tablewrap"><table>
         <thead><tr><th>Priority</th><th>Object</th><th>Kind</th><th>When</th><th title="closest approach to Earth, lunar distances (LD)">Dist</th><th>V</th>
           <th title="motion against the stars (Scout)">Rate</th><th title="1-sigma position uncertainty (Scout)">Unc.</th><th title="altitude now (rough position)">Alt</th>
-          <th title="Worth observing tonight? Predicted V against the faintest the C8 + ZWO can measure at its best moment in tonight's dark hours, with the Moon. Hover for details.">Tonight</th><th>Why</th></tr></thead>
+          <th title="Worth observing tonight? Predicted V against the faintest the C8 + ZWO can measure at its best moment tonight (Sun below −6°, the twilight sky and the Moon included). ☀: best in twilight; near Sun: under 60° from the Sun, where few surveys look. Hover for details.">Tonight</th><th>Why</th></tr></thead>
         <tbody class="mono">
           ${!shown.length && html`<tr class="empty"><td colspan="11">${list ? (obsOnly ? 'Nothing observable tonight at this priority.' : 'Nothing at this priority.') : 'Loading…'}</td></tr>`}
           ${shown.map((e) => html`<tr class=${e.key === sel ? 'selected' : ''} tabindex="0" aria-selected=${e.key === sel}
