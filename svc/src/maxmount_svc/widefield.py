@@ -36,7 +36,7 @@ from pathlib import Path
 import erfa
 import numpy as np
 
-from . import astro, boresight, darks, kinematics, platesolve, pointfit, skycat
+from . import astro, boresight, darks, gvsp, kinematics, platesolve, pointfit, skycat
 from .camera import CameraError, CameraService, Shot
 from .zwo import Recorder
 from .closedloop import CameraGeometry
@@ -668,6 +668,8 @@ class AravisBackend(_WidefieldBase):
         self._offered: set[str] = set()
         self._bayer_code = ""
         self._bufs: list = []  # frame buffers, reused by every stream
+        self._legacy = bool(cfg.legacy_gvsp)  # gvsp.LegacyStream instead of Aravis' stream
+        self._lstream: gvsp.LegacyStream | None = None
 
     def full_scale(self) -> float:
         return float((1 << self._bits) - 1)
@@ -800,6 +802,17 @@ class AravisBackend(_WidefieldBase):
         after another, so the stream is new each time; the buffers are not.)"""
         A = self.Aravis
         self.cam.set_acquisition_mode(A.AcquisitionMode.CONTINUOUS)
+        if self._legacy:
+            _x, _y, w, h = self.cam.get_region()
+            dev = self.cam.get_device()
+            try:
+                ip = gvsp.ipv4(dev.get_device_address().to_string())
+            except Exception:  # noqa: BLE001 - the configured id is the address
+                ip = gvsp.ipv4(self.cfg.camera)
+            self._lstream = gvsp.LegacyStream(dev, ip, w, h, 2 if self._bits > 8 else 1, self.cfg.legacy_stream_rate)
+            self._lstream.start()
+            self.cam.start_acquisition()
+            return
         payload = self.cam.get_payload()
         if payload != self._payload or not self._bufs:
             self._bufs = [A.Buffer.new_allocate(payload) for _ in range(self.N_BUFFERS)]
@@ -816,12 +829,32 @@ class AravisBackend(_WidefieldBase):
             except Exception:  # noqa: BLE001
                 pass
         self.stream = None  # the buffers stay (self._bufs)
+        if self._lstream is not None:
+            self._dropped += self._lstream.dropped
+            self._lstream.stop()
+            self._lstream = None
+
+    def _switch_to_legacy(self) -> None:
+        """Aravis rejected the stream's payload (old firmware): read it with gvsp.py from now on."""
+        log.warning("widefield: %s sends a stream Aravis cannot read (payload not supported); "
+                    "switching to the built-in stream reader (set legacy_gvsp: true to start with it)", self.model)
+        self._end_video()
+        self._legacy = True
+        self._begin_video()
 
     def _pop(self, timeout_s: float, skip_bad: bool = False) -> tuple[np.ndarray, int]:
         """The next complete frame. skip_bad: incomplete buffers (one cut off when the last
         acquisition stopped comes back first from a reused stream) are put back and waited past
         until timeout_s; otherwise the first one is reported as lost."""
         A = self.Aravis
+        if self._lstream is not None:
+            try:
+                a, t_arrive = self._lstream.pop(timeout_s)
+            except TimeoutError as e:
+                raise CameraError(str(e)) from None
+            if self._bits not in (8, 16):
+                a = gvsp.repair(a, self._bits)
+            return a, t_arrive - int(self.exposure_s() * NS / 2) - int(self.cfg.latency_ms * 1e6)
         end = time.monotonic() + timeout_s
         while True:
             left = end - time.monotonic()
@@ -832,6 +865,9 @@ class AravisBackend(_WidefieldBase):
                 break
             status = buf.get_status().value_nick
             self.stream.push_buffer(buf)
+            if status == "payload-not-supported" and not self._legacy:
+                self._switch_to_legacy()
+                return self._pop(max(end - time.monotonic(), 0.0) + self.exposure_s() + 3.0)
             if not skip_bad:
                 self._dropped += 1
                 raise CameraError(f"frame lost ({status})")

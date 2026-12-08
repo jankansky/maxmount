@@ -224,6 +224,7 @@ cameras:
     exposure_ms: 500
     gain: 10                  # dB
     packet_size: 0            # GigE packet size; 0 = negotiate (8192+ with jumbo frames on eth1)
+    legacy_gvsp: true         # GS1380 firmware 1.42: Aravis rejects its stream; read it here (gvsp.py)
     solver: builtin           # builtin (numpy, catalogue to mag 8) | astap (astap_cli + a star database)
     astap_path: astap_cli
     search_radius_deg: 5      # how far from the mount's position a solve looks
