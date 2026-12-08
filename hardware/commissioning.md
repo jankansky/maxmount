@@ -411,9 +411,11 @@ the CAN setup had 0). The drive releases the brake from the CiA 402 Switch On co
 applies it when the power stage turns off, after the apply delay, so az is still held while the
 brake closes. mount-rt (`axes[].brake: {release_ms: 100}`) waits that long after Operation
 Enabled before moving.
-- **Wiring:** OUT0 is a 0.5 A sinking (NPN) output, 5–36 V. Check the ADRT brake coil's
-  current on its label: above 0.5 A, switch it through a relay. Fit a flyback diode across the
-  coil. The brake must be released with the coil energised (fail-safe), so the brake holds when
+- **Wiring:** OUT0 (J7-15) is a 0.5 A sinking (NPN) output, 5–36 V. The ADRT150's brake takes
+  24 V, 615 mA (ADRT manual §3.3), so OUT0 switches a relay (24 V coil, contacts ≥ 2 A DC) and
+  the relay feeds the brake: Brake + is pin 25 and Brake − pin 13 of the ADRT's 25-pin feedback
+  connector (Table 3-3), not the motor connector. Fit flyback diodes across the relay coil and
+  the brake coil. The brake must be released with the coil energised (fail-safe), so the brake holds when
   the drive or its 24 V is off.
 - **Check on the drive first:** BRAKECFG's bits and the delays' units are not documented (the
   values are EasyMotion's for the CAN setup, and the delays are assumed in ms). With the motor

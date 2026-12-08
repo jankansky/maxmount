@@ -211,8 +211,9 @@ cameras:
   # (apt install gir1.2-aravis-0.8 python3-gi; arv-tool-0.8 lists cameras). It plate-solves
   # for the pointing model. Allied Vision Prosilica GS1380: Sony ICX285 CCD, mono, global shutter
   # (one exposure time for the whole frame), 1360 x 1024, 6.45 um; Mono8 / Mono12 over GigE Vision.
-  # With a 35 mm C-mount lens: 14.3 x 10.8 deg, 38"/px, ~150 catalogue stars (mag <= 8) in the
-  # field (~50 near the galactic poles).
+  # With the Nikkor 50 mm f/1.8G (F-to-C adapter, iris held open): 10.0 x 7.6 deg, 26.6"/px,
+  # ~100 catalogue stars (mag <= 8) in the field (fewer near the galactic poles). The Fujinon
+  # HF16HA-1B (16 mm f/1.4) gives 30.6 x 23.3 deg at 83"/px.
   widefield:
     backend: aravis           # or sim: catalogue stars where the mount really points
     camera: ""                # Aravis device id from arv-tool-0.8, e.g. "Allied Vision Technologies-<serial>"; "" = first found
@@ -221,7 +222,7 @@ cameras:
     pixel_um: 6.45
     width: 1360
     height: 1024
-    focal_mm: 35              # nominal; the solver allows +-12 %: put the solved value here (arcsec/px = 206.265 * pixel_um / focal_mm)
+    focal_mm: 50              # nominal; the solver allows +-12 %: put the solved value here (arcsec/px = 206.265 * pixel_um / focal_mm)
     distortion_k1: 0          # radial distortion at the corners (0.01 = 1 %): every solve fits it and reports it; put the typical value here
     latency_ms: 0             # frame arrival after the exposure ends (readout + transfer, ~tens of ms): to measure
     exposure_ms: 500

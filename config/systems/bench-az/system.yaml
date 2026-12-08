@@ -219,7 +219,7 @@ cameras:
     pixel_um: 2.2
     width: 2592
     height: 1944
-    focal_mm: 25              # planned lens (none fitted yet); the solver allows +-12 %: put the solved value here
+    focal_mm: 8               # Tamron 004384, 8 mm f/1.4: 39 x 30 deg, 57"/px; the solver allows +-12 %: put the solved value here
     distortion_k1: 0          # radial distortion at the corners (0.01 = 1 %): every solve fits it and reports it; put the typical value here
     latency_ms: 0             # frame arrival after the exposure ends (readout + transfer, ~tens of ms): to measure
     exposure_ms: 500
