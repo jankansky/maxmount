@@ -206,28 +206,28 @@ cameras:
                               # (to be measured on the real camera)
   # widefield: the GigE finder camera with its own lens (`mount-svc widefield`), through Aravis
   # (apt install gir1.2-aravis-0.8 aravis-tools; PyGObject linked into the venv). On the bench:
-  # the Allied Vision Prosilica GS1380 (Sony ICX285 CCD, mono, global shutter, 1360 x 1024,
-  # 6.45 um, Mono8/Mono12) with the Nikkor 50 mm f/1.8G (F-to-C adapter, iris held open):
-  # 10.0 x 7.6 deg, 26.6"/px. On eth1 at 10.42.0.4 (stored in the camera; the Pi's eth1 is
-  # 10.42.0.1/24). Its firmware (1.42) sends a stream Aravis rejects: legacy_gvsp reads it here.
-  # The Imaging Source colour camera ("UBER Uber_1 (SC)", 2592 x 1944 Bayer, 2.2 um, Tamron 8 mm,
-  # ~70"/px measured on the Big Dipper, image mirrored) is at 10.42.0.3: camera "10.42.0.3",
-  # width 2592, height 1944, pixel_um 2.2, focal_mm 8 and legacy_gvsp false to use it instead.
+  # the colour GigE camera from The Imaging Source, OEM-labelled "UBER Uber_1 (SC)": 2592 x 1944,
+  # BayerGR8/16 only (the service solves on luminance and saves the raw mosaic with BAYERPAT), on
+  # eth1 at 10.42.0.3 (the Pi's eth1 is 10.42.0.1/24), Tamron 8 mm f/1.4 (~70"/px measured on the
+  # Big Dipper, image mirrored). The Allied Vision GS1380 (mono CCD, 1360 x 1024, 6.45 um, Nikkor
+  # 50 mm) is at 10.42.0.4 but its frames arrive scrambled (firmware 1.42; under investigation):
+  # camera "10.42.0.4", width 1360, height 1024, pixel_um 6.45, focal_mm 50, gain 0,
+  # packet_size 1500 and legacy_gvsp true to use it.
   widefield:
     backend: aravis           # or sim: catalogue stars where the mount really points
-    camera: "10.42.0.4"       # Aravis device id or address; "" = first found
+    camera: "10.42.0.3"       # Aravis device id or address; "" = first found
     data_dir: ~/maxmount-data # frames go to <data_dir>/widefield/<date>/, solves to <data_dir>/widefield/solves.jsonl
     liveview_fps: 2
-    pixel_um: 6.45
-    width: 1360
-    height: 1024
-    focal_mm: 50              # Nikkor 50 mm f/1.8G: nominal; the solver allows +-12 %: put the solved value here
+    pixel_um: 2.2
+    width: 2592
+    height: 1944
+    focal_mm: 8               # Tamron 004384, 8 mm f/1.4: nominal (57"/px; ~70"/px measured); the solver allows +-12 %: put the solved value here
     distortion_k1: 0          # radial distortion at the corners (0.01 = 1 %): every solve fits it and reports it; put the typical value here
     latency_ms: 0             # frame arrival after the exposure ends (readout + transfer, ~tens of ms): to measure
-    exposure_ms: 1000
-    gain: 0                   # dB
-    packet_size: 1500         # eth1 has a 1500-byte MTU
-    legacy_gvsp: true         # GS1380 firmware 1.42: Aravis rejects its stream; read it here (gvsp.py)
+    exposure_ms: 500
+    gain: 10                  # dB
+    packet_size: 0            # GigE packet size; 0 = negotiate (8192+ with jumbo frames on eth1)
+    legacy_gvsp: false        # true for the GS1380 (firmware 1.42: Aravis rejects its stream; gvsp.py reads it)
     solver: builtin           # builtin (numpy, catalogue to mag 8) | astap (astap_cli + a star database)
     astap_path: astap_cli
     search_radius_deg: 5      # how far from the mount's position a solve looks
