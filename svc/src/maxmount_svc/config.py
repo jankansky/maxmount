@@ -232,6 +232,7 @@ class WidefieldSettings:
     sim_flip: bool = False
     sim_model: dict = field(default_factory=_default_sim_model)
     sim_cloudy: bool = False          # no stars (solves fail)
+    sim_hot_pixels: bool = False      # simulator: hot pixels in sky frames too (darks always have them)
     sim_distortion_k1: float = 0.0    # the simulated lens' radial distortion (platesolve's convention)
 
     @property

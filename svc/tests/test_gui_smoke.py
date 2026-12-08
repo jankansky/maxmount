@@ -977,7 +977,7 @@ def test_neo_screen_and_alerts(gui_url, tmp_path, engine):
         page.goto(gui_url)
         banner = page.locator(".neo-alert")
         banner.wait_for(timeout=15000)
-        assert "TST0001" in banner.text_content() and "critical" in banner.text_content()
+        assert "TST0001" in banner.text_content() and "CRITICAL" in banner.text_content()
         assert "(2)" in banner.text_content()
         banner.get_by_role("button", name="Show").click()
         assert page.locator("nav button.active").text_content() == "NEOs"
@@ -991,6 +991,7 @@ def test_neo_screen_and_alerts(gui_url, tmp_path, engine):
         above = detail.locator("tr").filter(has_text="Above mask").text_content()
         assert any(w in above for w in ("dark", "twilight", "daylight")), above
         canvas = detail.locator("canvas.neo-sky")
+        canvas.scroll_into_view_if_needed()  # the details panel can push it below the viewport
         box = canvas.bounding_box()
         tip = detail.get_by_role("tooltip")
         found = False

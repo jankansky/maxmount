@@ -24,6 +24,7 @@ Backends:
 """
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -35,7 +36,7 @@ from pathlib import Path
 import erfa
 import numpy as np
 
-from . import astro, boresight, kinematics, platesolve, pointfit, skycat
+from . import astro, boresight, darks, kinematics, platesolve, pointfit, skycat
 from .camera import CameraError, CameraService, Shot
 from .zwo import Recorder
 from .closedloop import CameraGeometry
@@ -173,9 +174,33 @@ def render_sky(cfg: WidefieldSettings, site, t_ns: int, a: float, e: float, expo
                 if not len(gx) or not len(gy):
                     continue
                 e_img[ys, xs] += (f / (2 * math.pi * sigma ** 2)) * np.exp(-(gy[:, None] ** 2 + gx[None, :] ** 2) / (2 * sigma ** 2))
+    if cfg.sim_hot_pixels:
+        e_img += hot_pixels(w, h) * exposure_s
     noise = rng.standard_normal(e_img.shape, dtype=np.float32)
     noise *= np.sqrt(e_img + 3.5 ** 2)
     e_img += noise
+    adu = e_img * (0.25 * 10 ** (gain_db / 20)) + 200
+    return np.clip(adu, 0, 4095).astype(np.uint16)
+
+
+_HOT_SEED = 7
+
+
+@functools.lru_cache(maxsize=4)
+def hot_pixels(w: int, h: int) -> np.ndarray:
+    """The simulated sensor's dark current (e-/s per pixel): mostly ~0.5, a fixed set of hot
+    pixels (1 in 20,000) at 50-2000 e-/s, as an uncooled CMOS shows them. Shared: do not modify."""
+    rng = np.random.default_rng(_HOT_SEED)
+    d = np.full((h, w), 0.5, np.float32)
+    n = max(1, w * h // 20000)
+    d[rng.integers(0, h, n), rng.integers(0, w, n)] = rng.uniform(50, 2000, n).astype(np.float32)
+    return d
+
+
+def render_dark(cfg: WidefieldSettings, exposure_s: float, gain_db: float, rng: np.random.Generator) -> np.ndarray:
+    """A 12-bit frame with the lens capped: bias, dark current with its hot pixels, noise."""
+    e_img = hot_pixels(cfg.width, cfg.height) * exposure_s
+    e_img = e_img + rng.standard_normal(e_img.shape, dtype=np.float32) * np.sqrt(e_img + 3.5 ** 2)
     adu = e_img * (0.25 * 10 ** (gain_db / 20)) + 200
     return np.clip(adu, 0, 4095).astype(np.uint16)
 
@@ -213,6 +238,13 @@ class _WidefieldBase:
         self.bins: list[int] = []  # binning factors the camera offers ([]: no bin / ROI settings)
         self.v["bin"], self.v["roi"] = "1", "full"
         self._rec: Recorder | None = None
+        # Dark frames (darks.py): the library is set by the service; "dark" on: subtract the
+        # matching master from previews and solves.
+        self.dark_lib: darks.DarkLibrary | None = None
+        self.v["dark"] = "on"
+        self._dark_job: darks.DarkJob | None = None
+        self._dark_msg = ""
+        self.capped = False  # simulator: darks are taken with the lens capped
 
     @property
     def bin(self) -> int:
@@ -250,9 +282,20 @@ class _WidefieldBase:
         if self.bins:
             out += [{"name": "bin", "label": "Bin", "value": self.v["bin"], "choices": [str(b) for b in self.bins]},
                     {"name": "roi", "label": "ROI", "value": self.v["roi"], "choices": self.rois()}]
+        out.append({"name": "dark", "label": "Dark", "value": self.v["dark"], "choices": ["on", "off"]})
         return out
 
     def set(self, name: str, value: str) -> None:
+        if name == "take_darks":  # an action: N frames with the lens capped
+            self.take_darks(value)
+            return
+        if name == "dark":
+            if value not in ("on", "off"):
+                raise CameraError(f"dark: '{value}' not offered (on, off)")
+            self.v["dark"] = value
+            return
+        if self._dark_job is not None and not self._dark_job.finished.is_set():
+            raise CameraError("taking darks: wait for them to finish (or set take_darks to 0 to cancel)")
         if name in self.limits:
             try:
                 x = float(value)
@@ -301,6 +344,98 @@ class _WidefieldBase:
         if self._rec is not None:
             out.update(self._rec.status())
         return out
+
+    # -- dark frames (darks.py) ------------------------------------------------------------------
+    def dark_key(self) -> str:
+        return darks.dark_key(self.v["format"], self.bin, self.v["roi"], self.v["exposure_ms"], self.v["gain"])
+
+    def _master(self):
+        """The master dark matching the current settings: (dark, median, header) or None."""
+        if self.dark_lib is None:
+            return None
+        m = self.dark_lib.get(self.dark_key())
+        if m is None or m[0].shape != self.frame_size()[::-1]:
+            return None
+        return m
+
+    def calibrate(self, frame: np.ndarray) -> np.ndarray:
+        """The frame with the matching master dark subtracted (dark on and one exists)."""
+        if self.v["dark"] != "on":
+            return frame
+        m = self._master()
+        if m is None or m[0].shape != frame.shape[:2]:
+            return frame
+        return darks.subtract(frame, m[0], m[1], self.full_scale())
+
+    def take_darks(self, value: str) -> None:
+        """Start (n >= 3) or cancel (0) taking n darks at the current settings. The lens must be
+        capped: this camera has no shutter."""
+        try:
+            n = int(float(value))
+        except ValueError:
+            raise CameraError(f"take_darks: '{value}' is not a number") from None
+        job = self._dark_job
+        if n == 0:
+            if job is not None and not job.finished.is_set():
+                job.cancel()
+            return
+        if not 3 <= n <= 200:
+            raise CameraError("take_darks: 3 to 200 frames")
+        if job is not None and not job.finished.is_set():
+            raise CameraError("already taking darks")
+        if self.dark_lib is None:
+            raise CameraError("no dark library (data directory)")
+        if self.recording:
+            raise CameraError("stop recording before taking darks")
+        key, temp0, t0 = self.dark_key(), self._temperature, time.time()
+        settings = dict(self.v)
+        self.capped = True
+
+        def grab():
+            if dict(self.v) != settings:
+                raise CameraError("settings changed while taking darks")
+            frame, _t, _e = self.frame_after(time.time_ns(), calibrated=False)
+            return frame
+
+        def done(job):
+            self.capped = False
+            if job.error:
+                self._dark_msg = f"darks not saved: {job.error} ({job.done_frames} of {job.n} frames)"
+                return
+            temps = [t for t in (temp0, self._temperature) if math.isfinite(t)]
+            master = job.stack.master()
+            cards = [("IMAGETYP", "Master Dark"), ("EXPTIME", settings["exposure_ms"] / 1000), ("GAIN", float(settings["gain"])),
+                     ("NCOMBINE", job.n, "frames: mean without each pixel's min and max"),
+                     ("XBINNING", self.bin), ("YBINNING", self.bin), ("FORMAT", settings["format"]), ("ROI", settings["roi"]),
+                     ("DATE-OBS", time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t0))), ("INSTRUME", self.model)]
+            if temps:
+                cards.append(("CCD-TEMP", round(sum(temps) / len(temps), 1), "sensor temperature, C"))
+            try:
+                p = self.dark_lib.save(key, master, cards)
+            except OSError as e:
+                self._dark_msg = f"darks not saved: {e}"
+                return
+            hot = int(np.count_nonzero(master > np.median(master) + 10 * max(np.std(master[::4, ::4]), 1.0)))
+            self._dark_msg = f"master dark saved: {p.name} ({job.n} frames, {hot} hot pixels)"
+
+        self._dark_msg = ""
+        self._dark_job = darks.DarkJob(n, key, grab, done)
+
+    def dark_status(self) -> tuple[bool, str]:
+        """(taking darks now, a line for the GUI)."""
+        job = self._dark_job
+        if job is not None and not job.finished.is_set():
+            return True, f"taking darks {job.done_frames}/{job.n} (lens capped)"
+        m = self._master()
+        if m is None:
+            note = f"no master dark for {self.v['exposure_ms']:g} ms, {self.v['gain']:g} dB, {self.v['format']}, bin {self.bin}, {self.v['roi']}"
+        else:
+            hdr = m[2]
+            when = str(hdr.get("DATE-OBS", ""))[:16].replace("T", " ")
+            note = (("subtracting" if self.v["dark"] == "on" else "not subtracting (off)")
+                    + f" master dark of {hdr.get('NCOMBINE', '?')} frames, {when} UTC"
+                    + darks.temp_text(self._temperature, hdr.get("CCD-TEMP")))
+        return False, (self._dark_msg + " · " if self._dark_msg else "") + note
 
     # -- SER recording (raw Bayer for colour cameras) -------------------------------------------
     @property
@@ -403,25 +538,30 @@ class _WidefieldBase:
             time.sleep(0.01)
         else:
             raise CameraError("no frame from the camera")
-        return self.display(latest), self.full_scale()
+        return self.display(self.calibrate(latest)), self.full_scale()
 
-    def frame_after(self, t_ns: int, timeout_s: float | None = None) -> tuple[np.ndarray, int, float]:
-        """The first frame whose exposure starts at or after t_ns: (frame, mid-exposure ns, exposure s)."""
+    def frame_after(self, t_ns: int, timeout_s: float | None = None, calibrated: bool = True) -> tuple[np.ndarray, int, float]:
+        """The first frame whose exposure starts at or after t_ns: (frame, mid-exposure ns,
+        exposure s); calibrated: with the matching master dark subtracted (dark on)."""
+        fix = self.calibrate if calibrated else (lambda f: f)
         timeout_s = timeout_s if timeout_s is not None else 3 * self.exposure_s() + 8
         if not self._video:
             with self._cam:
                 frame, t_mid = self._snapshot()
-            return frame, t_mid, self.exposure_s()
+            return fix(frame), t_mid, self.exposure_s()
         end = time.monotonic() + timeout_s
         while time.monotonic() < end:
             with self._lock:
                 if self._latest is not None and self._latest_t - int(self._latest_exp * NS / 2) >= t_ns:
-                    return self._latest.copy(), self._latest_t, self._latest_exp
+                    frame, t_mid, exp = self._latest.copy(), self._latest_t, self._latest_exp
+                    break
             time.sleep(0.01)
-        raise CameraError("no new frame from the camera")
+        else:
+            raise CameraError("no new frame from the camera")
+        return fix(frame), t_mid, exp
 
     def capture(self, bulb_s: float, abort: threading.Event, download_raw: bool) -> Shot:
-        frame, t_mid, exp_s = self.frame_after(time.time_ns())
+        frame, t_mid, exp_s = self.frame_after(time.time_ns(), calibrated=False)  # the file stays raw
         t_start = t_mid - int(exp_s * NS / 2)
         hdr = {
             "DATE-OBS": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_start / NS)) + f".{t_start % NS // 1_000_000:03d}",
@@ -431,12 +571,14 @@ class _WidefieldBase:
         }
         if self.bayer:  # the raw mosaic is saved; debayering software reads the pattern
             hdr.update(BAYERPAT=self.bayer, XBAYROFF=0, YBAYROFF=0)
+        if self._master() is not None:  # raw on disk; this master matches it (the preview has it subtracted)
+            hdr["DARKFILE"] = self.dark_lib.path(self.dark_key()).name
         if self.bin > 1:
             hdr.update(XBINNING=self.bin, YBINNING=self.bin, XPIXSZ=self.pixel_um * self.bin, YPIXSZ=self.pixel_um * self.bin)
         h, w = frame.shape[:2]
         name = f"{self.v['format']}_{w}x{h}_{self.v['exposure_ms']:g}ms.fits"
         bits = 16 if frame.dtype == np.uint16 else 8
-        return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self.display(frame), full_scale=self.full_scale(),
+        return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self.display(self.calibrate(frame)), full_scale=self.full_scale(),
                     gain=float(self.v["gain"]), bit_depth=bits, note="widefield")
 
     # Implemented by the backends.
@@ -487,7 +629,9 @@ class WidefieldSimBackend(_WidefieldBase):
             raise CameraError("stopped")
         t_mid = t0 + int(exp * NS / 2) if self.time_scale >= 1 else (t0 + time.time_ns()) // 2
         pose = self.true_pose(t_mid)
-        if pose is None:
+        if self.capped:
+            adu = render_dark(self.cfg, exp, self.v["gain"], self._rng)
+        elif pose is None:
             adu = render_sky(self.cfg, None, t_mid, 0.0, 0.5, exp, self.v["gain"], self._rng, cloudy=True)
         else:
             adu = render_sky(self.cfg, self.site, t_mid, pose[0], pose[1], exp, self.v["gain"], self._rng,
@@ -762,6 +906,7 @@ class WidefieldService(CameraService):
         self._solving = False
         self._pmodel = PointingModel()
         self._pmodel_key = None
+        backend.dark_lib = darks.DarkLibrary(data_path(cfg) / "darks")
 
     def start(self) -> None:
         super().start()
@@ -892,6 +1037,10 @@ class WidefieldService(CameraService):
             if self._solution is not None:
                 st.solution.CopyFrom(self._solution)
             st.solving = self._solving
+        try:
+            st.dark_active, st.dark_note = self.backend.dark_status()
+        except Exception:  # noqa: BLE001 - status must not fail
+            pass
         return st
 
 

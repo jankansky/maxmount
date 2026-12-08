@@ -597,7 +597,13 @@ function WidefieldPanel({ cam, frames, send, hello }) {
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}
         onClick=${() => cmd({ liveview: !cam.liveview })}>${cam.liveview ? 'Live view on' : 'Live view'}</button>
-      ${field('exposure_ms')}${field('gain')}${field('format')}${field('bin')}${field('roi')}
+      ${field('exposure_ms')}${field('gain')}${field('format')}${field('bin')}${field('roi')}${field('dark')}
+      <button class=${'btn' + (cam.dark_active ? ' on' : '')} disabled=${!cam.connected || (busy && !cam.dark_active)}
+        title="Master dark for the current exposure, gain, format, bin and ROI: 20 frames with the lens capped (this camera has no shutter)"
+        onClick=${() => {
+          if (cam.dark_active) { cmd({ set: { name: 'take_darks', value: '0' } }); return; }
+          if (window.confirm('Cap the lens, then OK: 20 dark frames at the current exposure and gain.')) cmd({ set: { name: 'take_darks', value: '20' } });
+        }}>${cam.dark_active ? 'Cancel darks' : 'Take darks'}</button>
       <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} colour=${!!shown?.color} />
       <button class="btn" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>Capture frame</button>
       <${InspectButton} frame=${frames?.capture} />
@@ -605,6 +611,7 @@ function WidefieldPanel({ cam, frames, send, hello }) {
         title="Plate-solve the next frame: where the camera points, and the mount's pointing error">${cam.solving ? 'Solving…' : 'Solve'}</button>
     </div>
     <${RecordBar} cam=${cam} cmd=${cmd} disabled=${off} />
+    ${cam.dark_note && html`<div class=${'small mono' + (cam.dark_active ? '' : ' muted')} aria-label="Dark frames">${cam.dark_active ? html`<span class="recdot">●</span> ` : ''}Dark: ${cam.dark_note}</div>`}
     <div class="solution small mono" aria-label="Plate solution">
       ${cam.solving ? 'solving the next frame…'
         : !has ? html`<span class="muted">No solve yet.</span>`

@@ -103,6 +103,9 @@ message CameraStatus {
   double target_temp_c = 67;
   double cooler_power_pct = 68;  // NaN if unknown
   bool anti_dew = 69;
+  // Dark frames (widefield, darks.py).
+  bool dark_active = 70;        // taking darks now
+  string dark_note = 71;        // the master dark in use, or why none
   string spec_session = 63;     // its directory on the Pi
 }
 
