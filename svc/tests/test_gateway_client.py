@@ -57,3 +57,17 @@ def test_fast_link_sends_everything():
         return ws.sent
 
     assert asyncio.run(run()) == [f"tel {i}" for i in range(5)]
+
+
+def test_pass_plan_without_a_chosen_plan():
+    """A pass mount-svc found no plan for has no 'chosen' message: the plan reads 'no plan fits'
+    (it was a KeyError, which broke opening some SOCRATES conjunctions)."""
+    from types import SimpleNamespace
+
+    from maxmount_svc.gateway import Gateway
+    from maxmount_svc.proto import mpb
+
+    rep = mpb.PassesReply(ok=True, passes=[mpb.PassInfo(rise_ns=100, culmination_ns=150, set_ns=200)])
+    gw = SimpleNamespace(_svc_passes=lambda *a: rep, _add_lighting=lambda d: None)
+    ok, msg, data = Gateway._pass_plan(gw, {"name": "X", "line1": "1", "line2": "2", "rise_ns": "100", "set_ns": "200"})
+    assert ok and msg == "planned X: no plan fits" and data["pass"]["chosen"] == {}

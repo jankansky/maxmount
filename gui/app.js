@@ -1099,7 +1099,8 @@ function Conjunctions({ hello, send, status, connected, preview, setConjPreview,
   // Search when the tab is first opened and whenever a selector changes.
   useEffect(() => { if (connected && tab === 'conj') refresh(); }, [connected, tab === 'conj', hours, maxRange, lighting, maxMag, coorb]);
   // A preview that fails says why here (the map and sky view go blank).
-  const failed = (c) => (m) => setNote(`${conjName(c.name1)} × ${conjName(c.name2)}: ${m}`);
+  // Plain names here: conjName gives markup, which a template string turns into '[object Object]'.
+  const failed = (c) => (m) => setNote(`${c.name1} × ${c.name2}: ${m}`);
   const track = async (c) => {
     const d = preview?.key === conjKey(c) ? preview : await setConjPreview(c, failed(c));
     if (!d) return;

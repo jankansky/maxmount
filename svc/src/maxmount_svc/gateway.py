@@ -2018,7 +2018,9 @@ class Gateway:
         d = _msg_to_dict(p)
         d.update(name=args.get("name", ""), line1=args["line1"], line2=args["line2"], planned=True)
         self._add_lighting(d)
-        mode = d["chosen"]["mode"] or "no plan fits"
+        # chosen is a message field: left out of the dict when mount-svc found no plan for the pass.
+        d.setdefault("chosen", {})
+        mode = d["chosen"].get("mode") or "no plan fits"
         return True, f"planned {d['name']}: {mode}", {"pass": d}
 
     # -- lifecycle ------------------------------------------------------------------------------
