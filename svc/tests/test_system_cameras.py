@@ -26,4 +26,4 @@ def test_zwo_and_widefield_sections_load(tmp_path):
     s = load_system(d / "system.yaml")
     assert s.zwo.camera == "" and isinstance(s.zwo.camera, str)
     w = s.widefield
-    assert (w.backend, w.camera, w.width, w.height, w.pixel_um, w.usb_bandwidth) == ("zwo", "ASI462MC", 1936, 1096, 2.9, 40)
+    assert (w.backend, w.camera, w.width, w.height, w.pixel_um, w.usb_bandwidth) == ("zwo", "ASI224MC", 1304, 976, 3.75, 40)

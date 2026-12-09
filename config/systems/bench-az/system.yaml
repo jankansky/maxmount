@@ -206,10 +206,11 @@ cameras:
     roi_latency_frames: 2     # ROI tracking: frames still read at the old ROI position after a move
                               # (to be measured on the real camera)
   # widefield: the finder camera with its own lens (`mount-svc widefield`). On the bench: a ZWO
-  # ASI462MC over USB 3 (IMX462 colour, 1936 x 1096, 2.9 um, RGGB; the service solves on luminance
-  # and saves the raw mosaic with BAYERPAT) with the Nikkor 50 mm f/1.8G (F-to-C adapter):
-  # 6.4 x 3.6 deg, 12"/px. UV filter only so far: no IR cut yet, so stars are soft and haloed
-  # (the lens does not bring the near IR to the same focus); stopping down to ~f/2.5 helps.
+  # ASI224MC (IMX224 colour, 1304 x 976, 3.75 um, RGGB; the service solves on luminance and saves
+  # the raw mosaic with BAYERPAT) on the ASI533MM Pro's USB 2 hub, with the Nikkor 50 mm f/1.8G
+  # (F-to-C adapter): 5.6 x 4.2 deg, 15.5"/px. UV filter only, no IR cut yet: stars are soft and
+  # haloed (the lens does not focus the near IR with the visible); stopping down to ~f/2.5 helps.
+  # The ASI462MC (1936 x 1096, 2.9 um) failed: it enumerates but never delivers a frame.
   # Other finder cameras, through Aravis (apt install gir1.2-aravis-0.8; PyGObject in the venv):
   # - The Imaging Source colour GigE ("UBER Uber_1 (SC)") at 10.42.0.3 on eth1 (10.42.0.1/24):
   #   backend aravis, camera "10.42.0.3", width 2592, height 1944, pixel_um 2.2, focal_mm 8
@@ -218,12 +219,12 @@ cameras:
   #   width 1360, height 1024, pixel_um 6.45, packet_size 1500, legacy_gvsp true.
   widefield:
     backend: zwo              # zwo (USB, the ASI SDK of cameras.zwo.sdk_lib) | aravis (GigE) | sim
-    camera: "ASI462MC"        # zwo: part of the camera's name; aravis: device id or address
+    camera: "ASI224MC"        # zwo: part of the camera's name; aravis: device id or address
     data_dir: ~/maxmount-data # frames go to <data_dir>/widefield/<date>/, solves to <data_dir>/widefield/solves.jsonl
     liveview_fps: 2
-    pixel_um: 2.9
-    width: 1936
-    height: 1096
+    pixel_um: 3.75
+    width: 1304
+    height: 976
     focal_mm: 50              # Nikkor 50 mm f/1.8G: nominal; the solver allows +-12 %: put the solved value here
     distortion_k1: 0          # radial distortion at the corners (0.01 = 1 %): every solve fits it and reports it; put the typical value here
     latency_ms: 0             # frame arrival after the exposure ends (readout + transfer, ~tens of ms): to measure

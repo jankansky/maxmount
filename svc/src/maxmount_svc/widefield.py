@@ -1030,7 +1030,7 @@ class ZwoWidefieldBackend(_WidefieldBase):
 
     def _grab(self):
         try:
-            a = self.cam.capture_video_frame(buffer_=self._buf, timeout=int(self.v["exposure_ms"] * 2 + 500))
+            a = self.cam.capture_video_frame(buffer_=self._buf, timeout=int(self.v["exposure_ms"] * 2 + 1500))  # the first frame after starting video takes longer than ZWO's suggested 2 x exposure + 0.5 s
         except self.asi.ZWO_Error as e:
             raise CameraError(f"no frame from the camera ({e})") from None
         t = self._stamp()
