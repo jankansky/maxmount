@@ -696,7 +696,7 @@ def load_system(path: str | Path) -> SystemSettings:
         imaging=_imaging(doc),
         dslr=DslrSettings(**{k: (float(v) if k == "liveview_fps" else str(v))
                              for k, v in ((doc.get("cameras") or {}).get("dslr") or {}).items() if k in DslrSettings.__dataclass_fields__}),
-        zwo=ZwoSettings(**{k: (str(v) if k in ("backend", "sdk_lib", "data_dir", "sim_camera")
+        zwo=ZwoSettings(**{k: (str(v) if k in ("backend", "camera", "sdk_lib", "data_dir", "sim_camera")
                                else ({str(t): float(c) for t, c in v.items()} if v else None) if k == "sim_model" else float(v))
                            for k, v in ((doc.get("cameras") or {}).get("zwo") or {}).items() if k in ZwoSettings.__dataclass_fields__}),
         closed_loop=_closed_loop(doc.get("closed_loop") or {}),
