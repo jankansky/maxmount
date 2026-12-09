@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The ZWO widefield backend (widefield.ZwoWidefieldBackend) and ZWO camera selection
-(zwo.pick_camera), on a fake `zwoasi` with an ASI462MC and an ASI533MM Pro connected."""
+"""The ZWO widefield backend (widefield.ZwoWidefieldBackend), ZWO camera selection
+(zwo.pick_camera) and white balance in both ZWO backends, on a fake `zwoasi` with an ASI462MC
+and an ASI533MM Pro connected."""
 import sys
 import time
 import types
@@ -27,7 +28,8 @@ def fake_asi(names):
 
     m.ZWO_Error = ZWO_Error
     m.ASI_GAIN, m.ASI_EXPOSURE, m.ASI_OFFSET, m.ASI_BANDWIDTHOVERLOAD, m.ASI_TEMPERATURE = 0, 1, 5, 6, 8
-    m.ASI_IMG_RAW8, m.ASI_IMG_RAW16 = 0, 2
+    m.ASI_IMG_RAW8, m.ASI_IMG_RGB24, m.ASI_IMG_RAW16 = 0, 1, 2
+    m.ASI_WB_R, m.ASI_WB_B, m.ASI_BRIGHTNESS = 3, 4, 5
     m.init = lambda lib: None
     m.list_cameras = lambda: list(names)
     m.opened = []
@@ -44,10 +46,14 @@ def fake_asi(names):
             return dict(CAMS[self.name], Name=self.name)
 
         def get_controls(self):
-            return {"Gain": dict(MinValue=0, MaxValue=600, DefaultValue=0),
-                    "Exposure": dict(MinValue=32, MaxValue=2_000_000_000, DefaultValue=10000),
-                    "Offset": dict(MinValue=0, MaxValue=80, DefaultValue=12),
-                    "BandWidth": dict(MinValue=40, MaxValue=100, DefaultValue=50)}
+            c = {"Gain": dict(MinValue=0, MaxValue=600, DefaultValue=0, ControlType=0),
+                 "Exposure": dict(MinValue=32, MaxValue=2_000_000_000, DefaultValue=10000, ControlType=1),
+                 "Offset": dict(MinValue=0, MaxValue=80, DefaultValue=12, ControlType=5),
+                 "BandWidth": dict(MinValue=40, MaxValue=100, DefaultValue=50, ControlType=6)}
+            if CAMS[self.name]["IsColorCam"]:  # the ASI224MC's defaults
+                c["WB_R"] = dict(MinValue=1, MaxValue=99, DefaultValue=52, ControlType=3)
+                c["WB_B"] = dict(MinValue=1, MaxValue=99, DefaultValue=95, ControlType=4)
+            return c
 
         def set_control_value(self, k, v, auto=False):
             self.ctl[k] = v
@@ -118,6 +124,7 @@ def test_asi462mc_as_the_widefield(asi, tmp_path):
     assert cam.bayer == "RGGB" and cam.formats == ["RAW16", "RAW8"] and cam.v["format"] == "RAW16"
     assert dev.ctl[asi.ASI_GAIN] == 250 and dev.ctl[asi.ASI_EXPOSURE] == 500_000  # dB -> 0.1 dB; ms -> us
     assert dev.ctl[asi.ASI_BANDWIDTHOVERLOAD] == 40 and dev.ctl[asi.ASI_OFFSET] == 12
+    assert dev.ctl[asi.ASI_WB_R] == dev.ctl[asi.ASI_WB_B] == zwo.WB_UNITY  # raw frames unscaled
     assert cam.limits["gain"] == (0.0, 60.0, 0.1) and cam._temperature == pytest.approx(25.3)
     assert dev.roi == (0, 0, 1936, 1096, 1, asi.ASI_IMG_RAW16) and cam.bins == [1, 2]
     # A single frame with live view off; then live view, frames copied out of the SDK's buffer.
@@ -158,6 +165,27 @@ def test_mono_zwo_and_selection_by_name(asi):
     cfg = replace(WidefieldSettings(), backend="zwo", camera="533MM", width=3008, height=3008, pixel_um=3.76)
     cam = widefield.ZwoWidefieldBackend(cfg, "/x/lib.so")
     assert cam.open() == "ZWO ASI533MM Pro" and cam.bayer == "" and cam.v["format"] == "MONO16"
+    assert asi.ASI_WB_R not in asi.opened[-1].ctl  # no white balance on a mono camera
     cfg2 = replace(cfg, camera="")
     with pytest.raises(CameraError, match="several ZWO cameras"):
         widefield.ZwoWidefieldBackend(cfg2, "/x/lib.so").open()
+
+
+def test_sdk_backend_white_balance(asi):
+    """The C8 ZWO backend takes raw formats at unity white balance (the SDK scales red and blue
+    after the ADC, raw too) and gives RGB24 the camera's own; the colour preview of a raw frame
+    applies the camera's defaults in software, clipped to full scale."""
+    b = zwo.ZwoSdkBackend("/x/libASICamera2.so", camera="462")
+    b.open()
+    dev = asi.opened[-1]
+    assert b.v["image_type"] == "RAW16" and dev.ctl[asi.ASI_WB_R] == dev.ctl[asi.ASI_WB_B] == 50
+    assert b.display_wb == pytest.approx((52 / 50, 95 / 50))
+    b.types = ["RAW8", "RAW16", "RGB24"]
+    b.set("image_type", "RGB24")
+    assert (dev.ctl[asi.ASI_WB_R], dev.ctl[asi.ASI_WB_B]) == (52, 95)
+    b.set("image_type", "RAW8")
+    assert dev.ctl[asi.ASI_WB_R] == dev.ctl[asi.ASI_WB_B] == 50
+    raw = np.array([[100, 200], [200, 40000]], np.uint16)
+    rgb = b._display(raw)  # raw RGGB -> one RGB pixel; RAW8 full scale clips
+    assert rgb.shape == (1, 1, 3) and rgb[0, 0, 1] == 200 and rgb[0, 0, 0] == 104 and rgb[0, 0, 2] == 255
+    b.close()

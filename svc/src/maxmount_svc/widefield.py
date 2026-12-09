@@ -45,7 +45,7 @@ from .closedloop import CameraGeometry
 from .config import SystemSettings, WidefieldSettings
 from .pointing import PointingModel
 from .proto import mpb
-from .zwo import fits_bytes
+from .zwo import fits_bytes, set_white_balance
 
 log = logging.getLogger(__name__)
 NS = 1_000_000_000
@@ -980,6 +980,9 @@ class ZwoWidefieldBackend(_WidefieldBase):
                 cam.set_control_value(asi.ASI_BANDWIDTHOVERLOAD, int(min(max(self.cfg.usb_bandwidth, c["MinValue"]), c["MaxValue"])))
             if "Offset" in ctl:
                 cam.set_control_value(asi.ASI_OFFSET, int(ctl["Offset"]["DefaultValue"]))
+            # Raw frames at unity white balance (see zwo.WB_UNITY); the colour preview balances
+            # itself on the sky.
+            set_white_balance(cam, ctl, unity=True)
         except asi.ZWO_Error as e:
             raise CameraError(f"widefield {self.model}: {e}") from None
         for n in ("geometry", "exposure_ms", "gain"):

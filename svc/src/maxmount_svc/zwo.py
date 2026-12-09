@@ -120,12 +120,42 @@ def fits_bytes(data: np.ndarray, header: dict) -> bytes:
     return head.encode("ascii") + body + b"\0" * (-len(body) % 2880)
 
 
-def superpixel_rgb(raw: np.ndarray) -> np.ndarray:
-    """RGGB Bayer mosaic -> RGB at half resolution (cheap, for previews)."""
+def superpixel_rgb(raw: np.ndarray, wb: tuple[float, float] = (1.0, 1.0), full_scale: float = 0.0) -> np.ndarray:
+    """RGGB Bayer mosaic -> RGB at half resolution (cheap, for previews), red and blue times
+    wb (clipped to full_scale when given)."""
     h, w = raw.shape[0] // 2 * 2, raw.shape[1] // 2 * 2
     a = raw[:h, :w].astype(np.float32)
     r, g1, g2, b = a[0::2, 0::2], a[0::2, 1::2], a[1::2, 0::2], a[1::2, 1::2]
-    return np.stack([r, (g1 + g2) / 2, b], axis=-1).astype(raw.dtype)
+    if wb != (1.0, 1.0):
+        r, b = r * np.float32(wb[0]), b * np.float32(wb[1])
+    rgb = np.stack([r, (g1 + g2) / 2, b], axis=-1)
+    if full_scale and np.issubdtype(raw.dtype, np.integer):
+        rgb = np.minimum(rgb, np.float32(full_scale))
+    return rgb.astype(raw.dtype)
+
+
+# White balance in the ASI SDK multiplies the red and blue pixels by value/50 after the ADC,
+# also in RAW8 and RAW16: with a camera's defaults (e.g. 52 and 95 on the ASI224MC) raw frames
+# show a Bayer checkerboard even in a dark, blue clips at about half the ADC's range, and its
+# values are no longer whole 12-bit steps. Raw frames are taken at unity; colour previews
+# apply the defaults in software instead.
+WB_UNITY = 50
+
+
+def set_white_balance(cam, ctl: dict, unity: bool) -> tuple[float, float]:
+    """WB_R and WB_B at unity (raw frames) or at the camera's defaults (the camera's own RGB24);
+    returns the defaults as factors (red, blue) for colouring raw previews. A camera without
+    white balance (mono) gives (1, 1)."""
+    wb = []
+    for name in ("WB_R", "WB_B"):
+        c = ctl.get(name)
+        if not c:
+            wb.append(1.0)
+            continue
+        default = int(c["DefaultValue"])
+        cam.set_control_value(int(c["ControlType"]), WB_UNITY if unity else default)
+        wb.append(default / WB_UNITY)
+    return wb[0], wb[1]
 
 
 # -- SER recording ---------------------------------------------------------------------------
@@ -299,6 +329,7 @@ class _ZwoBase:
         self.types = list(IMAGE_TYPES)
         self.limits = {"gain": (0, 510, 1), "offset": (0, 255, 1), "bandwidth": (40, 100, 1), "exposure_ms": (0.032, 60000, 0.001)}
         self.v = {"exposure_ms": 10.0, "gain": 200.0, "offset": 8.0, "bandwidth": 80.0, "image_type": "RAW8", "bin": "1", "roi": "640x480"}
+        self.display_wb = (1.0, 1.0)  # red and blue factors for colour previews of raw frames
         self._lock = threading.Lock()
         self._video = False
         self._thread: threading.Thread | None = None
@@ -876,7 +907,7 @@ class _ZwoBase:
 
     def _display(self, frame: np.ndarray) -> np.ndarray:
         if frame.ndim == 2 and self.color and self.v["image_type"] != "RGB24":
-            return superpixel_rgb(frame)
+            return superpixel_rgb(frame, self.display_wb, self.full_scale())
         return frame
 
     def preview_array(self):
@@ -1256,9 +1287,10 @@ class ZwoSdkBackend(_ZwoBase):
             c = ctl["Exposure"]
             self.limits["exposure_ms"] = (c["MinValue"] / 1000, c["MaxValue"] / 1000, 0.001)
         self.cam = cam
+        self._ctl = ctl
+        self._ctl_ids = {name: int(c["ControlType"]) for name, c in ctl.items()}
         for name in ("gain", "offset", "bandwidth", "exposure_ms", "roi"):
             self._apply(name)
-        self._ctl_ids = {name: int(c["ControlType"]) for name, c in ctl.items()}
         if info.get("IsCoolerCam") and "CoolerOn" in ctl:
             t = ctl.get("TargetTemp") or {"MinValue": -40, "MaxValue": 30}
             self._enable_cooler(t["MinValue"], t["MaxValue"], anti_dew="AntiDewHeater" in ctl)
@@ -1328,6 +1360,8 @@ class ZwoSdkBackend(_ZwoBase):
                 x, y, w, h = self.roi()
                 it = {"RAW8": asi.ASI_IMG_RAW8, "RAW16": asi.ASI_IMG_RAW16, "RGB24": asi.ASI_IMG_RGB24}[self.v["image_type"]]
                 cam.set_roi(start_x=x, start_y=y, width=w, height=h, bins=int(self.v["bin"]), image_type=it)
+                # Raw formats at unity white balance; the camera's RGB24 with its own.
+                self.display_wb = set_white_balance(cam, getattr(self, "_ctl", {}), unity=self.v["image_type"] != "RGB24")
                 bpp = {"RAW8": 1, "RAW16": 2, "RGB24": 3}[self.v["image_type"]]
                 self._buf = bytearray(w * h * bpp)  # reused for every frame
         except asi.ZWO_Error as e:
