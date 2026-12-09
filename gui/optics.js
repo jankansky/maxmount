@@ -3,6 +3,7 @@
 // slitless spectrum shown while a grating (the SA200) is in the beam (camera/zwo/spectrum).
 import { html, useEffect, useRef, useState } from './vendor/preact-htm-standalone.module.js';
 import { drawXY, cssVar } from './lib/charts.js';
+import { Select } from './lib/ui.js';
 
 const fmt = (v, d = 1) => (v == null || !Number.isFinite(Number(v)) ? '—' : Number(v).toFixed(d));
 const utcHM = (tns) => (tns && Number(tns) > 0 ? new Date(Number(BigInt(tns) / 1000000n)).toISOString().slice(11, 19) : '');
@@ -152,8 +153,8 @@ export function SpectrumPanel({ spectrum: sp, cam, send }) {
     <div class="toolbar integrate">
       ${integ ? html`<button class="btn on" onClick=${() => cmd({ spec_integrate: { on: false } })}>Stop ${cam.spec_kind}</button>
           <span class="small mono"><span class="recdot">●</span> ${cam.spec_frames} frames · ${fmt(cam.spec_elapsed_s, 0)} s</span>`
-        : html`<label class="small">Integrate <select aria-label="Integration kind" value=${kind} onChange=${(e) => setKind(e.target.value)}>
-            <option value="object">object</option><option value="standard">standard star</option></select></label>
+        : html`<label class="small">Integrate <${Select} aria-label="Integration kind" value=${kind} onChange=${setKind}
+            options=${[['object', 'object'], ['standard', 'standard star']]} /></label>
           <label class="small">for <input type="number" min="0" step="1" style="width:56px" aria-label="Integration minutes" placeholder="∞"
             value=${minutes} onInput=${(e) => setMinutes(e.target.value)} /> min</label>
           <button class="btn primary" disabled=${!cam?.connected || cam?.spec_active}
@@ -238,8 +239,8 @@ export function SpectraPanel({ send, cam, connected }) {
         <td class="num">${s.teff_k}</td><td class="num">${fmt(s.el_deg, 0)}°</td><td class="num">${fmt(s.d_airmass, 2)}</td><td class="num">${s.sep_deg == null ? '—' : `${fmt(s.sep_deg, 0)}°`}</td>
         <td><button class="btn" onClick=${() => track(s)}>Track</button></td></tr>`)}</tbody></table></div>`}
     <div class="toolbar">
-      <label class="small">Standard <select aria-label="Standard session" value=${std} onChange=${(e) => setStd(e.target.value)}>
-        <option value="">none (ADU/s)</option>${stdSessions.map((s) => html`<option value=${s.name}>${s.target} · ${t(s.start_ns)}</option>`)}</select></label>
+      <label class="small">Standard <${Select} aria-label="Standard session" value=${std} onChange=${setStd}
+        options=${[['', 'none (ADU/s)'], ...stdSessions.map((s) => [s.name, `${s.target} · ${t(s.start_ns)}`])]} /></label>
       <label class="small">time bins <input type="number" min="0" step="1" style="width:56px" aria-label="Time bin seconds" placeholder="off"
         value=${bin} onInput=${(e) => setBin(e.target.value)} /> s</label>
       <button class="btn" onClick=${refresh}>Refresh</button>

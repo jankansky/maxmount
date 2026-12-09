@@ -5,6 +5,7 @@
 // them costs no round trip. Drag with the right mouse button (or shift + drag) on the image:
 // sideways moves the bias, up and down the contrast, as in DS9 and JS9.
 import { html, useEffect, useRef, useState } from '../vendor/preact-htm-standalone.module.js';
+import { Select } from './ui.js';
 
 // Colour maps: control points [position, r, g, b] (0-1), interpolated linearly.
 const CMAPS = {
@@ -145,16 +146,20 @@ const SCALE_TITLES = {
   linear: 'linear over the camera\'s full range (no stretch)',
 };
 
+// The dropdowns' options, built once (Select): an open dropdown survives the GUI's ~10 re-renders
+// a second (rebuilding <option>s closes or resets it in Firefox, so a pick was lost).
+const SCALE_OPTIONS = Object.keys(SCALE_TITLES).map((k) => [k, k]);
+const CMAP_OPTIONS = COLORMAPS.map((k) => [k, k]);
+
 // Scale (the camera service), colour map, invert and reset (this browser).
 export function ViewControls({ cam, cmd, cv, colour = false }) {
   const scale = cam?.scale || (cam?.stretch ? 'zscale' : 'linear');
   const v = cv.view;
   return html`<span class="viewctl">
-    <label class="small" title=${SCALE_TITLES[scale]}>Scale <select aria-label="Preview scale" value=${scale}
-      onChange=${(e) => cmd({ scale: e.target.value })}>
-      ${Object.keys(SCALE_TITLES).map((k) => html`<option value=${k} title=${SCALE_TITLES[k]}>${k}</option>`)}</select></label>
-    ${!colour && html`<label class="small">Colour <select aria-label="Colour map" value=${v.cmap} onChange=${(e) => cv.setView({ cmap: e.target.value })}>
-      ${COLORMAPS.map((k) => html`<option value=${k}>${k}</option>`)}</select></label>`}
+    <label class="small" title=${SCALE_TITLES[scale]}>Scale <${Select} aria-label="Preview scale" value=${scale}
+      options=${SCALE_OPTIONS} onChange=${(k) => cmd({ scale: k })} /></label>
+    ${!colour && html`<label class="small">Colour <${Select} aria-label="Colour map" value=${v.cmap}
+      options=${CMAP_OPTIONS} onChange=${(k) => cv.setView({ cmap: k })} /></label>`}
     <label class="check small"><input type="checkbox" checked=${v.invert} onChange=${(e) => cv.setView({ invert: e.target.checked })} /> Invert</label>
     <button class="btn small" title="contrast 1, bias 0.5 (right-drag or shift-drag on the image to change them)"
       disabled=${v.contrast === 1 && v.bias === 0.5} onClick=${cv.reset}>Reset contrast</button>
