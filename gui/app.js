@@ -284,6 +284,14 @@ function useZoomPan(enabled = true, onPlainClick = null) {
   return { zoom, box, img, reset: () => setZ(null) };
 }
 
+// The frame a camera panel shows with live view off: the newer of the last live frame and the
+// last capture (turning live view off keeps the latest live frame, not an older capture).
+function newestFrame(frames) {
+  const a = frames?.live, b = frames?.capture;
+  if (!a || !b) return a || b;
+  try { return BigInt(a.t_ns || 0) > BigInt(b.t_ns || 0) ? a : b; } catch { return b; }
+}
+
 // Nikon D500 (or another stills camera) served by `mount-svc dslr`: live view, settings,
 // capture, and the last capture with its histogram. cam: the camera's status message;
 // frames: { live, capture } latest frames.
@@ -293,7 +301,8 @@ function DslrPanel({ cam, frames, send, now }) {
   const [bulb, setBulb] = useState(loadPref('dslr_bulb', 30));
   const histRef = useRef(null);
   const live = cam?.liveview && frames?.live;
-  const shown = live ? frames.live : frames?.capture;
+  const shown = live ? frames.live : newestFrame(frames);
+  const wasLive = !live && !!shown && shown === frames?.live;
   useEffect(() => { if (histRef.current) drawHist(histRef.current, shown?.histogram || []); });
   const cmd = (args) => send('camera', { camera_id: cam?.camera_id || 'dslr', ...args });
   if (!cam) {
@@ -322,9 +331,9 @@ function DslrPanel({ cam, frames, send, now }) {
     <div class="head"><h2>C8 · ${cam.model || 'Nikon D500'}</h2>
       <span class="small mono">${cam.connected ? `${cam.state}${cam.battery_percent >= 0 ? ` · battery ${cam.battery_percent}%` : ''}` : 'not connected'}${cam.simulated ? ' · simulated' : ''}</span></div>
     <div class=${'camview img' + (zoom ? ' zoom' : '')} title=${(zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there (focus)') + ' · right-drag or shift-drag: contrast and brightness'} ...${cv.wrap(box)}>
-      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} colour=${true} alt=${live ? 'live view' : 'last capture'} style=${img} />`
+      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} colour=${true} alt=${live ? 'live view' : wasLive ? 'last live frame' : 'last capture'} style=${img} />`
         : html`<span>${cam.connected ? 'Turn on live view, or capture a frame.' : cam.message}</span>`}
-      ${shown && html`<span class="tag">${live ? 'LIVE' : `last capture${shown.exposure_s ? ` · ${shown.exposure_s} s` : ''}${shown.iso ? ` · ISO ${shown.iso}` : ''}`}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
+      ${shown && html`<span class="tag">${live ? 'LIVE' : wasLive ? 'last live frame' : `last capture${shown.exposure_s ? ` · ${shown.exposure_s} s` : ''}${shown.iso ? ` · ISO ${shown.iso}` : ''}`}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
     </div>
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${!cam.connected || busy}
@@ -428,7 +437,8 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
   const cv = useColorView('zwo');
   const histRef = useRef(null);
   const live = cam?.liveview && frames?.live;
-  const shown = live ? frames.live : frames?.capture;
+  const shown = live ? frames.live : newestFrame(frames);
+  const wasLive = !live && !!shown && shown === frames?.live;
   useEffect(() => { if (histRef.current) drawHist(histRef.current, shown?.histogram || []); });
   const title = `C8 · ${cam?.model || profile?.camera || 'ZWO'}`;
   const hint = dslrRunning ? html`<br /><br />The D500 camera service is running: if the D500 is on the C8, choose its profile in the header's <b>Imaging</b> menu.` : '';
@@ -469,10 +479,10 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
       <span class="small mono">${cam.recording ? html`<span class="recdot">● REC</span> ` : ''}${cam.connected ? `${cam.state}${cam.liveview ? ` · ${Number(cam.fps).toFixed(1)} fps` : ''}${Number(cam.dropped) ? ` · ${cam.dropped} dropped` : ''}${temp}` : 'not connected'}${cam.simulated ? ' · simulated' : ''}</span></div>
     <div class=${'camview img' + (zoom ? ' zoom' : '') + (tracking && live ? ' pick' : '')}
       title=${(tracking && live ? 'click the target to track it' : zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there') + ' · right-drag or shift-drag: contrast and brightness'} ...${cv.wrap(box)}>
-      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} colour=${!!shown.color} alt=${live ? 'live view' : 'last frame'} style=${img} />`
+      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} colour=${!!shown.color} alt=${live ? 'live view' : wasLive ? 'last live frame' : 'last frame'} style=${img} />`
         : html`<span>${cam.connected ? 'Start video, or capture a frame.' : cam.message}${cam.connected ? '' : hint}</span>`}
       ${live && !zoom && html`<${TrackOverlay} frame=${shown} />`}
-      ${shown && html`<span class="tag">${live ? `LIVE · ${roi}` : `last frame · ${shown.exposure_s * 1000} ms · gain ${shown.gain} · ${shown.bit_depth}-bit`}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
+      ${shown && html`<span class="tag">${live ? `LIVE · ${roi}` : wasLive ? 'last live frame' : `last frame · ${shown.exposure_s * 1000} ms · gain ${shown.gain} · ${shown.bit_depth}-bit`}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
     </div>
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}
@@ -570,7 +580,8 @@ function WidefieldPanel({ cam, frames, send, hello }) {
   }
   const cmd = (args) => send('camera', { camera_id: 'widefield', ...args });
   const live = cam.liveview && frames?.live;
-  const shown = live ? frames.live : frames?.capture;
+  const shown = live ? frames.live : newestFrame(frames);
+  const wasLive = !live && !!shown && shown === frames?.live;
   const busy = cam.state === 'exposing' || cam.state === 'downloading';
   const off = !cam.connected || busy;
   const field = (n) => {
@@ -588,11 +599,11 @@ function WidefieldPanel({ cam, frames, send, hello }) {
     <div class="head"><h2>Widefield finder</h2>
       <span class="small mono">${cam.connected ? `${cam.state}${cam.liveview ? ` · ${Number(cam.fps).toFixed(1)} fps` : ''}` : 'not connected'}${cam.simulated ? ' · simulated' : ''} · ${info}</span></div>
     <div class=${'camview img wf' + (zoom ? ' zoom' : '')} title=${(zoom ? 'drag to pan · click to zoom out' : 'click: 3× zoom there') + ' · right-drag or shift-drag: contrast and brightness'} ...${cv.wrap(box)}>
-      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} colour=${!!shown.color} alt=${live ? 'widefield live view' : 'widefield frame'} style=${img} />`
+      ${shown ? html`<${FramePreview} frame=${shown} view=${cv.view} colour=${!!shown.color} alt=${live ? 'widefield live view' : wasLive ? 'widefield last live frame' : 'widefield frame'} style=${img} />`
         : html`<span>${cam.connected ? 'Start live view, or Solve to take and solve one frame.' : cam.message}</span>`}
       ${shown && !zoom && html`<svg viewBox="0 0 100 62.5" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
         <g stroke="var(--accent)" stroke-width="0.25" opacity="0.8"><line x1="46" y1="31.25" x2="54" y2="31.25"></line><line x1="50" y1="27.25" x2="50" y2="35.25"></line></g></svg>`}
-      ${shown && html`<span class="tag">${live ? 'LIVE' : 'last frame'}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
+      ${shown && html`<span class="tag">${live ? 'LIVE' : wasLive ? 'last live frame' : 'last frame'}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
     </div>
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}

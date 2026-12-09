@@ -594,8 +594,10 @@ def test_zwo_panel(gui_url, served, tmp_path, engine):  # noqa: F811
             panel.get_by_role("button", name="Center ROI").click()
             page.wait_for_function("() => document.querySelector(\"[aria-label='C8 camera'] .toolbar.track\").textContent.includes('ROI at the sensor centre')", timeout=10000)
             panel.get_by_role("button", name="Video on").click()
-            panel.locator(".frameimg[aria-label='last frame']").wait_for(timeout=10000)
-            assert "gain 300" in panel.locator(".tag").text_content()
+            # Video off: the last video frame stays (newer than the last capture), not the capture.
+            panel.locator(".frameimg[aria-label='last live frame']").wait_for(timeout=10000)
+            assert "last live frame" in panel.locator(".tag").text_content()
+            assert page.evaluate("() => getComputedStyle(document.querySelector(\"[aria-label='C8 camera'] .frameimg\")).imageRendering") in ("pixelated", "crisp-edges")
             browser.close()
     finally:
         svc.close()
