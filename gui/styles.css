@@ -207,6 +207,9 @@ label.imaging select { max-width: 330px; }
 /* ROI tracking */
 .camview.img.pick { cursor: crosshair; }
 .camview svg.track-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.camview.img svg.star-overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; transition: transform 0.15s; }
+.camview.img.zoom svg.star-overlay { transition: none; }
+.solvefrom { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
 .toolbar.track .sensormap { width: 52px; height: 39px; flex: none; }
 .toolbar.track .ok { color: var(--ok); }
 .toolbar.track .warn { color: var(--warn); }

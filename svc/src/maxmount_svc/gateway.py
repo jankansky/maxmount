@@ -21,7 +21,7 @@ WebSocket messages (JSON):
           aircraft {max_range_km, show, selected} (local ADS-B receiver: list, map, sky, the selected one's path),
           set_imaging {profile} (the active narrow-field imaging profile; broadcast as {"type": "imaging"}),
           camera {camera_id, set {name, value} | capture {bulb_s} | liveview | save_to | stretch | scale | abort
-                  | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg}
+                  | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg, hint_az_deg, hint_el_deg}
                   | save_spectrum {seconds}}
             (to camera/<id>/cmd; status arrives as {"type": "camera"}, frames as {"type": "camframe"}),
           focuser {id, move_to | move_by | stop | abort | autofocus {mode, wavelength_nm, points, step, collimation}
@@ -653,7 +653,11 @@ class Gateway:
             if r.get("x") is not None and r.get("y") is not None:
                 cmd.roi_track.has_pick, cmd.roi_track.pick_x, cmd.roi_track.pick_y = True, float(r["x"]), float(r["y"])
         elif "solve" in args:
-            cmd.solve.search_radius_deg = float((args["solve"] or {}).get("search_radius_deg") or 0)
+            sv = args["solve"] or {}
+            cmd.solve.search_radius_deg = float(sv.get("search_radius_deg") or 0)
+            if sv.get("hint_az_deg") is not None and sv.get("hint_el_deg") is not None:
+                cmd.solve.use_hint = True
+                cmd.solve.hint_az_deg, cmd.solve.hint_el_deg = float(sv["hint_az_deg"]), float(sv["hint_el_deg"])
         elif "spec_integrate" in args:
             a = args["spec_integrate"] or {}
             cmd.spec_integrate.on = bool(a.get("on", True))
@@ -880,7 +884,8 @@ class Gateway:
             "fieldbus": {k: s.fieldbus.get(k) for k in ("backend", "interface", "cycle_us")},
             "widefield": {"fov_deg": list(s.widefield.fov_deg), "arcsec_per_px": s.widefield.arcsec_per_px,
                           "focal_mm": s.widefield.focal_mm, "pixel_um": s.widefield.pixel_um,
-                          "width": s.widefield.width, "height": s.widefield.height},
+                          "width": s.widefield.width, "height": s.widefield.height,
+                          "search_radius_deg": s.widefield.search_radius_deg},
         }
 
     async def _ws(self, request: web.Request) -> web.WebSocketResponse:

@@ -222,11 +222,69 @@ class IcrsFrame:
         return lon, lat
 
 
+# Wide searches. One search compares the frame's brightest stars with the brightest catalogue
+# stars around the hint; over more than ~5 deg those spread so thin that few fall in a small
+# field, and nothing matches. A wider search_radius is therefore covered by overlapping tiles
+# of TILE_RADIUS, TILE_STEP apart (a square grid of that step is covered by circles of
+# step / sqrt(2) = 4.2 deg), tried in rings outward from the hint until one solves.
+TILE_RADIUS = 4.5 * DEG
+TILE_STEP = 6.0 * DEG
+SINGLE_MAX = 5.5 * DEG  # up to this search_radius: one search
+
+
+def _offset(ra: float, dec: float, dist: float, pa: float) -> tuple[float, float]:
+    """The point dist (rad) from (ra, dec) at position angle pa (from north through east)."""
+    d2 = math.asin(max(-1.0, min(1.0, math.sin(dec) * math.cos(dist) + math.cos(dec) * math.sin(dist) * math.cos(pa))))
+    r2 = ra + math.atan2(math.sin(pa) * math.sin(dist) * math.cos(dec), math.cos(dist) - math.sin(dec) * math.sin(d2))
+    return r2 % (2 * math.pi), d2
+
+
+def tile_centres(ra: float, dec: float, radius: float, step: float = TILE_STEP) -> list[tuple[float, float]]:
+    """Search tile centres covering radius (rad) about (ra, dec): the hint, then rings."""
+    out = [(ra, dec)]
+    rings = int(math.ceil(radius / step - 1e-9))
+    for k in range(1, rings + 1):
+        d = min(k * step, radius)
+        n = max(6, int(math.ceil(2 * math.pi * math.sin(d) / step)))
+        out += [_offset(ra, dec, d, (i + 0.5 * (k % 2)) * 2 * math.pi / n) for i in range(n)]
+    return out
+
+
 def solve(img: np.ndarray, hint_ra: float, hint_dec: float, scale_rad_px: float, search_radius: float = 5 * DEG,
           scale_tol: float = 0.12, year: float | None = None, stars: skycat.Stars | None = None,
           detections: tuple[np.ndarray, float] | None = None, frame=None, fit_distortion: bool = True,
-          k1: float = 0.0) -> Solution:
-    """Solve a mono frame. hint_*: rad (ICRS); search_radius: how far off the hint may be.
+          k1: float = 0.0, keep=None) -> Solution:
+    """Solve a mono frame. hint_*: rad (ICRS); search_radius: how far off the hint may be (over
+    SINGLE_MAX: tiles, see tile_centres; ~2-3 s each on the Pi). keep(ra, dec) -> bool: tiles to
+    try (the widefield skips those below the horizon). The other arguments: _solve_one."""
+    if search_radius <= SINGLE_MAX:
+        return _solve_one(img, hint_ra, hint_dec, scale_rad_px, search_radius, scale_tol, year, stars, detections,
+                          frame, fit_distortion, k1)
+    t0 = time.monotonic()
+    cat = stars or skycat.stars()
+    det = detections or detect_stars(img)
+    tried, last = 0, None
+    for c in tile_centres(hint_ra, hint_dec, search_radius):
+        if keep is not None and not keep(*c):
+            continue
+        tried += 1
+        last = _solve_one(img, c[0], c[1], scale_rad_px, TILE_RADIUS, scale_tol, year, cat, det, frame, fit_distortion, k1)
+        if last.ok:
+            last.message += f" (wide search: tile {tried})"
+            last.solve_s = time.monotonic() - t0
+            return last
+        if last.message.startswith("no solution: ") and "stars detected" in last.message:
+            break  # nothing to match anywhere
+    msg = (f"no solution within {math.degrees(search_radius):.0f} deg of the hint ({tried} areas searched)"
+           + (f"; last: {last.message.removeprefix('no solution: ')}" if last is not None else ""))
+    return Solution(False, msg, stars=len(det[0]), solve_s=time.monotonic() - t0)
+
+
+def _solve_one(img: np.ndarray, hint_ra: float, hint_dec: float, scale_rad_px: float, search_radius: float = 5 * DEG,
+               scale_tol: float = 0.12, year: float | None = None, stars: skycat.Stars | None = None,
+               detections: tuple[np.ndarray, float] | None = None, frame=None, fit_distortion: bool = True,
+               k1: float = 0.0) -> Solution:
+    """One search. hint_*: rad (ICRS); search_radius: how far off the hint may be.
 
     frame: the coordinates the image is a gnomonic projection of (default ICRS). The widefield
     camera passes observed az/el (widefield.ObservedFrame): refraction then is in the catalogue
@@ -367,6 +425,22 @@ def solve(img: np.ndarray, hint_ra: float, hint_dec: float, scale_rad_px: float,
     return Solution(True, f"solved: {matched} of {n_det} stars, rms {rms_px * scale / ARCSEC:.1f}\"{dist}",
                     ra=ra0, dec=dec0, cd=cd_icrs, stars=n_det, matched=matched, rms_arcsec=rms_px * scale / ARCSEC,
                     solve_s=time.monotonic() - t0, k1=k1)
+
+
+def sky_to_pixels(sol: Solution, ra, dec, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+    """ICRS positions (rad) to pixels of a solved frame (x right, y down, 0 at the first pixel's
+    centre), through the solution's CD matrix and its radial distortion: (xy (N, 2), on the
+    projected hemisphere (N,) bool)."""
+    cx, cy = (width - 1) / 2, (height - 1) / 2
+    xi, eta, den = tan_project(sol.ra, sol.dec, ra, dec)
+    p = (np.linalg.inv(sol.cd) @ np.stack([np.atleast_1d(xi), np.atleast_1d(eta)])).T  # undistorted, about the centre
+    if sol.k1:
+        r2max = (0.5 * math.hypot(width, height)) ** 2  # as the solver: undistorted = measured (1 + k1 (r / R)^2); invert by iteration
+        q = p.copy()
+        for _ in range(5):
+            q = p / (1 + sol.k1 * (q ** 2).sum(axis=1, keepdims=True) / r2max)
+        p = q
+    return p + (cx, cy), np.atleast_1d(den) > 0
 
 
 # -- ASTAP ------------------------------------------------------------------------------------

@@ -919,6 +919,23 @@ def test_widefield_solve_and_pointing_run(gui_url, served, tmp_path):  # noqa: F
             assert "of 80 stars" in sol.text_content()
             panel.get_by_role("button", name="Live view").click()
             panel.locator(".frameimg").wait_for(timeout=15000)
+            # The catalogue overlay from the solve, on the live frames; the Stars box hides it.
+            panel.locator("svg.star-overlay circle").first.wait_for(timeout=10000)
+            assert panel.locator("svg.star-overlay circle").count() >= 10
+            panel.get_by_label("Star overlay").uncheck()
+            assert panel.locator("svg.star-overlay").count() == 0
+            panel.get_by_label("Star overlay").check()
+            # Solve from a given az/el (here where the last solve found the centre, 3 deg off in az).
+            import re as _re
+            m = _re.search(r"az ([0-9.]+)° el ([0-9.-]+)°", sol.text_content())
+            panel.get_by_label("Solve from az").fill(f"{float(m.group(1)) + 3:.1f}")
+            panel.get_by_label("Solve from el").fill(m.group(2))
+            panel.get_by_label("Solve search radius").fill("8")
+            panel.get_by_role("button", name="Solve").click()
+            sol.get_by_text("from the given az/el").wait_for(timeout=60000)
+            panel.get_by_label("Solve from az").fill("")
+            panel.get_by_label("Solve from el").fill("")
+            panel.get_by_label("Solve search radius").fill("")
             page.wait_for_timeout(1500)
             page.screenshot(path=str(shots / "widefield-track-dark.png"))
 

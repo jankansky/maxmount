@@ -173,3 +173,47 @@ def test_bayer_rgb_preview_is_white_balanced():
     assert med[0] == pytest.approx(med[1], abs=1) and med[2] == pytest.approx(med[1], abs=1)
     star = rgb[10:12, 20:22].reshape(-1, 3).max(axis=0).astype(int)
     assert star[0] > 5 * star[2]
+
+
+def test_tiles_cover_the_search_area():
+    """Every point within the search radius is within TILE_RADIUS of a tile centre (with margin)."""
+    rng = np.random.default_rng(3)
+    for ra0, dec0, radius in ((1.0, 0.3, 20 * DEG), (4.0, 1.45, 35 * DEG)):  # one near the pole
+        tiles = np.array(platesolve.tile_centres(ra0, dec0, radius))
+        assert tuple(tiles[0]) == (ra0, dec0)
+        for _ in range(300):
+            ra, dec = _offset(ra0, dec0, radius * math.sqrt(rng.uniform()), rng.uniform(0, 2 * math.pi))
+            d = min(_sep(ra, dec, t[0], t[1]) for t in tiles)
+            assert d < platesolve.TILE_RADIUS - 0.3 * DEG, (ra, dec, math.degrees(d))
+
+
+def test_wide_search_finds_a_field_far_from_the_hint():
+    """A hint 17 deg off: one search cannot match, the tiled search (radius 22 deg) does; the
+    catalogue stars it projects back land on the frame's stars."""
+    cfg = WidefieldSettings()
+    a, e = 2.4, 0.95
+    img = render_sky(cfg, SITE, T_NS, a, e, 1.0, 10, np.random.default_rng(12), rotation_deg=55).astype(np.float32)
+    az, el = (float(v) for v in kinematics.from_mech(a, e))
+    ra, dec = icrs_of(SITE, T_NS, az, el)
+    hint = _offset(ra, dec, 17 * DEG, 2.0)
+    scale = cfg.arcsec_per_px * ARCSEC
+    fr = ObservedFrame(SITE, T_NS)
+    assert not platesolve.solve(img, *hint, scale, search_radius=5 * DEG, year=2026.04, frame=fr).ok
+    sol = platesolve.solve(img, *hint, scale, search_radius=22 * DEG, year=2026.04, frame=fr)
+    assert sol.ok and "wide search" in sol.message, sol.message
+    assert _sep(sol.ra, sol.dec, ra, dec) / ARCSEC < 5
+    skipped = platesolve.solve(img, *hint, scale, search_radius=22 * DEG, year=2026.04, frame=fr, keep=lambda r, d: False)
+    assert not skipped.ok and "0 areas searched" in skipped.message
+    # sky_to_pixels: the centre maps to the image centre, catalogue stars onto detected stars.
+    h, w = img.shape
+    (c,), _ = platesolve.sky_to_pixels(sol, np.array([sol.ra]), np.array([sol.dec]), w, h)
+    assert c == pytest.approx(((w - 1) / 2, (h - 1) / 2), abs=0.01)
+    from maxmount_svc import skycat
+    cat = skycat.stars()
+    idx = cat.cone(sol.ra, sol.dec, 6 * DEG, mag_max=7.0, year=2026.04)
+    cra, cdec = cat.at_epoch(2026.04)
+    xy, front = platesolve.sky_to_pixels(sol, cra[idx], cdec[idx], w, h)
+    xy = xy[front & (xy[:, 0] > 10) & (xy[:, 0] < w - 10) & (xy[:, 1] > 10) & (xy[:, 1] < h - 10)]
+    det = platesolve.detect_stars(img, max_stars=200)[0][:, :2]
+    near = np.array([np.min(np.hypot(*(det - p).T)) for p in xy])
+    assert len(xy) >= 10 and np.median(near) < 1.0, (len(xy), np.median(near))

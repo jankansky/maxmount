@@ -141,14 +141,32 @@ message PlateSolution {
   double temperature_c = 28;    // site conditions used for refraction
   double pressure_hpa = 29;
   string id = 30;               // the Solve request's id
+  repeated OverlayStar overlay = 31;  // catalogue stars in the solved frame (to mag ~8), for display
+  int32 width = 32;             // the solved frame's size, px (the overlay's coordinates)
+  int32 height = 33;
+  bool from_hint = 34;          // searched from a given az/el (Solve.use_hint), not the mount's position
+}
+
+// A catalogue star where it falls in a solved frame: pixel centre (x right, y down, 0 at the
+// first pixel's centre), V magnitude and a label (proper name or designation; may be empty).
+message OverlayStar {
+  float x = 1;
+  float y = 2;
+  float mag = 3;
+  string label = 4;
 }
 
 // Plate-solve the next frame (widefield): the reply comes at once, the result in the status
-// (solution, with the request's id). search_radius_deg: how far from the mount's position to
-// look (0: configured).
+// (solution, with the request's id). search_radius_deg: how far from the starting position to
+// look (0: configured). The starting position is the mount's (encoders through the pointing
+// model), or with use_hint the given observed az/el (a camera not on the mount, or a mount whose
+// position is unknown); then no mount telemetry is needed.
 message Solve {
   double search_radius_deg = 1;
   string id = 2;
+  bool use_hint = 3;
+  double hint_az_deg = 4;
+  double hint_el_deg = 5;
 }
 
 message SetCameraSetting {

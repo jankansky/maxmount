@@ -1169,28 +1169,41 @@ class WidefieldService(CameraService):
         sol = mpb.PlateSolution(t_ns=t_mid, id=arg.id, exposure_s=exp_s, solver=cfg.solver)
         if site is not None:
             sol.temperature_c, sol.pressure_hpa = site.temperature_c, site.pressure_hpa
-        mount = self.history.at(t_mid)
-        if mount is None or site is None:
-            sol.ok, sol.message = False, "no solve: no mount telemetry at the frame's time (is mount-rt running?)" if site else "no site"
+        if site is None:
+            sol.ok, sol.message = False, "no site"
             return sol
-        sol.has_mount = True
-        sol.enc_az_deg, sol.enc_el_deg = math.degrees(mount["act_a"]), math.degrees(mount["act_e"])
-        sol.cmd_az_deg, sol.cmd_el_deg = math.degrees(mount["cmd_a"]), math.degrees(mount["cmd_e"])
-        a_i, e_i = pointfit.ideal_from_commanded(self.model(), mount["act_a"], mount["act_e"])
-        baz, bel = (float(v) for v in kinematics.from_mech(a_i, e_i))
-        bra, bdec = icrs_of(site, t_mid, baz, bel)
-        sol.mount_az_deg, sol.mount_el_deg = math.degrees(baz), math.degrees(bel)
-        sol.mount_ra_deg, sol.mount_dec_deg = math.degrees(bra), math.degrees(bdec)
+        mount = self.history.at(t_mid)
+        if mount is None and not arg.use_hint:
+            sol.ok, sol.message = False, ("no solve: no mount telemetry at the frame's time (is mount-rt running?); "
+                                          "or give a starting az/el")
+            return sol
+        if mount is not None:
+            sol.has_mount = True
+            sol.enc_az_deg, sol.enc_el_deg = math.degrees(mount["act_a"]), math.degrees(mount["act_e"])
+            sol.cmd_az_deg, sol.cmd_el_deg = math.degrees(mount["cmd_a"]), math.degrees(mount["cmd_e"])
+            a_i, e_i = pointfit.ideal_from_commanded(self.model(), mount["act_a"], mount["act_e"])
+            baz, bel = (float(v) for v in kinematics.from_mech(a_i, e_i))
+            mra, mdec = icrs_of(site, t_mid, baz, bel)
+            sol.mount_az_deg, sol.mount_el_deg = math.degrees(baz), math.degrees(bel)
+            sol.mount_ra_deg, sol.mount_dec_deg = math.degrees(mra), math.degrees(mdec)
+        if arg.use_hint:  # a given starting position (a camera off the mount, or the mount lost)
+            sol.from_hint = True
+            bra, bdec = icrs_of(site, t_mid, math.radians(arg.hint_az_deg), math.radians(arg.hint_el_deg))
+        else:
+            bra, bdec = mra, mdec
         radius = (arg.search_radius_deg or cfg.search_radius_deg) * DEG
         lum = self.backend.luminance(frame)  # a colour camera's mosaic as luminance
         adu = lum.astype(np.float32)
+        sol.height, sol.width = lum.shape[:2]
+        obs = ObservedFrame(site, t_mid)
         if cfg.solver == "astap":
             hdr = {"EXPTIME": exp_s, "XPIXSZ": cfg.pixel_um, "YPIXSZ": cfg.pixel_um, "FOCALLEN": cfg.focal_mm}
             r = platesolve.solve_astap(fits_bytes(lum, hdr), frame.shape[1], frame.shape[0], bra, bdec, cfg.fov_deg[1],
                                        math.degrees(radius), cfg.astap_path)
         else:
+            above = lambda ra, dec: float(obs.from_icrs(ra, dec)[1]) > -2 * DEG  # noqa: E731 - wide searches: skip the ground
             r = platesolve.solve(adu, bra, bdec, cfg.arcsec_per_px * getattr(self.backend, "bin", 1) * ARCSEC, search_radius=radius,
-                                 frame=ObservedFrame(site, t_mid), k1=cfg.distortion_k1)
+                                 frame=obs, k1=cfg.distortion_k1, keep=above)
         sol.ok, sol.message, sol.solve_s = r.ok, r.message, r.solve_s
         sol.stars, sol.matched = r.stars, r.matched
         if not r.ok:
@@ -1201,12 +1214,40 @@ class WidefieldService(CameraService):
         az, el = astro.observed_from_icrs(np.int64(t_mid), site, r.ra, r.dec)
         az, el = float(az), float(el)
         sol.az_deg, sol.el_deg = math.degrees(az), math.degrees(el)
+        try:
+            self._overlay(sol, r, t_mid)
+        except Exception as e:  # noqa: BLE001 - the solve stands without its overlay
+            log.warning("widefield: star overlay: %s", e)
+        if mount is None:
+            sol.message = f"{r.message}; centre az {sol.az_deg:.2f}, el {sol.el_deg:.2f} (no mount telemetry)"
+            return sol
         daz = (az - baz + math.pi) % (2 * math.pi) - math.pi
         sol.err_xel_arcsec = daz * math.cos(el) / ARCSEC
         sol.err_el_arcsec = (el - bel) / ARCSEC
         sol.message = (f"{r.message}; pointing error {sol.err_xel_arcsec:+.0f}\" x-el, {sol.err_el_arcsec:+.0f}\" el")
-        self._log(sol)
+        if not arg.use_hint:  # a pointing-model point only when the camera is the mount's
+            self._log(sol)
         return sol
+
+    OVERLAY_MAG = 8.0   # the catalogue's limit
+    LABEL_MAG = 6.5     # unnamed stars brighter than this get their magnitude as a label
+
+    def _overlay(self, sol: mpb.PlateSolution, r: platesolve.Solution, t_ns: int) -> None:
+        """Catalogue stars in the solved frame (sol.overlay), labelled with a name or designation."""
+        cat = skycat.stars()
+        year = 2000.0 + (t_ns / NS - 946728000) / (365.25 * 86400)
+        w, h = sol.width, sol.height
+        half = 0.5 * math.hypot(w, h) * r.arcsec_per_px * ARCSEC
+        idx = cat.cone(r.ra, r.dec, half * 1.05, mag_max=self.OVERLAY_MAG, year=year)
+        ra, dec = cat.at_epoch(year)
+        xy, front = platesolve.sky_to_pixels(r, ra[idx], dec[idx], w, h)
+        for k, (x, y), ok in zip(idx, xy, front):
+            if not ok or not (-5 <= x <= w + 4 and -5 <= y <= h + 4):
+                continue
+            m = float(cat.mag[k])
+            nm = cat.names.get(int(k)) or ["", ""]
+            label = nm[0] or nm[1] or (f"{m:.1f}" if m < self.LABEL_MAG else "")
+            sol.overlay.add(x=float(x), y=float(y), mag=m, label=label)
 
     def _log(self, sol) -> None:
         """Every solve is a candidate pointing point (design: keep learning)."""

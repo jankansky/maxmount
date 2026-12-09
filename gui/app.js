@@ -564,11 +564,47 @@ function CameraPanel({ title, info, square, label, children }) {
   </section>`;
 }
 
+// Solve's arguments from the panel's fields: a starting az/el when both are given, a radius.
+function solveArgs(h) {
+  const num = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Number(v));
+  const out = {};
+  if (num(h.r) !== null) out.search_radius_deg = num(h.r);
+  if (num(h.az) !== null && num(h.el) !== null) { out.hint_az_deg = ((num(h.az) % 360) + 360) % 360; out.hint_el_deg = num(h.el); }
+  return out;
+}
+
+// The overlay belongs on frames of the solved frame's shape (bin and ROI unchanged).
+function overlayFits(sol, frame) {
+  if (!sol?.ok || !sol.overlay?.length || !sol.width || !sol.height || !frame?.width || !frame?.height) return false;
+  return Math.abs(frame.width / frame.height - sol.width / sol.height) < 0.02;
+}
+
+// Catalogue stars from the last solve, in the solved frame's pixels, over the image (same box
+// and zoom transform as the image: object-fit contain = preserveAspectRatio meet).
+function StarOverlay({ sol, style }) {
+  const W = sol.width, H = sol.height, u = W / 1000;
+  return html`<svg class="star-overlay" viewBox=${`0 0 ${W} ${H}`} preserveAspectRatio="xMidYMid meet" style=${style}
+    aria-label=${`${sol.overlay.length} catalogue stars`}>
+    ${sol.overlay.map((st) => {
+      const x = Number(st.x) + 0.5, y = Number(st.y) + 0.5, m = Number(st.mag);
+      const r = Math.max(5 * u, (16 - 1.4 * m) * u);
+      return html`<g><circle cx=${x} cy=${y} r=${r} fill="none" stroke="#5fe08a" stroke-width=${(m < 5 ? 2.2 : 1.4) * u} opacity="0.9" />
+        ${st.label && html`<text x=${x + r + 3 * u} y=${y + 4 * u} fill="#8ff0ae" font-size=${(m < 4 ? 15 : 12) * u}
+          font-weight=${m < 4 ? 600 : 400} paint-order="stroke" stroke="#000" stroke-width=${2.5 * u}>${st.label}</text>`}</g>`;
+    })}</svg>`;
+}
+
 // Widefield finder (`mount-svc widefield`): live view, exposure, gain, format, FITS frames;
 // Solve plate-solves the next frame: where it points, and the mount's pointing error there.
 function WidefieldPanel({ cam, frames, send, hello }) {
   const { zoom, box, img } = useZoomPan();
   const cv = useColorView('widefield');
+  // Solve's starting position (empty: the mount's) and search radius (empty: configured); the
+  // catalogue overlay on or off. Kept in this browser.
+  const [hint, setHintState] = useState(() => loadPref('wf_solve_hint', { az: '', el: '', r: '' }));
+  const setHint = (k, v) => { const n = { ...hint, [k]: v }; setHintState(n); savePref('wf_solve_hint', n); };
+  const [stars, setStarsState] = useState(() => loadPref('wf_star_overlay', true));
+  const setStars = (v) => { setStarsState(v); savePref('wf_star_overlay', v); };
   const wf = hello?.widefield;
   const fov = cam?.fov_w_deg ? [cam.fov_w_deg, cam.fov_h_deg] : wf?.fov_deg;
   const scale = Number(cam?.arcsec_per_px || wf?.arcsec_per_px);
@@ -603,6 +639,7 @@ function WidefieldPanel({ cam, frames, send, hello }) {
         : html`<span>${cam.connected ? 'Start live view, or Solve to take and solve one frame.' : cam.message}</span>`}
       ${shown && !zoom && html`<svg viewBox="0 0 100 62.5" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
         <g stroke="var(--accent)" stroke-width="0.25" opacity="0.8"><line x1="46" y1="31.25" x2="54" y2="31.25"></line><line x1="50" y1="27.25" x2="50" y2="35.25"></line></g></svg>`}
+      ${shown && stars && overlayFits(sol, shown) && html`<${StarOverlay} sol=${sol} style=${img} />`}
       ${shown && html`<span class="tag">${live ? 'LIVE' : wasLive ? 'last live frame' : 'last frame'}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
     </div>
     <div class="toolbar">
@@ -618,8 +655,13 @@ function WidefieldPanel({ cam, frames, send, hello }) {
       <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} colour=${!!shown?.color} />
       <button class="btn" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>Capture frame</button>
       <${InspectButton} frame=${frames?.capture} />
-      <button class="btn primary" disabled=${!cam.connected || cam.solving} onClick=${() => cmd({ solve: {} })}
+      <button class="btn primary" disabled=${!cam.connected || cam.solving} onClick=${() => cmd({ solve: solveArgs(hint) })}
         title="Plate-solve the next frame: where the camera points, and the mount's pointing error">${cam.solving ? 'Solving…' : 'Solve'}</button>
+      <span class="small solvefrom" title="Where to start the search: empty uses where the mount points. Fill in az and el (degrees) for a camera off the mount or a mount that is lost; ± is how far to search (empty: configured; over ~5° the search goes area by area, a few seconds each)">
+        from az <input type="number" step="1" style="width:68px" aria-label="Solve from az" placeholder="mount" value=${hint.az} onInput=${(e) => setHint('az', e.target.value)} />
+        el <input type="number" step="1" style="width:64px" aria-label="Solve from el" placeholder="mount" value=${hint.el} onInput=${(e) => setHint('el', e.target.value)} />
+        ± <input type="number" min="1" max="90" step="1" style="width:44px" aria-label="Solve search radius" placeholder=${String(hello?.widefield?.search_radius_deg ?? 5)} value=${hint.r} onInput=${(e) => setHint('r', e.target.value)} />°</span>
+      <label class="check small" title="Catalogue stars (to mag 8) from the last solve, drawn on the image"><input type="checkbox" aria-label="Star overlay" checked=${stars} onChange=${(e) => setStars(e.target.checked)} /> Stars</label>
     </div>
     <${RecordBar} cam=${cam} cmd=${cmd} disabled=${off} />
     ${cam.dark_note && html`<div class=${'small mono' + (cam.dark_active ? '' : ' muted')} aria-label="Dark frames">${cam.dark_active ? html`<span class="recdot">●</span> ` : ''}Dark: ${cam.dark_note}</div>`}
@@ -627,7 +669,7 @@ function WidefieldPanel({ cam, frames, send, hello }) {
       ${cam.solving ? 'solving the next frame…'
         : !has ? html`<span class="muted">No solve yet.</span>`
         : sol.ok ? html`<span>RA ${hms(Number(sol.ra_deg) / 15, 1)} Dec ${dms(Number(sol.dec_deg))} · az ${Number(sol.az_deg).toFixed(2)}° el ${Number(sol.el_deg).toFixed(2)}°</span>
-            <span>pointing error <b class=${err > 600 ? 'warn' : ''}>${ang(sol.err_xel_arcsec)} x-el, ${ang(sol.err_el_arcsec)} el</b> (${ang(err)}) · roll ${Number(sol.roll_deg).toFixed(1)}° · ${Number(sol.arcsec_per_px).toFixed(2)}″/px</span>
+            <span>${sol.has_mount ? html`pointing error <b class=${err > 600 ? 'warn' : ''}>${ang(sol.err_xel_arcsec)} x-el, ${ang(sol.err_el_arcsec)} el</b> (${ang(err)})` : html`<span class="muted">no mount telemetry: no pointing error</span>`}${sol.from_hint ? ' · from the given az/el' : ''} · roll ${Number(sol.roll_deg).toFixed(1)}° · ${Number(sol.arcsec_per_px).toFixed(2)}″/px${sol.mirrored ? ' · mirrored' : ''}</span>
             <span class="muted">${sol.matched} of ${sol.stars} stars · rms ${Number(sol.rms_arcsec).toFixed(1)}″ · ${Number(sol.solve_s).toFixed(1)} s · ${sol.solver} · ${utc(sol.t_ns)} UTC</span>`
         : html`<span class="warn">${sol.message}</span>`}
     </div>

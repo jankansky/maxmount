@@ -138,6 +138,16 @@ a star database). The result goes into the camera status: RA/Dec, roll, scale, s
 and the pointing error (solved minus believed, on the sky). Every solve is appended to
 `<data_dir>/widefield/solves.jsonl` as a candidate pointing point.
 
+Wider searches: one search compares the frame's brightest stars with the brightest catalogue
+stars around the hint, which over more than ~5° are too sparse to match a small field; a larger
+radius is searched as overlapping 4.5° areas, 6° apart, in rings outward from the hint (about
+2–3 s each on the Pi; areas below the horizon skipped). Solve also takes a starting az/el (the
+GUI's "from az / el / ±" fields): for a camera not on the mount, or a mount whose position is
+unknown. Then no mount telemetry is needed (without it the result has no pointing error), and
+the solve is not logged as a pointing point. Each solution carries the catalogue stars (to mag
+8) where they fall in the frame, with names or designations; the widefield panel draws them on
+the image (Stars) to compare with a chart.
+
 **Pointing runs** (`pointrun.py`, `pointfit.py`; queryable `svc/pointing`, `pointing.proto`;
 GUI: Pointing model). A run plans points evenly over the sky between the horizon mask + 5° and
 80°, away from the Sun and the Moon. Every fourth point is taken past the zenith in full mode,
