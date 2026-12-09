@@ -12,12 +12,12 @@ realtime:
   priority: 80
   command_lead_us: 1000
 
-# Observatory site (mount-svc): Mount Wilson, as an example for simulation.
+# Observatory site (mount-svc): East Arlington, MA (neighbourhood centre), for simulation.
 site:
-  latitude_deg: 34.2247
-  longitude_deg: -118.0570
-  height_m: 1742
-  pressure_hpa: 830
+  latitude_deg: 42.405
+  longitude_deg: -71.135
+  height_m: 10
+  pressure_hpa: 1012
   temperature_c: 10
   humidity: 0.3
   dut1_s: auto            # UT1-UTC from IERS Bulletin A (cached weekly), or seconds

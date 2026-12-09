@@ -2,6 +2,7 @@
 """Measure & report: astrometry of a moving object in synthetic frames (Gaia-like stars, the
 object on a known path, noise), the identification checks, ADES output, and the gateway's
 Measurer end to end with canned services (no network)."""
+import dataclasses
 import math
 import time
 from pathlib import Path
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 
 from maxmount_svc import astrometry as am, identify, neo
-from maxmount_svc.config import ReportingSettings, load_system
+from maxmount_svc.config import ReportingSettings, Site, load_system
 from maxmount_svc.neomeasure import Measurer
 from maxmount_svc.zwo import fits_bytes
 
@@ -19,7 +20,11 @@ from . import neo_sample
 
 @pytest.fixture(scope="module")
 def settings():
-    return load_system(Path(__file__).resolve().parents[2] / "config/systems/sim-altaz/system.yaml")
+    # A fixed site, not the sim file's (which is set for demos): the synthetic object's path and
+    # the measured magnitude depend on where it is seen from.
+    s = load_system(Path(__file__).resolve().parents[2] / "config/systems/sim-altaz/system.yaml")
+    return dataclasses.replace(s, site=Site(latitude_deg=34.2247, longitude_deg=-118.0570, height_m=1742,
+                                            pressure_hpa=830, temperature_c=10))
 
 
 def test_fits_round_trip():
