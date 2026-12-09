@@ -128,8 +128,10 @@ class DarkJob:
         except Exception as e:  # noqa: BLE001 - reported in the status
             self.error = str(e) or type(e).__name__
         finally:
-            self.finished.set()
-            self._on_done(self)
+            try:
+                self._on_done(self)  # the master saved before anyone waiting on finished looks
+            finally:
+                self.finished.set()
 
 
 def temp_text(t_now: float, t_dark) -> str:

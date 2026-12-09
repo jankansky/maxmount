@@ -63,6 +63,24 @@ ZERO_ORDER_BLOCK = 4    # detection blocks (px) in spectrum mode
 IMAGE_TYPES = ["RAW8", "RAW16", "RGB24"]
 
 
+def pick_camera(names: list[str], want: str = "", exclude: str = "") -> int:
+    """Which of the connected ZWO cameras (names as the SDK lists them, e.g. "ZWO ASI462MC") to
+    open: the one whose name contains `want` (case ignored), else the only one whose name does
+    not contain `exclude` (the camera another service uses). Raises CameraError when none or,
+    with no `want`, more than one is left."""
+    low = [n.lower() for n in names]
+    if want:
+        hits = [i for i, n in enumerate(low) if want.lower() in n]
+    else:
+        hits = [i for i, n in enumerate(low) if not (exclude and exclude.lower() in n)]
+    if not hits:
+        raise CameraError(f"no ZWO camera {want!r} found over USB (connected: {', '.join(names) or 'none'})"
+                          if want else f"no ZWO camera found over USB (connected: {', '.join(names) or 'none'})")
+    if not want and len(hits) > 1:
+        raise CameraError(f"several ZWO cameras ({', '.join(names[i] for i in hits)}): name the one to use (camera: in the system file)")
+    return hits[0]
+
+
 # -- FITS -------------------------------------------------------------------------------------
 def fits_bytes(data: np.ndarray, header: dict) -> bytes:
     """A minimal FITS file: 8-bit unsigned or 16-bit (BZERO 32768) data, mono (H x W) or RGB
@@ -1192,8 +1210,9 @@ class ZwoSdkBackend(_ZwoBase):
 
     simulated = False
 
-    def __init__(self, sdk_lib: str):
+    def __init__(self, sdk_lib: str, camera: str = "", exclude: str = ""):
         super().__init__()
+        self.want, self.exclude = camera, exclude  # pick_camera: which camera, which to leave alone
         # The real camera starts in RAW16: the sensor's full depth (RAW8 keeps only the top 8
         # bits, so dim frames and darks come out as 0s and 1s).
         self.v["image_type"] = "RAW16"
@@ -1216,9 +1235,7 @@ class ZwoSdkBackend(_ZwoBase):
                 raise CameraError(f"ASI SDK {self.sdk_lib}: {e}") from None
         except OSError as e:
             raise CameraError(f"cannot load the ASI SDK library '{self.sdk_lib}' ({e}); set cameras.zwo.sdk_lib") from None
-        if asi.get_num_cameras() == 0:
-            raise CameraError("no ZWO camera found over USB")
-        cam = asi.Camera(0)
+        cam = asi.Camera(pick_camera(asi.list_cameras(), self.want, self.exclude))
         info = cam.get_camera_property()
         self.model = str(info.get("Name", "ZWO"))
         self.sensor = (int(info["MaxWidth"]), int(info["MaxHeight"]))

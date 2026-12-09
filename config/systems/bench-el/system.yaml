@@ -196,6 +196,7 @@ cameras:
   # and install its udev rules (lib/asi.rules) so the camera is usable without root.
   zwo:
     backend: sdk              # or sim: a simulated ASI224MC
+    camera: ""                # which ZWO (part of its name, e.g. "ASI533MM"); "" = the one that is not the widefield's
     sdk_lib: /usr/local/lib/libASICamera2.so
     data_dir: ~/maxmount-data # frames (FITS) and videos (SER) go to <data_dir>/zwo/<date>/
     liveview_fps: 8           # previews to the GUI; the camera itself streams faster
@@ -211,7 +212,8 @@ cameras:
   # ~100 catalogue stars (mag <= 8) in the field (fewer near the galactic poles). The Fujinon
   # HF16HA-1B (16 mm f/1.4) gives 30.6 x 23.3 deg at 83"/px.
   widefield:
-    backend: aravis           # or sim: catalogue stars where the mount really points
+    backend: aravis           # or zwo (a ZWO over USB, e.g. the ASI462MC: camera "ASI462MC", width 1936, height 1096,
+                              # pixel_um 2.9; gain in dB), or sim: catalogue stars where the mount really points
     camera: ""                # Aravis device id from arv-tool-0.8, e.g. "Allied Vision Technologies-<serial>"; "" = first found
     data_dir: ~/maxmount-data # frames go to <data_dir>/widefield/<date>/, solves to <data_dir>/widefield/solves.jsonl
     liveview_fps: 2

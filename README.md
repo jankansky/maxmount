@@ -80,7 +80,8 @@ A browser GUI runs the whole system over the local network.
 - **GigE Vision widefield finder (Aravis):** live view and plate solving. Mono cameras, or colour
   (Bayer) ones: solving on luminance, a colour preview, raw mosaics saved with `BAYERPAT`. Bin
   and centred ROIs, and SER video: the bench's 5 MP colour camera records 1920 × 1080 at 33 fps
-  or 2 × 2 binned at 36 fps with nothing dropped.
+  or 2 × 2 binned at 36 fps with nothing dropped. A ZWO camera over USB (the ASI462MC) works as
+  the widefield too (`backend: zwo`), beside the main ZWO camera (each picked by name).
 - **Nikon D500:** stills over USB (gphoto2).
 - **Previews:** scaled on the Pi (zscale by default, asinh, minmax or linear) with the levels
   shown; colour maps, invert, and DS9-style contrast and bias (right-drag or shift-drag) in the

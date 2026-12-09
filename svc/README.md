@@ -32,7 +32,7 @@ svc/.venv/bin/mount-svc --system $SYS track-tle --tle iss.tle   # wait for the n
 svc/.venv/bin/mount-svc --system $SYS adsb-sim                   # simulated ADS-B traffic at adsb.source (no receiver)
 svc/.venv/bin/mount-svc --system $SYS dslr                       # stills camera over USB (Nikon D500); --sim without one
 svc/.venv/bin/mount-svc --system $SYS zwo                        # ZWO camera (ASI SDK); --sim: a simulated ASI224MC
-svc/.venv/bin/mount-svc --system $SYS widefield                  # widefield GigE finder (Aravis), plate solving; --sim without one
+svc/.venv/bin/mount-svc --system $SYS widefield                  # widefield finder (GigE via Aravis, or a ZWO), plate solving; --sim without one
 svc/.venv/bin/mount-svc --system $SYS track-radec --ra 06:45:08.9 --dec -16:42:58 --minutes 10
 svc/.venv/bin/mount-svc --system $SYS goto --az 180 --el 45
 ```

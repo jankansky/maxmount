@@ -69,6 +69,7 @@ class DslrSettings:
 @dataclass
 class ZwoSettings:
     backend: str = "sdk"              # sdk | sim
+    camera: str = ""                  # which ZWO camera (part of its name, e.g. "ASI533MM"); "" = the only one (not the widefield's)
     sdk_lib: str = "/usr/local/lib/libASICamera2.so"  # ZWO's ASI SDK library (from ZWO's developer page)
     data_dir: str = "~/maxmount-data"  # frames go to <data_dir>/zwo/<date>/
     liveview_fps: float = 8.0         # preview frames to the GUI (the camera streams faster)
@@ -209,8 +210,9 @@ class WidefieldSettings:
     """The widefield (finder) GigE camera, `mount-svc widefield` (system file cameras.widefield).
     Defaults: Allied Vision Prosilica GS1380 (Sony ICX285 CCD, mono, global shutter, 1360 x 1024,
     6.45 um) behind a 35 mm lens: 14.3 x 10.8 deg, 38"/px."""
-    backend: str = "aravis"           # aravis | sim
-    camera: str = ""                  # Aravis device id (arv-tool-0.8 lists them), or "" for the first camera found
+    backend: str = "aravis"           # aravis (GigE) | zwo (USB, the ASI SDK of cameras.zwo.sdk_lib) | sim
+    camera: str = ""                  # aravis: device id or address (arv-tool-0.8 lists them), "" = the first found;
+                                      # zwo: part of the camera's name (e.g. "ASI462MC"), "" = the only one (not cameras.zwo's)
     data_dir: str = "~/maxmount-data"  # frames go to <data_dir>/widefield/<date>/, solves to .../widefield/solves.jsonl
     liveview_fps: float = 2.0
     pixel_um: float = 6.45
@@ -236,6 +238,7 @@ class WidefieldSettings:
     legacy_gvsp: bool = False         # read the stream here (gvsp.py): old firmware Aravis rejects (GS1380 1.42); also switched on by itself
     legacy_stream_rate: float = 115e6  # ... the camera's stream rate then, bytes/s (the GS1380's throttle corrupts frames: keep it at full)
     sim_distortion_k1: float = 0.0    # the simulated lens' radial distortion (platesolve's convention)
+    usb_bandwidth: int = 40           # zwo: the camera's share of USB 3 (%, the SDK's BandWidth), leaving room for the main camera
 
     @property
     def arcsec_per_px(self) -> float:

@@ -333,7 +333,8 @@ def cmd_zwo(args, sys_: SystemSettings) -> int:
 
     cfg = sys_.zwo
     try:
-        backend = ZwoSimBackend(model=cfg.sim_camera) if (args.sim or cfg.backend == "sim") else ZwoSdkBackend(cfg.sdk_lib)
+        backend = ZwoSimBackend(model=cfg.sim_camera) if (args.sim or cfg.backend == "sim") else ZwoSdkBackend(
+            cfg.sdk_lib, cfg.camera, exclude=sys_.widefield.camera if sys_.widefield.backend == "zwo" else "")
         backend.record_buffer_bytes = int(cfg.record_buffer_mb * 1e6)
         backend.record_min_free_bytes = int(cfg.record_min_free_mb * 1e6)
         backend.roi_latency_frames = backend.tracker.latency_frames = int(cfg.roi_latency_frames)
@@ -416,12 +417,17 @@ def cmd_optics(args, sys_: SystemSettings) -> int:
 def cmd_widefield(args, sys_: SystemSettings) -> int:
     from .camera import CameraError
     from .mount import MountClient
-    from .widefield import AravisBackend, WidefieldService, WidefieldSimBackend
+    from .widefield import AravisBackend, WidefieldService, WidefieldSimBackend, ZwoWidefieldBackend
 
     cfg = sys_.widefield
     sim = args.sim or cfg.backend == "sim"
     try:
-        backend = WidefieldSimBackend(cfg, sys_.site) if sim else AravisBackend(cfg)
+        if sim:
+            backend = WidefieldSimBackend(cfg, sys_.site)
+        elif cfg.backend == "zwo":  # the main ZWO camera (cameras.zwo.camera) is left alone
+            backend = ZwoWidefieldBackend(cfg, sys_.zwo.sdk_lib, exclude=sys_.zwo.camera)
+        else:
+            backend = AravisBackend(cfg)
         backend.record_buffer_bytes = int(cfg.record_buffer_mb * 1e6)
         backend.record_min_free_bytes = int(cfg.record_min_free_mb * 1e6)
     except CameraError as e:
@@ -436,7 +442,7 @@ def cmd_widefield(args, sys_: SystemSettings) -> int:
             backend.pointing = svc.pointing  # the simulated sky follows the mount's encoders
         svc.start()
         w, h = cfg.fov_deg
-        print(f"widefield camera service on {svc.key('*')} ({'simulated' if sim else 'Aravis'}; "
+        print(f"widefield camera service on {svc.key('*')} ({'simulated' if sim else 'ZWO SDK' if cfg.backend == 'zwo' else 'Aravis'}; "
               f"{w:.1f} x {h:.1f} deg, {cfg.arcsec_per_px:.1f}\"/px, solver {cfg.solver}); Ctrl-C to stop")
         while not stop:
             time.sleep(0.2)
@@ -541,7 +547,7 @@ def main(argv=None) -> int:
     p.add_argument("--sim", action="store_true", help="a simulated focuser (with backlash) and filter wheel")
     p.set_defaults(func=cmd_optics)
 
-    p = sub.add_parser("widefield", help="serve the widefield GigE camera (Aravis) for the GUI: live view, FITS frames, plate solving")
+    p = sub.add_parser("widefield", help="serve the widefield camera (GigE through Aravis, or a ZWO over USB) for the GUI: live view, FITS frames, plate solving")
     p.add_argument("--sim", action="store_true", help="a simulated camera: catalogue stars where the simulated mount really points")
     p.set_defaults(func=cmd_widefield)
 

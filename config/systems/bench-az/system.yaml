@@ -197,6 +197,7 @@ cameras:
   # and install its udev rules (lib/asi.rules) so the camera is usable without root.
   zwo:
     backend: sdk              # or sim: a simulated ASI224MC
+    camera: ""                # which ZWO (part of its name, e.g. "ASI533MM"); "" = the one that is not the widefield's
     sdk_lib: /usr/local/lib/libASICamera2.so
     data_dir: ~/maxmount-data # frames (FITS) and videos (SER) go to <data_dir>/zwo/<date>/
     liveview_fps: 8           # previews to the GUI; the camera itself streams faster
@@ -214,7 +215,8 @@ cameras:
   # camera "10.42.0.4", width 1360, height 1024, pixel_um 6.45, focal_mm 50, gain 0,
   # packet_size 1500 and legacy_gvsp true to use it.
   widefield:
-    backend: aravis           # or sim: catalogue stars where the mount really points
+    backend: aravis           # or zwo (a ZWO over USB, e.g. the ASI462MC: camera "ASI462MC", width 1936, height 1096,
+                              # pixel_um 2.9; gain in dB), or sim: catalogue stars where the mount really points
     camera: "10.42.0.3"       # Aravis device id or address; "" = first found
     data_dir: ~/maxmount-data # frames go to <data_dir>/widefield/<date>/, solves to <data_dir>/widefield/solves.jsonl
     liveview_fps: 2

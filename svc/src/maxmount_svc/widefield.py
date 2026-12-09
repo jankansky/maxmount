@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The widefield (finder) camera service, `mount-svc widefield` (camera id "widefield").
 
-A GigE camera with its own lens, like a finder scope, fixed to the tube: live view at a few
+A GigE or USB camera with its own lens, like a finder scope, fixed to the tube: live view at a few
 frames per second, single frames saved as FITS on the Pi, and plate solving (platesolve.py):
 where a frame really points on the sky, compared with where the mount believed it pointed.
 Every solve is logged as a candidate pointing-model point (<data_dir>/widefield/solves.jsonl);
@@ -16,6 +16,8 @@ Backends:
   AravisBackend   a GigE Vision camera (Allied Vision GS1380 and others) through Aravis 0.8
                   (PyGObject: gi.repository.Aravis; apt install gir1.2-aravis-0.8 python3-gi).
                   Mono8/Mono16, exposure, gain. Imported only when used.
+  ZwoWidefieldBackend  a ZWO ASI camera over USB (the ASI462MC and others) through the ASI SDK,
+                  as the main camera (zwo.py): raw Bayer mosaic or mono, exposure, gain (dB).
   WidefieldSimBackend  renders catalogue stars (skycat, mag <= 8) where the camera REALLY
                   points: the encoder angles through the inverse of a "true" pointing model
                   (cameras.widefield.sim_model) and a sensor rotation, with sky background,
@@ -891,6 +893,161 @@ class AravisBackend(_WidefieldBase):
             return self._pop(self.exposure_s() + 5.0, skip_bad=True)
         finally:
             self._end_video()
+
+
+class ZwoWidefieldBackend(_WidefieldBase):
+    """A ZWO ASI camera (USB 3) through the ASI SDK and `zwoasi`, as the main camera
+    (zwo.ZwoSdkBackend), e.g. the ASI462MC: the raw mosaic (RAW16 / RAW8) of a colour camera,
+    MONO16 / MONO8 of a mono one. Gain is in dB (the SDK's gain unit is 0.1 dB); the offset stays
+    at the camera's default; the USB share is cameras.widefield.usb_bandwidth so the main
+    camera keeps the rest. sdk_lib: the SDK library (cameras.zwo.sdk_lib); exclude: the main
+    camera's name, so with camera "" this opens the other one."""
+
+    BAYER = {0: "RGGB", 1: "BGGR", 2: "GRBG", 3: "GBRG"}  # ASI_BAYER_RG, _BG, _GR, _GB
+
+    def __init__(self, cfg: WidefieldSettings, sdk_lib: str, exclude: str = ""):
+        super().__init__(cfg)
+        try:
+            import zwoasi as asi  # type: ignore[import-not-found]
+        except ImportError as e:
+            raise CameraError("zwoasi is not installed: pip install 'maxmount-svc[zwo]'") from e
+        self.asi = asi
+        self.sdk_lib = sdk_lib
+        self.exclude = exclude
+        self.cam = None
+        self._buf: bytearray | None = None
+        self._deep = True
+
+    def open(self) -> str:
+        from .zwo import pick_camera
+
+        asi = self.asi
+        try:
+            asi.init(self.sdk_lib)
+        except asi.ZWO_Error as e:
+            if "already" not in str(e).lower():
+                raise CameraError(f"ASI SDK {self.sdk_lib}: {e}") from None
+        except OSError as e:
+            raise CameraError(f"cannot load the ASI SDK library '{self.sdk_lib}' ({e}); set cameras.zwo.sdk_lib") from None
+        cam = asi.Camera(pick_camera(asi.list_cameras(), self.cfg.camera, self.exclude))
+        info = cam.get_camera_property()
+        self.model = str(info.get("Name", "ZWO"))
+        self.sensor = (int(info["MaxWidth"]), int(info["MaxHeight"]))
+        self.pixel_um = float(info.get("PixelSize", self.cfg.pixel_um))
+        if self.sensor != (self.cfg.width, self.cfg.height):
+            log.warning("widefield: sensor %dx%d differs from cameras.widefield width/height %dx%d (field of view uses the config)",
+                        *self.sensor, self.cfg.width, self.cfg.height)
+        if info.get("IsColorCam"):
+            self.bayer = self.BAYER.get(int(info.get("BayerPattern", 0)), "RGGB")
+            self.formats = list(BAYER_FORMATS)
+            self.v["format"] = "RAW16" if self.v["format"] in ("MONO16", "RAW16") else "RAW8"
+        self.bins = [b for b in (1, 2, 4) if b in [int(x) for x in info.get("SupportedBins", [1]) if x]]
+        ctl = cam.get_controls()
+        if "Exposure" in ctl:
+            c = ctl["Exposure"]
+            self.limits["exposure_ms"] = (c["MinValue"] / 1000, min(c["MaxValue"] / 1000, 30000.0), 0.01)
+        if "Gain" in ctl:
+            c = ctl["Gain"]
+            self.limits["gain"] = (c["MinValue"] / 10, c["MaxValue"] / 10, 0.1)
+            self.v["gain"] = min(max(self.v["gain"], self.limits["gain"][0]), self.limits["gain"][1])
+        self.cam = cam
+        try:
+            # Fixed settings for plate solving: no auto exposure or gain (set_control_value
+            # turns auto off); the USB share; the offset at the camera's default.
+            if "BandWidth" in ctl:
+                c = ctl["BandWidth"]
+                cam.set_control_value(asi.ASI_BANDWIDTHOVERLOAD, int(min(max(self.cfg.usb_bandwidth, c["MinValue"]), c["MaxValue"])))
+            if "Offset" in ctl:
+                cam.set_control_value(asi.ASI_OFFSET, int(ctl["Offset"]["DefaultValue"]))
+        except asi.ZWO_Error as e:
+            raise CameraError(f"widefield {self.model}: {e}") from None
+        for n in ("geometry", "exposure_ms", "gain"):
+            self._apply(n)
+        self._read_temperature()
+        return self.model
+
+    def close(self) -> None:
+        if self._video:
+            self._stop_video()
+        if self.cam is not None:
+            try:
+                self.cam.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.cam = None
+
+    def full_scale(self) -> float:
+        return 65535.0 if self._deep else 255.0
+
+    def _read_temperature(self) -> None:
+        try:
+            self._temperature = self.cam.get_control_value(self.asi.ASI_TEMPERATURE)[0] / 10
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _apply(self, name: str) -> None:
+        asi, cam = self.asi, self.cam
+        if cam is None:
+            return
+        try:
+            if name == "exposure_ms":
+                cam.set_control_value(asi.ASI_EXPOSURE, int(round(self.v["exposure_ms"] * 1000)))
+            elif name == "gain":
+                cam.set_control_value(asi.ASI_GAIN, int(round(self.v["gain"] * 10)))
+            elif name in ("format", "bin", "roi", "geometry"):
+                # The ROI centred in the binned sensor, with the SDK's alignment (width % 8,
+                # height % 2) and an even origin (the Bayer phase stays).
+                b = self.bin
+                w, h = self.frame_size()
+                w, h = w // 8 * 8, h // 2 * 2
+                sw, sh = self.sensor[0] // b, self.sensor[1] // b
+                self._deep = self.v["format"] in ("MONO16", "RAW16")
+                cam.set_roi(start_x=(sw - w) // 2 // 2 * 2, start_y=(sh - h) // 2 // 2 * 2, width=w, height=h, bins=b,
+                            image_type=asi.ASI_IMG_RAW16 if self._deep else asi.ASI_IMG_RAW8)
+                self._buf = bytearray(w * h * (2 if self._deep else 1))  # reused for every frame
+        except asi.ZWO_Error as e:
+            raise CameraError(f"{name}: {e}") from None
+
+    def frame_size(self) -> tuple[int, int]:
+        w, h = super().frame_size()
+        return w // 8 * 8, h // 2 * 2
+
+    def _stamp(self) -> int:
+        """Mid-exposure time of the frame just read: now, minus half the exposure and the
+        readout + transfer (cameras.widefield.latency_ms)."""
+        return time.time_ns() - int(self.exposure_s() * NS / 2) - int(self.cfg.latency_ms * 1e6)
+
+    def _begin_video(self) -> None:
+        self.cam.start_video_capture()
+
+    def _end_video(self) -> None:
+        try:
+            self._dropped = int(self.cam.get_dropped_frames())
+            self.cam.stop_video_capture()
+        except Exception:  # noqa: BLE001
+            pass
+        self._read_temperature()
+
+    def _grab(self):
+        try:
+            a = self.cam.capture_video_frame(buffer_=self._buf, timeout=int(self.v["exposure_ms"] * 2 + 500))
+        except self.asi.ZWO_Error as e:
+            raise CameraError(f"no frame from the camera ({e})") from None
+        t = self._stamp()
+        try:
+            self._dropped = int(self.cam.get_dropped_frames())
+        except Exception:  # noqa: BLE001
+            pass
+        return a.copy(), t  # the SDK fills the same buffer every frame
+
+    def _snapshot(self):
+        try:
+            a = self.cam.capture(buffer_=self._buf)
+        except self.asi.ZWO_Error as e:
+            raise CameraError(f"exposure failed ({e})") from None
+        t = self._stamp()
+        self._read_temperature()
+        return a.copy(), t
 
 
 # -- the service ----------------------------------------------------------------------------------
