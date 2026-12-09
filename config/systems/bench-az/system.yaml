@@ -205,31 +205,33 @@ cameras:
     record_min_free_mb: 2048  # recording stops when the disk has less free space than this
     roi_latency_frames: 2     # ROI tracking: frames still read at the old ROI position after a move
                               # (to be measured on the real camera)
-  # widefield: the GigE finder camera with its own lens (`mount-svc widefield`), through Aravis
-  # (apt install gir1.2-aravis-0.8 aravis-tools; PyGObject linked into the venv). On the bench:
-  # the colour GigE camera from The Imaging Source, OEM-labelled "UBER Uber_1 (SC)": 2592 x 1944,
-  # BayerGR8/16 only (the service solves on luminance and saves the raw mosaic with BAYERPAT), on
-  # eth1 at 10.42.0.3 (the Pi's eth1 is 10.42.0.1/24), Tamron 8 mm f/1.4 (~70"/px measured on the
-  # Big Dipper, image mirrored). The Allied Vision GS1380 (mono CCD, 1360 x 1024, 6.45 um, Nikkor
-  # 50 mm) is at 10.42.0.4 but its frames arrive scrambled (firmware 1.42; under investigation):
-  # camera "10.42.0.4", width 1360, height 1024, pixel_um 6.45, focal_mm 50, gain 0,
-  # packet_size 1500 and legacy_gvsp true to use it.
+  # widefield: the finder camera with its own lens (`mount-svc widefield`). On the bench: a ZWO
+  # ASI462MC over USB 3 (IMX462 colour, 1936 x 1096, 2.9 um, RGGB; the service solves on luminance
+  # and saves the raw mosaic with BAYERPAT) with the Nikkor 50 mm f/1.8G (F-to-C adapter):
+  # 6.4 x 3.6 deg, 12"/px. UV filter only so far: no IR cut yet, so stars are soft and haloed
+  # (the lens does not bring the near IR to the same focus); stopping down to ~f/2.5 helps.
+  # Other finder cameras, through Aravis (apt install gir1.2-aravis-0.8; PyGObject in the venv):
+  # - The Imaging Source colour GigE ("UBER Uber_1 (SC)") at 10.42.0.3 on eth1 (10.42.0.1/24):
+  #   backend aravis, camera "10.42.0.3", width 2592, height 1944, pixel_um 2.2, focal_mm 8
+  #   (Tamron 8 mm; ~70"/px measured on the Big Dipper, image mirrored), packet_size 0.
+  # - Allied Vision GS1380 at 10.42.0.4: frames arrive scrambled (camera fault, firmware 1.42):
+  #   width 1360, height 1024, pixel_um 6.45, packet_size 1500, legacy_gvsp true.
   widefield:
-    backend: aravis           # or zwo (a ZWO over USB, e.g. the ASI462MC: camera "ASI462MC", width 1936, height 1096,
-                              # pixel_um 2.9; gain in dB), or sim: catalogue stars where the mount really points
-    camera: "10.42.0.3"       # Aravis device id or address; "" = first found
+    backend: zwo              # zwo (USB, the ASI SDK of cameras.zwo.sdk_lib) | aravis (GigE) | sim
+    camera: "ASI462MC"        # zwo: part of the camera's name; aravis: device id or address
     data_dir: ~/maxmount-data # frames go to <data_dir>/widefield/<date>/, solves to <data_dir>/widefield/solves.jsonl
     liveview_fps: 2
-    pixel_um: 2.2
-    width: 2592
-    height: 1944
-    focal_mm: 8               # Tamron 004384, 8 mm f/1.4: nominal (57"/px; ~70"/px measured); the solver allows +-12 %: put the solved value here
+    pixel_um: 2.9
+    width: 1936
+    height: 1096
+    focal_mm: 50              # Nikkor 50 mm f/1.8G: nominal; the solver allows +-12 %: put the solved value here
     distortion_k1: 0          # radial distortion at the corners (0.01 = 1 %): every solve fits it and reports it; put the typical value here
     latency_ms: 0             # frame arrival after the exposure ends (readout + transfer, ~tens of ms): to measure
-    exposure_ms: 500
-    gain: 10                  # dB
-    packet_size: 0            # GigE packet size; 0 = negotiate (8192+ with jumbo frames on eth1)
-    legacy_gvsp: false        # true for the GS1380 (firmware 1.42: Aravis rejects its stream; gvsp.py reads it)
+    exposure_ms: 1000
+    gain: 20                  # dB (the ASI SDK's gain unit is 0.1 dB)
+    usb_bandwidth: 40         # % of USB 3, leaving the rest for the main ZWO camera
+    packet_size: 0            # aravis only
+    legacy_gvsp: false        # aravis only (GS1380)
     solver: builtin           # builtin (numpy, catalogue to mag 8) | astap (astap_cli + a star database)
     astap_path: astap_cli
     search_radius_deg: 5      # how far from the mount's position a solve looks
