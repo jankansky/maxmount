@@ -39,4 +39,13 @@ def test_solve_from_a_given_az_el_without_mount_telemetry(tmp_path):
     assert len(sol.overlay) >= 10 and (xs > -6).all() and (xs < w + 5).all()
     assert all(s.label for s in sol.overlay if s.mag < svc.LABEL_MAG)
     assert not (tmp_path / "widefield" / "solves.jsonl").exists()  # not a pointing-model point
+    # The frame on screen (here a capture) by its time: that frame is solved, not a new one.
+    shot = cam.capture(0, None, False)
+    assert shot.t_ns
+    time.sleep(0.05)
+    hint = dict(use_hint=True, hint_az_deg=az, hint_el_deg=el, search_radius_deg=3)
+    sol = svc.solve(mpb.Solve(frame_t_ns=shot.t_ns, **hint), time.time_ns())
+    assert sol.ok and sol.t_ns == shot.t_ns, sol.message
+    sol = svc.solve(mpb.Solve(frame_t_ns=shot.t_ns - 10**9, **hint), time.time_ns())
+    assert not sol.ok and "no longer kept" in sol.message
     cam.close()

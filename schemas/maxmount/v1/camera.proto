@@ -167,6 +167,7 @@ message Solve {
   bool use_hint = 3;
   double hint_az_deg = 4;
   double hint_el_deg = 5;
+  int64 frame_t_ns = 6;         // solve this frame (one shown in the GUI: its t_ns, mid-exposure) instead of the next
 }
 
 message SetCameraSetting {

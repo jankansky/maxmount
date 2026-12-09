@@ -169,6 +169,7 @@ class Shot:
     gain: float = 0.0
     bit_depth: int = 0
     note: str = ""
+    t_ns: int = 0  # the frame's mid-exposure time, when known (its preview carries it as t_ns)
 
 
 class SimBackend:
@@ -918,7 +919,7 @@ class CameraService:
             stretch = self._scale
         if shot.preview_array is not None or shot.preview_jpeg:
             meta = {"gain": shot.gain, "bit_depth": shot.bit_depth, "files": files, "exposure_s": exposure,
-                    "iso": values.get("iso", ""), "shutter": values.get("shutterspeed", "")}
+                    "iso": values.get("iso", ""), "shutter": values.get("shutterspeed", ""), "t_ns": shot.t_ns}
             with self._lock:
                 self._last_shot = (shot.preview_array, shot.preview_jpeg, shot.full_scale, meta)
             self._publish_capture(stretch)
@@ -1026,6 +1027,9 @@ class CameraService:
         if a is not None:
             img, full = a()
             f = frame_from_array(img, "liveview", stretch, 1024, full_scale=full)
+            t = getattr(self.backend, "preview_t_ns", 0)  # the frame's own time, when the backend knows it
+            if t:
+                f.t_ns = int(t)
             info = getattr(self.backend, "preview_info", None) or {}
             if info.get("roi"):
                 f.roi.extend(int(v) for v in info["roi"])
@@ -1106,6 +1110,8 @@ class CameraService:
         f.gain, f.bit_depth = m["gain"], m["bit_depth"]
         f.files.extend(m["files"])
         f.exposure_s, f.iso, f.shutter = m["exposure_s"], m["iso"], m["shutter"]
+        if m.get("t_ns"):
+            f.t_ns = int(m["t_ns"])
         self._publish_frame(f)
 
     def _publish_frame(self, f) -> None:

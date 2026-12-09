@@ -919,12 +919,20 @@ def test_widefield_solve_and_pointing_run(gui_url, served, tmp_path):  # noqa: F
             assert "of 80 stars" in sol.text_content()
             panel.get_by_role("button", name="Live view").click()
             panel.locator(".frameimg").wait_for(timeout=15000)
-            # The catalogue overlay from the solve, on the live frames; the Stars box hides it.
+            assert panel.locator("svg.star-overlay").count() == 0  # that solve's frame is not on screen
+            # Solve the frame on screen: it stays on screen with the catalogue overlay.
+            page.wait_for_timeout(1000)
+            panel.get_by_role("button", name="Solve").click()
+            panel.locator(".tag", has_text="SOLVED FRAME").wait_for(timeout=30000)
             panel.locator("svg.star-overlay circle").first.wait_for(timeout=10000)
             assert panel.locator("svg.star-overlay circle").count() >= 10
             panel.get_by_label("Star overlay").uncheck()
             assert panel.locator("svg.star-overlay").count() == 0
             panel.get_by_label("Star overlay").check()
+            assert panel.locator("svg.star-overlay circle").count() >= 10
+            panel.get_by_role("button", name="Back to live").click()
+            panel.locator(".tag", has_text="LIVE").wait_for(timeout=5000)
+            assert panel.locator("svg.star-overlay").count() == 0
             # Solve from a given az/el (here where the last solve found the centre, 3 deg off in az).
             import re as _re
             m = _re.search(r"az ([0-9.]+)° el ([0-9.-]+)°", sol.text_content())

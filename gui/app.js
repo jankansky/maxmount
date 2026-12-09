@@ -605,6 +605,17 @@ function WidefieldPanel({ cam, frames, send, hello }) {
   const setHint = (k, v) => { const n = { ...hint, [k]: v }; setHintState(n); savePref('wf_solve_hint', n); };
   const [stars, setStarsState] = useState(() => loadPref('wf_star_overlay', true));
   const setStars = (v) => { setStarsState(v); savePref('wf_star_overlay', v); };
+  // Solve takes the frame on screen; when its solution comes back that frame is held on screen
+  // with the catalogue overlay (on a fixed tripod the sky drifts, so later frames would not
+  // match) until Back to live. pending: { id, frame } of the request in flight.
+  const [pending, setPending] = useState(null);
+  const [held, setHeld] = useState(null);
+  const solNow = cam?.solution;
+  useEffect(() => {
+    if (!pending || !solNow || String(solNow.id) !== pending.id || cam?.solving) return;
+    if (solNow.ok && pending.frame && String(solNow.t_ns) === String(pending.frame.t_ns)) setHeld(pending.frame);
+    setPending(null);
+  }, [solNow?.id, solNow?.t_ns, cam?.solving]);
   const wf = hello?.widefield;
   const fov = cam?.fov_w_deg ? [cam.fov_w_deg, cam.fov_h_deg] : wf?.fov_deg;
   const scale = Number(cam?.arcsec_per_px || wf?.arcsec_per_px);
@@ -615,9 +626,11 @@ function WidefieldPanel({ cam, frames, send, hello }) {
       (add <code>--sim</code> to try it without the camera).<//>`;
   }
   const cmd = (args) => send('camera', { camera_id: 'widefield', ...args });
-  const live = cam.liveview && frames?.live;
-  const shown = live ? frames.live : newestFrame(frames);
-  const wasLive = !live && !!shown && shown === frames?.live;
+  const liveNow = cam.liveview && frames?.live;
+  const current = liveNow ? frames.live : newestFrame(frames);
+  const shown = held || current;
+  const live = liveNow && !held;
+  const wasLive = !live && !held && !!shown && shown === frames?.live;
   const busy = cam.state === 'exposing' || cam.state === 'downloading';
   const off = !cam.connected || busy;
   const field = (n) => {
@@ -639,8 +652,8 @@ function WidefieldPanel({ cam, frames, send, hello }) {
         : html`<span>${cam.connected ? 'Start live view, or Solve to take and solve one frame.' : cam.message}</span>`}
       ${shown && !zoom && html`<svg viewBox="0 0 100 62.5" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
         <g stroke="var(--accent)" stroke-width="0.25" opacity="0.8"><line x1="46" y1="31.25" x2="54" y2="31.25"></line><line x1="50" y1="27.25" x2="50" y2="35.25"></line></g></svg>`}
-      ${shown && stars && overlayFits(sol, shown) && html`<${StarOverlay} sol=${sol} style=${img} />`}
-      ${shown && html`<span class="tag">${live ? 'LIVE' : wasLive ? 'last live frame' : 'last frame'}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
+      ${shown && stars && overlayFits(sol, shown) && String(sol.t_ns) === String(shown.t_ns) && html`<${StarOverlay} sol=${sol} style=${img} />`}
+      ${shown && html`<span class="tag">${held ? `SOLVED FRAME · ${utc(held.t_ns)} UTC` : live ? 'LIVE' : wasLive ? 'last live frame' : 'last frame'}${zoom ? ' · 3×' : ''}<br />${scaleTag(shown, cv.view)}</span>`}
     </div>
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}
@@ -655,13 +668,19 @@ function WidefieldPanel({ cam, frames, send, hello }) {
       <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} colour=${!!shown?.color} />
       <button class="btn" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>Capture frame</button>
       <${InspectButton} frame=${frames?.capture} />
-      <button class="btn primary" disabled=${!cam.connected || cam.solving} onClick=${() => cmd({ solve: solveArgs(hint) })}
-        title="Plate-solve the next frame: where the camera points, and the mount's pointing error">${cam.solving ? 'Solving…' : 'Solve'}</button>
+      <button class="btn primary" disabled=${!cam.connected || cam.solving} onClick=${() => {
+          const id = String(Date.now());
+          setHeld(null);
+          setPending({ id, frame: current });
+          cmd({ solve: { ...solveArgs(hint), id, ...(current?.t_ns ? { frame_t_ns: current.t_ns } : {}) } });
+        }}
+        title="Plate-solve the frame on screen (or the next one): where the camera points, and the mount's pointing error; the solved frame stays on screen with the catalogue stars">${cam.solving ? 'Solving…' : 'Solve'}</button>
       <span class="small solvefrom" title="Where to start the search: empty uses where the mount points. Fill in az and el (degrees) for a camera off the mount or a mount that is lost; ± is how far to search (empty: configured; over ~5° the search goes area by area, a few seconds each)">
         from az <input type="number" step="1" style="width:68px" aria-label="Solve from az" placeholder="mount" value=${hint.az} onInput=${(e) => setHint('az', e.target.value)} />
         el <input type="number" step="1" style="width:64px" aria-label="Solve from el" placeholder="mount" value=${hint.el} onInput=${(e) => setHint('el', e.target.value)} />
         ± <input type="number" min="1" max="90" step="1" style="width:44px" aria-label="Solve search radius" placeholder=${String(hello?.widefield?.search_radius_deg ?? 5)} value=${hint.r} onInput=${(e) => setHint('r', e.target.value)} />°</span>
       <label class="check small" title="Catalogue stars (to mag 8) from the last solve, drawn on the image"><input type="checkbox" aria-label="Star overlay" checked=${stars} onChange=${(e) => setStars(e.target.checked)} /> Stars</label>
+      ${held && html`<button class="btn" onClick=${() => setHeld(null)} title="Stop holding the solved frame: show the camera's frames again">Back to live</button>`}
     </div>
     <${RecordBar} cam=${cam} cmd=${cmd} disabled=${off} />
     ${cam.dark_note && html`<div class=${'small mono' + (cam.dark_active ? '' : ' muted')} aria-label="Dark frames">${cam.dark_active ? html`<span class="recdot">●</span> ` : ''}Dark: ${cam.dark_note}</div>`}

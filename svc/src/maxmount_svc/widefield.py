@@ -247,6 +247,10 @@ class _WidefieldBase:
         self._dark_job: darks.DarkJob | None = None
         self._dark_msg = ""
         self.capped = False  # simulator: darks are taken with the lens capped
+        # The frames last shown (previews and captures), raw, by mid-exposure time: Solve can
+        # take the one on screen. preview_t_ns: the time of the frame preview_array returned.
+        self._recent: deque = deque(maxlen=6)
+        self.preview_t_ns = 0
 
     @property
     def bin(self) -> int:
@@ -535,12 +539,28 @@ class _WidefieldBase:
         while time.monotonic() < end:
             with self._lock:
                 if self._latest is not None:
-                    latest = self._latest.copy()
+                    latest, t, exp = self._latest.copy(), self._latest_t, self._latest_exp
                     break
             time.sleep(0.01)
         else:
             raise CameraError("no frame from the camera")
+        self._remember(latest, t, exp)
+        self.preview_t_ns = t
         return self.display(self.calibrate(latest)), self.full_scale()
+
+    def _remember(self, raw: np.ndarray, t_mid: int, exp_s: float) -> None:
+        with self._lock:
+            if not self._recent or self._recent[-1][0] != t_mid:
+                self._recent.append((t_mid, raw, exp_s))
+
+    def shown_frame(self, t_ns: int, calibrated: bool = True) -> tuple[np.ndarray, int, float]:
+        """A frame recently shown (preview or capture) by its mid-exposure time: (frame, t, exp)."""
+        with self._lock:
+            hit = next((r for r in reversed(self._recent) if abs(r[0] - t_ns) < 1_000_000), None)
+        if hit is None:
+            raise CameraError("that frame is no longer kept: solve again")
+        t, raw, exp = hit
+        return (self.calibrate(raw) if calibrated else raw), t, exp
 
     def frame_after(self, t_ns: int, timeout_s: float | None = None, calibrated: bool = True) -> tuple[np.ndarray, int, float]:
         """The first frame whose exposure starts at or after t_ns: (frame, mid-exposure ns,
@@ -564,6 +584,7 @@ class _WidefieldBase:
 
     def capture(self, bulb_s: float, abort: threading.Event, download_raw: bool) -> Shot:
         frame, t_mid, exp_s = self.frame_after(time.time_ns(), calibrated=False)  # the file stays raw
+        self._remember(frame, t_mid, exp_s)
         t_start = t_mid - int(exp_s * NS / 2)
         hdr = {
             "DATE-OBS": time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t_start / NS)) + f".{t_start % NS // 1_000_000:03d}",
@@ -581,7 +602,7 @@ class _WidefieldBase:
         name = f"{self.v['format']}_{w}x{h}_{self.v['exposure_ms']:g}ms.fits"
         bits = 16 if frame.dtype == np.uint16 else 8
         return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self.display(self.calibrate(frame)), full_scale=self.full_scale(),
-                    gain=float(self.v["gain"]), bit_depth=bits, note="widefield")
+                    gain=float(self.v["gain"]), bit_depth=bits, note="widefield", t_ns=t_mid)
 
     # Implemented by the backends.
     def _apply(self, name: str) -> None: ...
@@ -1149,7 +1170,7 @@ class WidefieldService(CameraService):
         arg = mpb.Solve()
         arg.CopyFrom(cmd.solve)
         threading.Thread(target=self._solve_thread, args=(arg, time.time_ns()), daemon=True, name="solve").start()
-        return True, "solving the next frame"
+        return True, "solving the frame shown" if arg.frame_t_ns else "solving the next frame"
 
     def _solve_thread(self, arg, t_req: int) -> None:
         self._set(message="solving: waiting for a frame")
@@ -1165,7 +1186,13 @@ class WidefieldService(CameraService):
     def solve(self, arg, t_req: int) -> mpb.PlateSolution:
         site = self.settings.site
         cfg = self.cfg
-        frame, t_mid, exp_s = self.backend.frame_after(t_req)
+        if arg.frame_t_ns:  # the frame on screen
+            try:
+                frame, t_mid, exp_s = self.backend.shown_frame(arg.frame_t_ns)
+            except CameraError as e:
+                return mpb.PlateSolution(t_ns=time.time_ns(), ok=False, message=f"no solve: {e}", id=arg.id, solver=cfg.solver)
+        else:
+            frame, t_mid, exp_s = self.backend.frame_after(t_req)
         sol = mpb.PlateSolution(t_ns=t_mid, id=arg.id, exposure_s=exp_s, solver=cfg.solver)
         if site is not None:
             sol.temperature_c, sol.pressure_hpa = site.temperature_c, site.pressure_hpa

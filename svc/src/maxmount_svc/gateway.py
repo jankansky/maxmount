@@ -21,7 +21,7 @@ WebSocket messages (JSON):
           aircraft {max_range_km, show, selected} (local ADS-B receiver: list, map, sky, the selected one's path),
           set_imaging {profile} (the active narrow-field imaging profile; broadcast as {"type": "imaging"}),
           camera {camera_id, set {name, value} | capture {bulb_s} | liveview | save_to | stretch | scale | abort
-                  | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg, hint_az_deg, hint_el_deg}
+                  | record {on, duration_s, max_frames} | roi_track {on, x, y, recenter} | solve {search_radius_deg, hint_az_deg, hint_el_deg, frame_t_ns, id}
                   | save_spectrum {seconds}}
             (to camera/<id>/cmd; status arrives as {"type": "camera"}, frames as {"type": "camframe"}),
           focuser {id, move_to | move_by | stop | abort | autofocus {mode, wavelength_nm, points, step, collimation}
@@ -655,6 +655,9 @@ class Gateway:
         elif "solve" in args:
             sv = args["solve"] or {}
             cmd.solve.search_radius_deg = float(sv.get("search_radius_deg") or 0)
+            cmd.solve.id = str(sv.get("id") or "")
+            if sv.get("frame_t_ns"):
+                cmd.solve.frame_t_ns = int(sv["frame_t_ns"])
             if sv.get("hint_az_deg") is not None and sv.get("hint_el_deg") is not None:
                 cmd.solve.use_hint = True
                 cmd.solve.hint_az_deg, cmd.solve.hint_el_deg = float(sv["hint_az_deg"]), float(sv["hint_el_deg"])
