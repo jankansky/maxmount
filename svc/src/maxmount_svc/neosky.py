@@ -25,7 +25,9 @@ k = 0.4) and towards the Sun's azimuth (up to 0.8 mag at the horizon, as much fa
 An approximation good to about half a magnitude: enough to tell measurable from hopeless.
 
 Verdict, from the best moment of the night: good (1 mag or more to spare), marginal (0-1),
-too faint, or not up in the dark or twilight. The result also gives the Sun's elevation and
+too faint, or not up in the dark or twilight; and too uncertain when the object would be bright
+enough but its 1-sigma position uncertainty then is larger than half the C8 field's short side
+(Acquire points at one predicted position and does not search around it). The result also gives the Sun's elevation and
 the object's solar elongation there, and flags low elongations (below LOW_ELONG_DEG), where
 few surveys reach and follow-up is most needed."""
 from __future__ import annotations
@@ -44,6 +46,7 @@ DARK_SUN_DEG = -12.0      # astronomical "dark enough": nautical twilight and da
 TWILIGHT_SUN_DEG = -6.0   # the night's window: civil twilight's end (twilight sky added)
 LOW_ELONG_DEG = 60.0      # solar elongation below which few surveys look
 GOOD_MARGIN = 1.0         # mag below the limit for "good"
+UNC_FIELD_FRACTION = 0.5  # "too uncertain": 1-sigma above this fraction of the field's short side
 
 
 def airmass(el_rad) -> np.ndarray:
@@ -206,6 +209,18 @@ def assess(night: Night, az, el, vmag, rate_arcsec_min: float, pix_arcsec: float
         sun_k = math.degrees(float(night.sun_el[k]))
         out.update(sun_el_deg=round(sun_k, 0), twilight=sun_k > DARK_SUN_DEG, elong_deg=round(float(elong[k]), 0),
                    low_elong=bool(elong[k] < LOW_ELONG_DEG))
+    return out
+
+
+def apply_uncertainty(out: dict, unc_arcmin, field_arcmin) -> dict:
+    """Downgrade a good or marginal verdict to "too uncertain" when the 1-sigma position
+    uncertainty (arcmin, at the best moment) exceeds UNC_FIELD_FRACTION of the field's short
+    side (arcmin). Records both either way when known."""
+    if unc_arcmin is None or field_arcmin is None or not math.isfinite(float(unc_arcmin)):
+        return out
+    out["unc_arcmin"], out["field_arcmin"] = round(float(unc_arcmin), 1), round(float(field_arcmin), 1)
+    if out.get("verdict") in ("good", "marginal") and unc_arcmin > UNC_FIELD_FRACTION * field_arcmin:
+        out["verdict"] = "too uncertain"
     return out
 
 

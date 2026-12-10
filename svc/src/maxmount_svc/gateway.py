@@ -1496,6 +1496,16 @@ class Gateway:
         except Exception:  # noqa: BLE001 - no ZWO profile: a C8 at f/6.3 with 3.76 um pixels
             return 0.57, False
 
+    def _neo_field_arcmin(self) -> float | None:
+        """The short side of the C8 camera's field (arcmin), or None without a sensor size."""
+        try:
+            p = self.acquirer.profile("zwo")
+        except Exception:  # noqa: BLE001
+            return None
+        if not p.sensor_px:
+            return None
+        return min(p.sensor_px) * p.arcsec_per_px / 60
+
     def _tonight_night(self, now: int):
         bucket = now // (600 * NS)
         if self._night is None or self._night[0] != bucket:
@@ -1541,6 +1551,11 @@ class Gateway:
         else:
             return None
         out = neosky.assess(night, az, el, vmag, rate, pix, color, self.settings.acquire, mask, table=self._limit_table(rate))
+        # Position uncertainty at the best moment: the ephemeris's (Scout, per time), else the feed's.
+        unc = ev.get("unc_arcmin")
+        if eph is not None and eph.unc_arcmin is not None and out.get("best_ns"):
+            unc = float(np.interp(out["best_ns"], eph.t_ns.astype(float), eph.unc_arcmin))
+        neosky.apply_uncertainty(out, unc, self._neo_field_arcmin())
         out["rate_arcsec_min"] = round(rate, 1)
         out["from"] = "ephemeris" if eph is not None else "the feeds' position"
         return out

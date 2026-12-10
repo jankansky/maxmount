@@ -119,3 +119,14 @@ def test_dawn_object_gets_a_twilight_verdict():
     assert r["verdict"] in ("good", "marginal") and r["twilight"] and r["low_elong"]
     assert r["sky_mag"] < 19.5 and r["elong_deg"] < 40
     assert neosky.assess(Dawn(), az, el, 19.5, 5.0, 0.57, False, cfg, 10.0)["verdict"] == "too faint"
+
+
+def test_too_uncertain():
+    """Bright enough but with a 1-sigma position beyond half the field's short side: too
+    uncertain to point at (C46YDL1: V 13, 1-sigma ~7 deg). Faint or unknown stay as they were."""
+    assert neosky.apply_uncertainty({"verdict": "good"}, 408.0, 9.8) == {"verdict": "too uncertain", "unc_arcmin": 408.0, "field_arcmin": 9.8}
+    assert neosky.apply_uncertainty({"verdict": "marginal"}, 6.0, 9.8)["verdict"] == "too uncertain"
+    assert neosky.apply_uncertainty({"verdict": "good"}, 4.0, 9.8)["verdict"] == "good"
+    assert neosky.apply_uncertainty({"verdict": "too faint"}, 408.0, 9.8)["verdict"] == "too faint"
+    assert neosky.apply_uncertainty({"verdict": "good"}, None, 9.8) == {"verdict": "good"}
+    assert neosky.apply_uncertainty({"verdict": "good"}, 408.0, None) == {"verdict": "good"}

@@ -118,10 +118,12 @@ function darkness(u) {
 // (Sun below -6 deg: the dark hours and the twilights) above the mask: predicted V against the
 // faintest V the C8 + ZWO can measure there (the sky with the Moon and the twilight, the
 // object's rate, extinction). "twilight" marks a best moment with the Sun above -12 deg, "near
-// Sun" a solar elongation below 60 deg, where few surveys look and follow-up counts most.
+// Sun" a solar elongation below 60 deg, where few surveys look and follow-up counts most. "too
+// uncertain": bright enough, but its 1-sigma position is off by more than half the C8 field.
 const VERDICT = {
   good: ['good', 'ok'], marginal: ['marginal', 'warn'], 'too faint': ['too faint', 'muted'], 'not up': ['not up', 'muted'],
   'no dark sky': ['no dark sky', 'muted'], 'no brightness': ['V unknown', 'muted'], pending: ['…', 'muted'],
+  'too uncertain': ['too uncertain', 'muted'],
 };
 function tonightTitle(t) {
   if (!t) return 'select it to fetch its ephemeris';
@@ -129,7 +131,8 @@ function tonightTitle(t) {
   return `best ${utc(t.best_ns).slice(0, 5)} UTC: V ${t.v} against a limit of ${t.limit} (${t.margin >= 0 ? `${t.margin} mag to spare` : `${-t.margin} mag too faint`})`
     + ` · el ${t.el_deg}° · sky ${t.sky_mag} mag/″² · Moon ${Math.round(t.moon_illum_best * 100)}% lit, ${t.moon_el_deg > 0 ? `${t.moon_sep_deg}° away` : 'down'}`
     + (t.sun_el_deg != null ? ` · Sun ${t.sun_el_deg}°${t.twilight ? ' (twilight)' : ''}, ${t.elong_deg}° from the object${t.low_elong ? ': near the Sun, few surveys reach it' : ''}` : '')
-    + (t.window ? ` · measurable ${utc(t.window[0]).slice(0, 5)}–${utc(t.window[1]).slice(0, 5)} UTC` : '') + ` · from ${t.from}, ${t.rate_arcsec_min}″/min`;
+    + (t.window ? ` · measurable ${utc(t.window[0]).slice(0, 5)}–${utc(t.window[1]).slice(0, 5)} UTC` : '') + ` · from ${t.from}, ${t.rate_arcsec_min}″/min`
+    + (t.unc_arcmin != null ? ` · position ±${t.unc_arcmin}′ (1σ) against a ${t.field_arcmin}′ field${t.verdict === 'too uncertain' ? ': too uncertain to point at' : ''}` : '');
 }
 function TonightBadge({ t }) {
   if (!t) return html`<span class="muted" title=${tonightTitle(t)}>—</span>`;
