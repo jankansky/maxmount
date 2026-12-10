@@ -364,3 +364,7 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 .tonight.warn { color: var(--warn, #d0a040); }
 .tonight.muted { color: var(--muted); }
 .tonight .tag-sun { font-size: 11px; padding: 0 4px; border-radius: 3px; border: 1px solid var(--accent2); color: var(--accent2); font-weight: 500; }
+.transit-screen .field-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0 4px; }
+canvas.field-chart { width: 100%; display: block; }
+.transit-screen pre.log { white-space: pre-wrap; max-height: 220px; overflow: auto; margin: 4px 0; }
+.transit-screen .tabs { margin: 4px 0 8px; }

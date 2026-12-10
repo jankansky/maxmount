@@ -168,6 +168,25 @@ Verdicts: good, marginal, too shallow, or needs a larger telescope (ExoClock's l
 pass near the zenith or have a stale ephemeris are flagged. The settings are under `transits:` in
 the system file.
 
+Field (`transitfield.py`; op `transit_field`): Gaia DR3 around the target, cached under
+`~/.cache/maxmount/transits/fields/`, with only the target's position sent. It gives the
+comparisons (stars that stay on the sensor as the field turns, similar G and colour, isolated) and
+the neighbours within 2.5′ that could be an eclipsing binary blended with the target. A neighbour
+too faint to make the depth even fully eclipsed is cleared at once.
+
+Observe (`transitrun.py`, `transitphot.py`; ops `transit_plan`, `transit_start`, `transit_run`,
+`transit_abort`). The run:
+- waits for the window, slews and tracks;
+- sets the camera (gain `transits.gain`, the planned exposure within the camera's limit, the
+  cooler), the filter and the defocus (`defocus_steps`), and turns automatic refocus off while it
+  follows the temperature itself;
+- takes frames until the window ends;
+- plate-solves, measures and guides each frame, and builds the light curve live.
+
+Frames get headers for AstroImageJ and go to `<zwo data>/transits/<date>_<name>/` with
+`lightcurve.csv`. On the simulator the window is replayed with synthetic frames of the real
+field.
+
 **Pointing runs** (`pointrun.py`, `pointfit.py`; queryable `svc/pointing`, `pointing.proto`;
 GUI: Pointing model). A run plans points evenly over the sky between the horizon mask + 5° and
 80°, away from the Sun and the Moon. Every fourth point is taken past the zenith in full mode,

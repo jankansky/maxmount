@@ -570,7 +570,7 @@ export function drawXY(canvas, { series, marks = [], xrange = null, yrange = nul
     ctx.strokeStyle = s.color; ctx.fillStyle = s.color; ctx.lineWidth = s.width || 1.6;
     ctx.setLineDash(s.dash || []);
     if (s.dots) {
-      for (const [x, y] of s.points) if (Number.isFinite(x) && Number.isFinite(y)) { ctx.beginPath(); ctx.arc(X(x), Y(y), 3, 0, 2 * Math.PI); ctx.fill(); }
+      for (const [x, y] of s.points) if (Number.isFinite(x) && Number.isFinite(y)) { ctx.beginPath(); ctx.arc(X(x), Y(y), s.r || 3, 0, 2 * Math.PI); ctx.fill(); }
     } else {
       ctx.beginPath();
       let started = false;

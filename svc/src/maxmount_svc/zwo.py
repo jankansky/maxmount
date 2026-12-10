@@ -82,6 +82,20 @@ def pick_camera(names: list[str], want: str = "", exclude: str = "") -> int:
 
 
 # -- FITS -------------------------------------------------------------------------------------
+def fits_card(k: str, v, c: str = "") -> str:
+    """One 80-character header card."""
+    if isinstance(v, (bool, np.bool_)):
+        val = f"{'T' if v else 'F':>20}"
+    elif isinstance(v, (int, np.integer)):
+        val = f"{int(v):>20}"
+    elif isinstance(v, (float, np.floating)):
+        val = f"{float(v):>20.10G}"
+    else:
+        val = "'" + str(v).replace("'", "''")[:68].ljust(8) + "'"
+    s = f"{k:<8}= {val}" + (f" / {c}" if c else "")
+    return s[:80].ljust(80)
+
+
 def fits_bytes(data: np.ndarray, header: dict) -> bytes:
     """A minimal FITS file: 8-bit unsigned or 16-bit (BZERO 32768) data, mono (H x W) or RGB
     (3 planes, H x W x 3 in). Rows are written in array order (ROWORDER = TOP-DOWN)."""
@@ -101,20 +115,7 @@ def fits_bytes(data: np.ndarray, header: dict) -> bytes:
     cards += [(k, v, "") for k, v in extra.items()]
     cards += [("ROWORDER", "TOP-DOWN", "first row is the top of the image")]
     cards += [(k, v, "") for k, v in header.items()]
-
-    def card(k, v, c):
-        if isinstance(v, bool):
-            val = f"{'T' if v else 'F':>20}"
-        elif isinstance(v, (int, np.integer)):
-            val = f"{int(v):>20}"
-        elif isinstance(v, (float, np.floating)):
-            val = f"{float(v):>20.10G}"
-        else:
-            val = "'" + str(v).replace("'", "''")[:68].ljust(8) + "'"
-        s = f"{k:<8}= {val}" + (f" / {c}" if c else "")
-        return s[:80].ljust(80)
-
-    head = "".join(card(*c) for c in cards) + "END".ljust(80)
+    head = "".join(fits_card(*c) for c in cards) + "END".ljust(80)
     head += " " * (-len(head) % 2880)
     body = raw.tobytes()
     return head.encode("ascii") + body + b"\0" * (-len(body) % 2880)

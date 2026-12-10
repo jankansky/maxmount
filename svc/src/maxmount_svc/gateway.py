@@ -56,7 +56,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, neosky, notify, planner, satcat, socrates, transients, transits, tuning
+from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, neosky, notify, planner, satcat, socrates, transients, transitfield, transitrun, transits, tuning
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -66,7 +66,7 @@ from .targets import SatelliteTarget, SgpError
 log = logging.getLogger(__name__)
 
 # Job-status polls: answered on the event loop (no thread hop) so they always reply quickly.
-_INLINE_OPS = frozenset({"neo_measure_status", "neo_acquire_status", "ident_status"})
+_INLINE_OPS = frozenset({"neo_measure_status", "neo_acquire_status", "ident_status", "transit_run"})
 DEG = math.pi / 180
 NS = 1_000_000_000
 REPO = Path(__file__).resolve().parents[3]
@@ -347,6 +347,8 @@ class Gateway:
         # Measure & report (neomeasure.py): frames -> checked tracklet -> ADES file.
         self.measurer = neomeasure.Measurer(settings, self.neo, tles=self._active_satellites)
         self.acquirer = self._make_acquirer()
+        self.transit_fields = transitfield.FieldCache(settings.transits, neo._http)
+        self.transit_runner = self._make_transit_runner()
         # System identification (ident.py): one job at a time; results in <state>/ident/.
         self._ident_jobs: dict[int, ident.Job] = {}
         self._ident_abort: dict[int, threading.Event] = {}
@@ -1583,8 +1585,45 @@ class Gateway:
                 self._transit_plan = (*key, tn, rows)
             return self._transit_plan[2], self._transit_plan[3]
 
+    def _transit_camera(self):
+        """The C8 camera's pixel (arcsec) and sensor (px)."""
+        pix, _color = self._neo_camera()
+        try:
+            sensor = tuple(self.acquirer.profile("zwo").sensor_px or transitrun.SENSOR_DEFAULT)
+        except Exception:  # noqa: BLE001
+            sensor = transitrun.SENSOR_DEFAULT
+        return pix, sensor
+
+    def _transit_track(self, row: dict, until_ns: int):
+        end = max(until_ns, time.time_ns() + 60 * NS)
+        cmd = mpb.TargetCommand()
+        cmd.track_radec.ra_deg, cmd.track_radec.dec_deg = row["ra_deg"], row["dec_deg"]
+        cmd.track_radec.name = row["name"]
+        cmd.track_radec.duration_s = (end - time.time_ns()) / NS
+        return self._target(cmd)
+
+    def _make_transit_runner(self):
+        def offsets(d_az_arcsec, d_el_arcsec):
+            return self._target(mpb.TargetCommand(add_offsets=mpb.Offsets(az_arcsec=d_az_arcsec, el_arcsec=d_el_arcsec)))
+
+        hooks = {"camera": self._camera_cmd, "camera_status": lambda cid: self._cameras.get(cid),
+                 "service_status": lambda: self._latest_status, "track": self._transit_track, "offsets": offsets,
+                 "focuser": lambda a: self._focuser_cmd({"id": "c8", **a}), "focuser_status": lambda: self._optics.get("focuser/c8"),
+                 "wheel": lambda a: self._filterwheel_cmd({"id": "c8", **a}), "wheel_status": lambda: self._optics.get("filterwheel/c8")}
+        return transitrun.TransitRunner(self.settings, self.transit_fields, hooks, self.measurer.camera_dir("zwo"),
+                                        sim=self.settings.backend == "sim")
+
     def _transit_op(self, op: str, args: dict):
-        """transit_list | transit_detail {key} | transit_track {key} | transit_refresh."""
+        """transit_list | transit_detail {key} | transit_track {key} | transit_refresh | transit_field {key}
+        | transit_plan {key} | transit_start {key} | transit_run {id?} | transit_abort {id?}."""
+        if op == "transit_run":
+            st = self.transit_runner.status(args.get("id"))
+            return True, st["progress"] if st else "no transit observed yet", st
+        if op == "transit_abort":
+            try:
+                return True, self.transit_runner.abort(args.get("id")), None
+            except ValueError as e:
+                return False, str(e), None
         if op == "transit_refresh":
             threading.Thread(target=self.transit_feeds.refresh, daemon=True, name="transit-refresh").start()
             return True, "refreshing the transit lists (ExoFOP, ExoClock, NASA)…", None
@@ -1615,12 +1654,27 @@ class Gateway:
             pix, _color = self._neo_camera()
             return True, row["name"], {"transit": row, "curves": transits.detail(row, tn, self.settings.acquire, pix)}
         if op == "transit_track":
-            end = max(row["end_ns"], time.time_ns() + 60 * NS)
-            cmd = mpb.TargetCommand()
-            cmd.track_radec.ra_deg, cmd.track_radec.dec_deg = row["ra_deg"], row["dec_deg"]
-            cmd.track_radec.name = row["name"]
-            cmd.track_radec.duration_s = (end - time.time_ns()) / NS
-            return self._target(cmd)
+            return self._transit_track(row, row["end_ns"])
+        pix, sensor = self._transit_camera()
+        if op == "transit_field":
+            try:
+                field = self.transit_fields.get(row, pix, sensor)
+            except Exception as e:  # noqa: BLE001 - the catalogue query
+                return False, f"the field: {e}"[:300], None
+            ch = field.chart()
+            return True, ch["message"], ch
+        if op in ("transit_plan", "transit_start"):
+            pl = transitrun.plan(row, self.settings.transits, time.time_ns(), pix, sensor, self.measurer.camera_dir("zwo"),
+                                 cam_max_s=transitrun.camera_max_exposure_s(self._cameras.get("zwo")))
+            if op == "transit_plan":
+                return True, "; ".join(pl["warnings"]) or "ready", pl
+            if not pl["ok"]:
+                return False, "not as planned: " + "; ".join(pl["warnings"]), pl
+            try:
+                jid = self.transit_runner.start(row, pl, pix, sensor)
+            except RuntimeError as e:
+                return False, str(e), None
+            return True, f"observing {row['name']} (job {jid})", {"id": jid}
         return False, f"unknown op {op}", None
 
     def _neo_list(self, args: dict):

@@ -753,12 +753,15 @@ To be replaced by measured light-curve scatter once real data exist.
   from the C8 frames' centroids or plate solves.
 
 **Transits screen (GUI, like the NEOs screen).** Candidates for tonight, computed on the Pi.
-*Built (`transits.py`, `gui/transits.js`):*
+*Built (`transits.py`, `transitfield.py`, `transitphot.py`, `transitrun.py`, `gui/transits.js`):*
 - the lists, tonight's windows, coverage, S/N and verdicts;
-- the table and the elevation and noise charts;
-- Go to & track.
+- the table and the elevation and noise charts (Night);
+- the field chart, comparisons and neighbours (Field);
+- the plan, the run and the live light curve (Observe); Go to & track.
 
-*Not yet:* Plan (the sequencer), the field chart with neighbours, the quick-look light curve.
+*Not yet:* calibration frames for the run (darks, flats in the filter and defocus), a general
+sequencer (the run is its own job), measuring the defocus (`transits.defocus_steps` is set by
+hand once, for `defocus_fwhm_arcsec`).
 Only public catalogues are fetched (generic `User-Agent`, nothing about the site); the site
 never leaves the system.
 
@@ -803,7 +806,29 @@ The detail view shows:
   per target;
 - links to the target's ExoFOP or ExoClock page.
 
-**Plan** turns a row into a sequence for the [sequencer](#operations-and-gui):
+**Field (built).** Gaia DR3 from VizieR, cached per target (only the target's position goes out):
+- the field to the sensor's half-diagonal, to G = target + 3 (at least 15.5, for the plate
+  solutions);
+- the neighbours within 2.5′, down to the faintest whose total eclipse could still show as
+  the depth: ΔG ≤ 2.5 log₁₀(1/d − 1).
+
+The host is the Gaia star within 10″ whose G best matches its magnitude. Comparisons:
+- inside the sensor's inscribed circle less 1′, so they stay on it at any field rotation;
+- 30″ or more from the target, G from 0.6 brighter to 2 fainter;
+- isolated: nothing within 20″ less than 2.5 mag fainter;
+- ranked by ΔG and the BP − RP difference.
+
+A neighbour ΔG fainter needs an eclipse of d (1 + 10^(0.4 ΔG)) to show depth d blended in
+TESS's pixels:
+- over 100 %: cleared by its brightness alone;
+- inside our defocused image: not separable here;
+- otherwise: measured through the transit.
+
+The chart draws the sensor, the circle that stays on it, the comparisons, and a zoom of the
+2.5′ circle.
+
+**Plan** turns a row into a run (built as its own job, `transitrun.py`; a general
+[sequencer](#operations-and-gui) can take it over later):
 - **Before:** start in time to slew, centre with a plate solve and settle before
   ingress − baseline.
 - **Settings:**
@@ -827,9 +852,29 @@ The detail view shows:
   accept.
 - **The site goes out only by the user's action:** the headers have it for AIJ, and it leaves
   the system only when the user submits a result.
-- **On the Pi, a quick-look light curve:** aperture photometry of the target against an ensemble
-  of comparisons, frame by frame, plotted live in the detail view. It is enough to see whether
-  the night is working (scatter, trends, clouds), not for reporting.
+- **On the Pi, a quick-look light curve (built, `transitphot.py`):** frame by frame, plotted live
+  in the Observe tab. It is enough to see whether the night is working (scatter, trends,
+  clouds), not for reporting.
+  - **Plate solution:** each frame against the field's Gaia stars, binned so a defocused star
+    is ~3 px. Later frames refine the previous solution: the guide moves and the field
+    rotation seen so far are applied, a vote between detected and predicted stars finds any
+    remaining shift, and the brightest detections must fit. About 0.2 s per frame.
+  - **Photometry:** apertures at 1.4 × the frame's FWHM, sky from an annulus. The target is
+    divided by the sum of the comparisons and normalised out of transit; a comparison that
+    varies against the others is dropped.
+  - **Live results:**
+    - the depth so far against the expected one;
+    - the scatter per frame and per 10 min;
+    - each neighbour's eclipse against the depth it would need, cleared when that is
+      excluded at 3σ.
+  - **Guiding:** the first frame centres the target; later ones correct the pointing (mount
+    offsets) when it drifts more than 3″.
+  - **Files:** the frames, with the AIJ headers added, go into
+    `<zwo data>/transits/<date>_<name>/`, with `lightcurve.csv`, `plan.json` and
+    `summary.json`.
+  - **On the simulator:** the window is replayed 30× faster with synthetic frames of the real
+    field: the stars defocused and turning with the parallactic angle, the pointing
+    wandering, scintillation, and the transit injected.
 
 **Filters.** The wheel plan's r′ serves; i′ (less extinction and limb darkening) or a
 "clear blue blocking" filter are the usual alternatives for faint hosts. See

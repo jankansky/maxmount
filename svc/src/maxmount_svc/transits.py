@@ -232,7 +232,7 @@ def frame_noise(mag: float, exp_s: float, airmass, sky_mag, cfg: TransitSettings
     s = 10 ** (-0.4 * (mag + ext - zp)) * exp_s
     sky_px = 10 ** (-0.4 * (np.asarray(sky_mag, float) - zp)) * pix_arcsec ** 2 * exp_s
     npix = math.pi * (1.2 * cfg.defocus_fwhm_arcsec / pix_arcsec) ** 2
-    phot = np.sqrt(s + npix * (sky_px + acq.read_noise_e ** 2)) / s
+    phot = np.sqrt(s + npix * (sky_px + cfg.read_noise_e ** 2)) / s
     return cfg.comparison_factor * np.sqrt(scintillation(exp_s, airmass, cfg, height_m) ** 2 + phot ** 2)
 
 

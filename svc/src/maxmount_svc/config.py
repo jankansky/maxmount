@@ -385,6 +385,29 @@ class TransitSettings:
     comparison_factor: float = 1.2     # the comparison ensemble's noise added to the target's
     red_noise_ppt: float = 0.4         # systematics floor on a transit depth (ground-based, alt-az)
     zenith_max_deg: float = 85.0       # windows reaching higher are flagged: field rotation too fast
+    read_noise_e: float = 3.5          # ASI533MM at gain 0
+    # Field (transitfield.py): Gaia DR3 around the target, comparisons and neighbours.
+    field_g_extra: float = 3.0         # field stars to the target's G + this ...
+    solve_g_min: float = 15.5          # ... and at least to this (enough stars for the plate solutions)
+    comparisons: int = 8
+    comp_dg_min: float = -0.6          # comparison G - target G: not much brighter (the target peaks at half the full well)
+    comp_dg_max: float = 2.0
+    comp_edge_arcsec: float = 60.0     # comparisons stay this far inside the sensor's inscribed circle (field rotation)
+    comp_isolation_arcsec: float = 20.0
+    neb_radius_arcmin: float = 2.5     # TFOP SG1's nearby-eclipsing-binary search radius
+    # Observing a transit (transitrun.py).
+    gain: float = 0.0                  # ZWO gain (0.1 dB units): 0 for the full well
+    filter: str = "r'"                 # wheel slot name; "" leaves the wheel as it is
+    defocus_steps: int = 0             # focuser steps out from best focus (0: stay focused); measure once for defocus_fwhm_arcsec
+    autofocus_first: bool = False      # autofocus before defocusing
+    focus_temp_c: float = 1.0          # move the focus by the learned slope when the tube has changed this much
+    cooler_c: float = -5.0             # cooled camera's set point for the whole series (NaN: leave the cooler)
+    lead_min: float = 10.0             # slew, set up and centre this long before the window starts
+    center_tol_arcsec: float = 30.0    # the first frame centres the target if further off
+    guide_tol_arcsec: float = 3.0      # correct the pointing between frames when the target drifts more
+    guide_gain: float = 0.7
+    saturation_adu: float = 60000.0    # RAW16 counts: a star peaking above is flagged
+    sim_speed: float = 30.0            # simulator: the window replayed this many times faster, with synthetic frames
 
 
 @dataclass
