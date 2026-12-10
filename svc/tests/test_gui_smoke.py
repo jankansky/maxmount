@@ -1094,7 +1094,7 @@ def test_neo_acquire(gui_url, served, tmp_path, monkeypatch):  # noqa: F811
 
     _client, settings = served
     a = settings.acquire  # a short series for the test
-    # zp 23: the synthetic frames' zero point (the default 20.5 is the real C8 + ASI224MC).
+    # zp 23: the synthetic frames' zero point (the default 21.3 is the real C8 + ASI533MM).
     for k, v in {"max_exp_s": 4.0, "max_frames": 12, "min_frames": 8, "settle_s": 1.0, "target_snr": 15.0, "zp_mag": 23.0}.items():
         monkeypatch.setattr(a, k, v)
     # V from H and the geometry depends on the time of day (the canned object's phase angle).

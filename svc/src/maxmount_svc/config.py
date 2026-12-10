@@ -389,7 +389,7 @@ class AcquireSettings:
     on the C8 + camera (sum over the PSF; colour sensors: summed 2x2); sky in mag/arcsec^2."""
     seeing_arcsec: float = 3.0
     sky_mag_arcsec2: float = 20.0      # suburban; 21.5 at a dark site
-    zp_mag: float = 20.5               # C8 f/6.3 + ASI224MC (colour) ~20.5; a mono camera ~21.3
+    zp_mag: float = 21.3               # C8 f/6.3 + ASI533MM Pro (mono) ~21.3; a colour camera ~20.5
     read_noise_e: float = 0.8
     gain: float = 200.0                # ZWO gain (0.1 dB units): low read noise
     target_snr: float = 15.0           # combined over the series (five positions at S/N 4-6)

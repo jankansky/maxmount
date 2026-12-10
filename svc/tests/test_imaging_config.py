@@ -13,17 +13,17 @@ REPO = Path(__file__).resolve().parents[2]
 def test_reference_profiles():
     im = _imaging(yaml.safe_load((REPO / "config/systems/maxmount-reference/system.yaml").read_text()))
     assert im.default == "deep_sky_533"
-    assert set(im.profiles) == {"deep_sky_533", "high_res_533", "deep_sky_224", "high_res_224", "high_res_224_barlow",
-                                "deep_sky_d500", "high_res_d500", "high_res_462", "deep_sky_462"}
-    assert im.profiles["deep_sky_533"].summary()["fov_arcmin"] == [28.8, 28.8] and not im.profiles["deep_sky_533"].color
-    d = im.profiles["deep_sky_224"].summary()
-    assert d["arcsec_per_px"] == pytest.approx(0.573, abs=0.002) and d["sampling_550"] == pytest.approx(2.05, abs=0.02)
-    assert d["diffraction_arcsec"] == pytest.approx(0.558, abs=0.002) and d["fov_arcmin"] == [12.5, 9.3] and d["color"]
-    assert im.profiles["high_res_224_barlow"].summary()["sampling_550"] < 1  # samples the diffraction limit
+    assert set(im.profiles) == {"deep_sky_533", "high_res_533", "deep_sky_d500", "high_res_d500"}
+    d = im.profiles["deep_sky_533"].summary()
+    assert d["fov_arcmin"] == [28.8, 28.8] and not d["color"]
+    assert d["arcsec_per_px"] == pytest.approx(0.574, abs=0.002) and d["diffraction_arcsec"] == pytest.approx(0.558, abs=0.002)
+    assert im.profiles["high_res_533"].summary()["arcsec_per_px"] == pytest.approx(0.382, abs=0.002)
     assert im.profiles["deep_sky_d500"].summary()["fov_arcmin"] == [59.8, 39.9]
     assert {p.key: p.camera_service for p in im.profiles.values()} == {
-        "deep_sky_224": "zwo", "high_res_224": "zwo", "high_res_224_barlow": "zwo", "deep_sky_d500": "dslr", "high_res_d500": "dslr",
-        "high_res_462": "zwo", "deep_sky_462": "zwo", "deep_sky_533": "zwo", "high_res_533": "zwo"}
+        "deep_sky_d500": "dslr", "high_res_d500": "dslr", "deep_sky_533": "zwo", "high_res_533": "zwo"}
+    # The ASI224MC is the widefield camera only (with the Nikkor 50) and the ASI462MC failed: no
+    # C8 profile uses either.
+    assert not any("224" in p.camera or "462" in p.camera for p in im.profiles.values())
 
 
 def test_legacy_single_camera_and_errors():

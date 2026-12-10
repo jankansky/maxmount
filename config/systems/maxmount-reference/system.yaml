@@ -64,7 +64,7 @@ imaging:
     deep_sky_533:
       name: "C8 + 0.63x Corrector IV + ASI533MM Pro"
       camera: ZWO ASI533MM Pro        # IMX533 mono, 3.76 um, 3008 x 3008, cooled
-      camera_service: zwo
+      camera_service: zwo             # which camera service drives the C8 panel on the Track screen
       pixel_um: 3.76
       sensor_px: [3008, 3008]
       color: false
@@ -79,51 +79,6 @@ imaging:
       color: false
       focal_mm: 2032
       note: "0.38\"/px, 19' x 19': lucky imaging in the red; the corrector's back-focus budget does not apply"
-    deep_sky_224:
-      name: "C8 + 0.63x Corrector IV + ASI224MC"
-      camera: ZWO ASI224MC            # IMX224 colour, 3.75 um, 1304 x 976, fast ROI
-      camera_service: zwo             # which camera service drives the C8 panel on the Track screen
-      pixel_um: 3.75
-      sensor_px: [1304, 976]
-      color: true
-      focal_mm: 1350                  # 1260-1450 depending on spacing
-      note: "0.57\"/px, 12.5' x 9.3': acquisition and seeing-limited imaging; 2x coarser than Nyquist"
-    high_res_224:
-      name: "C8 native f/10 + ASI224MC"
-      camera: ZWO ASI224MC
-      camera_service: zwo
-      pixel_um: 3.75
-      sensor_px: [1304, 976]
-      color: true
-      focal_mm: 2032
-      note: "0.38\"/px, 8.3' x 6.2': planets and LEO lucky imaging; with an IR-pass filter every pixel responds alike, near Nyquist at 685 nm"
-    high_res_224_barlow:
-      name: "C8 + 1.5x Barlow (f/15) + ASI224MC"
-      camera: ZWO ASI224MC
-      camera_service: zwo
-      pixel_um: 3.75
-      sensor_px: [1304, 976]
-      color: true
-      focal_mm: 3048
-      note: "0.25\"/px, 5.5' x 4.1': Nyquist in visible light, colour; small field needs the camera loop to acquire LEO targets"
-    high_res_462:
-      name: "C8 native f/10 + ASI462MC"
-      camera: ZWO ASI462MC            # IMX462 colour, 2.9 um, 1936 x 1096, high near-IR response
-      camera_service: zwo
-      pixel_um: 2.9
-      sensor_px: [1936, 1096]
-      color: true
-      focal_mm: 2032
-      note: "0.29\"/px, 9.5' x 5.4': planets and ISS lucky imaging without a Barlow; Nyquist from 580 nm, and with an IR-pass filter (steadier seeing, every pixel responds alike) for the whole frame"
-    deep_sky_462:
-      name: "C8 + 0.63x Corrector IV + ASI462MC"
-      camera: ZWO ASI462MC
-      camera_service: zwo
-      pixel_um: 2.9
-      sensor_px: [1936, 1096]
-      color: true
-      focal_mm: 1350
-      note: "0.44\"/px, 14.2' x 8.0': a wider field to acquire LEO targets with the 462, then switch to f/10"
     deep_sky_d500:
       name: "C8 + 0.63x Corrector IV + Nikon D500"
       camera: Nikon D500              # APS-C, 4.22 um, 5568 x 3712, not astro-modified
@@ -351,7 +306,7 @@ reporting:
 acquire:
   seeing_arcsec: 3.0
   sky_mag_arcsec2: 21.0       # semi-rural (estimate; an SQM reading is better); 20.0 suburban, 21.5 dark
-  zp_mag: 20.5                # magnitude giving 1 e-/s: C8 f/6.3 + ASI224MC ~20.5 (mono ~21.3)
+  zp_mag: 21.3                # magnitude giving 1 e-/s: C8 f/6.3 + ASI533MM Pro (mono); a colour camera ~20.5
   read_noise_e: 0.8
   gain: 200                   # ZWO gain (0.1 dB units)
   target_snr: 15              # combined over the series

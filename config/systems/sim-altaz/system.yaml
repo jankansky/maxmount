@@ -142,7 +142,7 @@ reporting:
 acquire:
   seeing_arcsec: 3.0
   sky_mag_arcsec2: 20.0       # suburban; 21.5 at a dark site
-  zp_mag: 20.5                # magnitude giving 1 e-/s: C8 f/6.3 + ASI224MC ~20.5 (mono ~21.3)
+  zp_mag: 21.3                # magnitude giving 1 e-/s: C8 f/6.3 + ASI533MM Pro (mono); a colour camera ~20.5
   read_noise_e: 0.8
   gain: 200                   # ZWO gain (0.1 dB units)
   target_snr: 15              # combined over the series
