@@ -363,6 +363,31 @@ class NeoSettings:
 
 
 @dataclass
+class TransitSettings:
+    """Exoplanet transits (Transits screen, transits.py): candidates and known planets from
+    ExoFOP (TESS TOIs), ExoClock and the NASA Exoplanet Archive, refreshed every poll_s; tonight's
+    transits from the site with an S/N estimate for the C8 + ASI533MM (zp from acquire). Only
+    the public lists are fetched: the site never leaves the Pi."""
+    enabled: bool = True
+    poll_s: float = 86400.0
+    min_el_deg: float = 30.0           # the whole window above this
+    sun_max_deg: float = -12.0         # ... with the Sun below this
+    baseline_min_h: float = 1.0        # out-of-transit time on each side: max(this, duration / 2)
+    mag_max: float = 14.0              # fainter hosts are not listed
+    aperture_in: float = 8.0           # against ExoClock's minimum aperture per planet
+    aperture_cm: float = 20.3          # scintillation (Young 1967, with Osborn et al. 2015's x1.5)
+    filter_loss_mag: float = 0.75      # the photometric filter (r') against acquire.zp_mag's unfiltered zero point
+    defocus_fwhm_arcsec: float = 6.0   # star size when defocused for photometry
+    full_well_e: float = 50000.0       # ASI533MM; the brightest star used peaks at half of it
+    min_exp_s: float = 10.0
+    max_exp_s: float = 120.0
+    overhead_s: float = 2.0            # readout and saving per frame
+    comparison_factor: float = 1.2     # the comparison ensemble's noise added to the target's
+    red_noise_ppt: float = 0.4         # systematics floor on a transit depth (ground-based, alt-az)
+    zenith_max_deg: float = 85.0       # windows reaching higher are flagged: field rotation too fast
+
+
+@dataclass
 class ReportingSettings:
     """Measure & report (NEOs screen): the ADES header for MPC reports, and the timing of the
     frames. Nothing is sent anywhere; the reports are files on the Pi to check and submit."""
@@ -505,6 +530,7 @@ class SystemSettings:
     neo: NeoSettings = field(default_factory=NeoSettings)
     socrates: SocratesSettings = field(default_factory=SocratesSettings)
     transients: TransientSettings = field(default_factory=TransientSettings)
+    transits: TransitSettings = field(default_factory=TransitSettings)
     notify: NotifySettings = field(default_factory=NotifySettings)
     reporting: ReportingSettings = field(default_factory=ReportingSettings)
     acquire: AcquireSettings = field(default_factory=AcquireSettings)
@@ -709,6 +735,7 @@ def load_system(path: str | Path) -> SystemSettings:
         neo=_typed(NeoSettings, doc.get("neo") or {}, "neo"),
         socrates=_typed(SocratesSettings, doc.get("socrates") or {}, "socrates"),
         transients=_typed(TransientSettings, doc.get("transients") or {}, "transients"),
+        transits=_typed(TransitSettings, doc.get("transits") or {}, "transits"),
         notify=_typed(NotifySettings, doc.get("notify") or {}, "notify"),
         reporting=_typed(ReportingSettings, doc.get("reporting") or {}, "reporting"),
         acquire=_typed(AcquireSettings, doc.get("acquire") or {}, "acquire"),

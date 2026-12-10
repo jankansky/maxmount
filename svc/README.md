@@ -148,6 +148,26 @@ the solve is not logged as a pointing point. Each solution carries the catalogue
 8) where they fall in the frame, with names or designations; the widefield panel draws them on
 the image (Stars) to compare with a chart.
 
+**Transits** (`transits.py`; ops `transit_list`, `transit_detail`, `transit_track`,
+`transit_refresh`; GUI: Transits). The gateway downloads three public lists daily into
+`~/.cache/maxmount/transits/`, with the generic User-Agent and nothing about the site:
+- ExoFOP's TOIs: the candidates, with the TFOP SG1 priority;
+- ExoClock's planets: priority and minimum aperture;
+- the NASA Exoplanet Archive's transiting planets.
+
+Tonight's transits are worked out on the Pi:
+- BJD_TDB to UTC with the light time along the target's direction, and the timing uncertainty at
+  that epoch;
+- the window (transit plus max(1 h, duration/2) of baseline each side) above
+  `transits.min_el_deg` with the Sun below `sun_max_deg`;
+- coverage: full, transit or partial;
+- S/N of the depth from scintillation, photon, sky (Moon and twilight) and read noise for the C8 +
+  ASI533MM, with a red-noise floor.
+
+Verdicts: good, marginal, too shallow, or needs a larger telescope (ExoClock's limit). Windows that
+pass near the zenith or have a stale ephemeris are flagged. The settings are under `transits:` in
+the system file.
+
 **Pointing runs** (`pointrun.py`, `pointfit.py`; queryable `svc/pointing`, `pointing.proto`;
 GUI: Pointing model). A run plans points evenly over the sky between the horizon mask + 5° and
 80°, away from the Sun and the Moon. Every fourth point is taken past the zenith in full mode,

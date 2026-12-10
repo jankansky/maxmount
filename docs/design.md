@@ -721,6 +721,120 @@ user can override them. Sliding windows overlap so the processed movie runs smoo
 processed frame keeps its time range and the frames it used, so results can be traced back to
 the recording. Because the SER files are standard, any stage can also be done in existing tools.
 
+## Transit photometry
+
+Time-series photometry of exoplanet transits with the C8 + ASI533MM: timing known planets
+(ExoClock, NASA Exoplanet Watch, ETD) and following up TESS candidates. The TESS Follow-up
+Observing Program's seeing-limited photometry group (SG1, membership by application) checks a
+candidate's depth on the target and rules out a nearby eclipsing binary within ~2.5′ that TESS's
+21″ pixels blend in. The C8's 0.57″/px over a 29′ field suits both.
+
+**What 20 cm can do.** For bright hosts scintillation dominates. Young's formula with Osborn's
+correction (×1.5) gives about 2 mmag per 60 s at airmass 1.2 near sea level, and about
+0.7–1 mmag in 10-minute bins. So:
+- hot Jupiters (5–25 ppt) are clear detections;
+- candidates at 3–5 ppt with V ≲ 12–13 are possible with a full transit and good baseline;
+- below ~2 ppt the target itself is out of reach, but the nearby-eclipsing-binary check still
+  works (it looks at the neighbours, which must be deep to matter).
+
+To be replaced by measured light-curve scatter once real data exist.
+
+**Alt-az specifics:**
+- **Field rotation:** without the [rotator](#field-rotator), stars move over different pixels
+  through a transit, and flat-field errors become slow trends. Mitigations:
+  - target at the field centre;
+  - comparison stars close to it;
+  - good twilight flats;
+  - stars defocused over many pixels.
+- **Zenith:** plans avoid windows that pass within ~5° of the zenith, where rotation is too fast.
+- **No over-the-top flip during a window:** a flip turns the field 180° and moves every star to
+  new pixels.
+- **Guiding:** stars must stay within a few pixels for hours. The camera loop holds the field
+  from the C8 frames' centroids or plate solves.
+
+**Transits screen (GUI, like the NEOs screen).** Candidates for tonight, computed on the Pi.
+*Built (`transits.py`, `gui/transits.js`):*
+- the lists, tonight's windows, coverage, S/N and verdicts;
+- the table and the elevation and noise charts;
+- Go to & track.
+
+*Not yet:* Plan (the sequencer), the field chart with neighbours, the quick-look light curve.
+Only public catalogues are fetched (generic `User-Agent`, nothing about the site); the site
+never leaves the system.
+
+Sources, refreshed daily and cached:
+
+| Source | What | Used for |
+| --- | --- | --- |
+| ExoFOP TOI list (`exofop.ipac.caltech.edu/tess/download_toi.php?output=csv`) | TOI, TIC, dispositions (TESS, TFOPWG), SG1A/SG1B priority (1 highest … 5), epoch (BJD) and period with errors, duration, depth (ppm), TESS mag, RA/Dec, proper motion | Candidates (TFOPWG PC/APC), priority |
+| ExoClock planets (`exoclock.space/database/planets_json`) | Priority (alert, high, medium, low), ephemeris with errors (BJD_TDB), depth in R (mmag), duration, V and R mag, **minimum telescope aperture** | Known planets that need timing; the aperture keeps it honest |
+| NASA Exoplanet Archive (`pscomppars` via TAP, `tran_flag=1`) | Other transiting planets: ephemeris, duration, depth, V/T mag | Practice targets, anything not on the two lists |
+
+For each target and night:
+- **Window:** mid-time from the ephemeris (BJD_TDB to UTC via ERFA, with the light-time
+  correction for the target's direction). Its uncertainty is σ(n) = √(σ_T0² + n²σ_P²) at epoch
+  n. Ingress and egress come from the duration.
+- **Observable:**
+  - ingress − baseline to egress + baseline (baseline = max(1 h, duration / 2), plus σ)
+    entirely above el 30° (configurable), with the Sun below −12°;
+  - no zenith window and no flip, as above;
+  - "partial" if only part fits, which is still useful for timing.
+- **Expected S/N:** depth over the expected scatter of the in-transit mean. The scatter comes
+  from:
+  - scintillation at each airmass;
+  - photon and sky noise from the host magnitude, the zero point (`acquire.zp_mag`) and the sky
+    with moonlight (`neosky`);
+  - read noise.
+
+  It uses the NEOs screen's twilight and Moon models (`neosky.py`).
+- **Verdict:** good (S/N ≥ 10 and a full window), marginal (5–10, or partial), too shallow, not
+  up; the Moon's distance and phase are shown beside it.
+
+The table shows the target, source and priority, host mag, depth, duration, the window in UTC
+with its ±σ, elevation at ingress, mid and egress, S/N and verdict. It can be filtered by source,
+priority, verdict and the ExoClock aperture limit (8″).
+
+The detail view shows:
+- the elevation and airmass curve over the night, with the transit and baseline shaded and the
+  timing uncertainty marked;
+- the field rotation rate across the window;
+- a 29′ field chart with stars for comparison (similar brightness and colour) and the
+  neighbours within 2.5′ for the nearby-eclipsing-binary check, from a catalogue query cached
+  per target;
+- links to the target's ExoFOP or ExoClock page.
+
+**Plan** turns a row into a sequence for the [sequencer](#operations-and-gui):
+- **Before:** start in time to slew, centre with a plate solve and settle before
+  ingress − baseline.
+- **Settings:**
+  - defocus to a set star FWHM (EAF offset from best focus);
+  - filter r′ (or i′, CBB);
+  - exposure so the brightest star used peaks at about half the full well (at least 30 s
+    where possible);
+  - the camera cooled to a set temperature for the whole sequence.
+- **During:**
+  - guiding on;
+  - refocus to the same defocus offset on temperature change;
+  - stop at egress + baseline.
+- **Calibration:** the calibration library supplies darks, bias and twilight flats in the same
+  filter and defocus.
+
+**Frames and reduction:**
+- **Headers:** every frame carries `DATE-OBS` (exposure start, from the PPS-disciplined clock,
+  ms), `EXPTIME`, filter, object name, RA/Dec, the site, airmass and the focuser position.
+  AstroImageJ computes `BJD_TDB` from these.
+- **Reduction stays in AstroImageJ,** the TFOP standard; its output is what ExoClock and ExoFOP
+  accept.
+- **The site goes out only by the user's action:** the headers have it for AIJ, and it leaves
+  the system only when the user submits a result.
+- **On the Pi, a quick-look light curve:** aperture photometry of the target against an ensemble
+  of comparisons, frame by frame, plotted live in the detail view. It is enough to see whether
+  the night is working (scatter, trends, clouds), not for reporting.
+
+**Filters.** The wheel plan's r′ serves; i′ (less extinction and limb darkening) or a
+"clear blue blocking" filter are the usual alternatives for faint hosts. See
+[Filters](#filters).
+
 ## Field rotator
 
 On an alt-az mount the field turns during an exposure at
@@ -805,6 +919,7 @@ so dense, full-featured layouts are fine.
 9. Recordings: replay with telemetry, movie export, planetary and satellite processing jobs.
 10. Calibration: camera characterisation (photon transfer curve, read noise and gain plots), calibration library coverage, "collect missing", freshness.
 11. Sequences and campaigns; pointing model runs and residuals; rotator.
+12. Transits: tonight's exoplanet transits and TESS candidates worth observing, planned into sequences, with a live quick-look light curve ([Transit photometry](#transit-photometry)).
 
 Dark theme by default with a red night mode. Monospace figures for positions and times.
 Safety-critical state is never more than a glance away.
@@ -856,6 +971,7 @@ GPL-3.0-or-later, matching SOEM 2.x. Summary, not legal advice:
 12. **Sequencer and campaigns:** astrophotography sequences, SOCRATES campaigns. *Gate:* a full night without intervention.
 13. **Fast movers:** ADS-B source; visual tracking with widefield detection. *Gate:* an aircraft and a bird held in the C8 field.
 14. **Observatory:** focuser and autofocus, weather, power, safety supervisor. *Gate:* fault-injection suite passes.
+15. **Transit photometry:** Transits screen (ExoFOP TOIs, ExoClock, NASA Exoplanet Archive), transit sequences with defocus and guiding, quick-look light curve. *Gate:* a full hot-Jupiter transit reduced in AstroImageJ and accepted by ExoClock; then the TFOP SG1 application.
 
 ## Open items and risks
 
@@ -871,6 +987,7 @@ GPL-3.0-or-later, matching SOEM 2.x. Summary, not legal advice:
 - [ ] Obtain a GNSS module with a PPS pin wired to a Pi GPIO.
 - [ ] Check whether the ZWO and GS1380 hardware trigger inputs (or PTP) can time exposures from the PPS-disciplined clock.
 - [ ] Choose a C8 primary lock approach and an external focuser.
+- [ ] Transit photometry: measure the real light-curve scatter on a bright hot Jupiter against the scintillation estimate; decide on an i′ or clear-blue-blocking filter for the wheel.
 - [ ] Measure payload inertia and axis torque limits to set pass-planner rate limits.
 
 The biggest technical risk is Pi 4 real-time jitter with cameras and WiFi active; the fallback is

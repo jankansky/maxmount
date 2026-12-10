@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import collections
 import json
 import logging
@@ -55,7 +56,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, neosky, notify, planner, satcat, socrates, transients, tuning
+from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, neosky, notify, planner, satcat, socrates, transients, transits, tuning
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -330,6 +331,10 @@ class Gateway:
         self._conj_stop = threading.Event()
         # Transient alerts (transients.py): bright supernovae, neutron-star mergers.
         self.transients = transients.TransientFeeds(settings.transients, neo._http)
+        # Exoplanet transits (transits.py): the lists refreshed daily; tonight's plan cached.
+        self.transit_feeds = transits.TransitFeeds(settings.transits, neo._http)
+        self._transit_plan = None  # (10-min bucket, feeds version, Tonight, rows)
+        self._transit_lock = threading.Lock()
         self._transient_alerts: list[dict] = []
         # Push notifications (notify.py, ntfy): impacts, transients; works with no browser open.
         state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "maxmount"
@@ -1037,6 +1042,8 @@ class Gateway:
             return self.sky.handle(op, args)
         if op == "neo_list":
             return self._neo_list(args)
+        if op.startswith("transit_"):
+            return self._transit_op(op, args)
         if op == "neo_detail":
             return self._neo_detail(args)
         if op == "neo_track":
@@ -1559,6 +1566,62 @@ class Gateway:
         out["rate_arcsec_min"] = round(rate, 1)
         out["from"] = "ephemeris" if eph is not None else "the feeds' position"
         return out
+
+    # -- exoplanet transits (transits.py) ---------------------------------------------------------
+    def _transit_tonight(self):
+        """(Tonight, rows) for now: recomputed every 10 min or when the lists change."""
+        now = time.time_ns()
+        key = (now // (600 * NS), self.transit_feeds.version)
+        with self._transit_lock:
+            if self._transit_plan is None or self._transit_plan[:2] != key:
+                tn = transits.Tonight(self.settings.site, now, self.settings.transits)
+                pix, _color = self._neo_camera()
+                rows = transits.plan_transits(self.transit_feeds.targets(), tn, self.settings.acquire, pix,
+                                              self.settings.tracking.horizon_min_el_deg)
+                order = {v: i for i, v in enumerate(transits.VERDICTS)}
+                rows.sort(key=lambda r: (order.get(r["verdict"], 99), -r["rank"], -(r.get("snr") or 0)))
+                self._transit_plan = (*key, tn, rows)
+            return self._transit_plan[2], self._transit_plan[3]
+
+    def _transit_op(self, op: str, args: dict):
+        """transit_list | transit_detail {key} | transit_track {key} | transit_refresh."""
+        if op == "transit_refresh":
+            threading.Thread(target=self.transit_feeds.refresh, daemon=True, name="transit-refresh").start()
+            return True, "refreshing the transit lists (ExoFOP, ExoClock, NASA)…", None
+        if self.settings.site is None:
+            return False, "no site position yet (GNSS or the system file)", None
+        tn, rows = self._transit_tonight()
+        feeds = self.transit_feeds.feed_status()
+        if op == "transit_list":
+            n = collections.Counter(r["verdict"] for r in rows)
+            bad = [k for k, v in feeds.items() if not v.get("ok")]
+            if not tn.dark:
+                msg = "no dark sky ahead (Sun below " + f"{self.settings.transits.sun_max_deg:g}°)"
+            else:
+                msg = (f"{len(rows)} transits tonight: {n['good']} good, {n['marginal']} marginal, {n['too shallow']} too shallow"
+                       + (f", {n['aperture']} need a larger telescope" if n["aperture"] else ""))
+            if not any(v.get("ok") for v in feeds.values()):
+                msg += "; no target lists yet (fetching)"
+            elif bad:
+                msg += f"; lists failing: {', '.join(bad)}"
+            night = {"dark": tn.dark, "start_ns": getattr(tn, "dark_start", None), "end_ns": getattr(tn, "dark_end", None),
+                     "moon_illum": round(float(np.mean(tn.night.moon_illum)), 2) if tn.dark else None}
+            return True, msg, {"transits": rows[:800], "feeds": feeds, "night": night,
+                               "targets": len(self.transit_feeds.targets()), "settings": dataclasses.asdict(self.settings.transits)}
+        row = next((r for r in rows if r["key"] == str(args.get("key", ""))), None)
+        if row is None:
+            return False, "that transit is no longer in tonight's list", None
+        if op == "transit_detail":
+            pix, _color = self._neo_camera()
+            return True, row["name"], {"transit": row, "curves": transits.detail(row, tn, self.settings.acquire, pix)}
+        if op == "transit_track":
+            end = max(row["end_ns"], time.time_ns() + 60 * NS)
+            cmd = mpb.TargetCommand()
+            cmd.track_radec.ra_deg, cmd.track_radec.dec_deg = row["ra_deg"], row["dec_deg"]
+            cmd.track_radec.name = row["name"]
+            cmd.track_radec.duration_s = (end - time.time_ns()) / NS
+            return self._target(cmd)
+        return False, f"unknown op {op}", None
 
     def _neo_list(self, args: dict):
         """Events at min_priority or above (low | medium | high | critical), highest first, with
@@ -2115,6 +2178,8 @@ class Gateway:
             self.neo.on_update = self._neo_updated
             self._neo_updated()  # alerts from the disk cache right away
             self.neo.start()
+        if self.settings.transits.enabled:
+            self.transit_feeds.start()
         if self.settings.socrates.alert and self.settings.site is not None:
             threading.Thread(target=self._conj_alert_loop, daemon=True, name="socrates-alerts").start()
         if self.settings.transients.enabled and self.settings.site is not None:

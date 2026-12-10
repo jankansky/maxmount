@@ -283,6 +283,10 @@ label.imaging select { max-width: 330px; }
 .neo-screen h3.sub { font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 12px 0 4px; }
 .neo-screen .warn { color: var(--warn); }
 canvas.neo-sky { width: 100%; max-width: 380px; aspect-ratio: 1; display: block; margin: 8px auto 4px; }
+canvas.transit-chart { width: 100%; display: block; margin: 8px 0 2px; }
+.transit-screen .head .btn { margin-left: 6px; }
+.transit-screen .tablewrap tbody td { white-space: nowrap; }
+.transit-screen .tablewrap tbody td.why { white-space: normal; min-width: 160px; }
 .prio { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 11px; font-weight: 600; background: var(--chip); color: var(--muted); }
 .prio.medium { color: var(--text); }
 .prio.high { background: var(--warn-bg); color: var(--warn); }

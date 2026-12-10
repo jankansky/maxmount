@@ -9,6 +9,7 @@ import { DrivesScreen } from './drives.js';
 import { SkyChartScreen } from './skychart.js';
 import { PointingScreen } from './pointing.js';
 import { NeoScreen, NeoAlertBanner } from './neo.js';
+import { TransitScreen } from './transits.js';
 import { useSkyHover, SkyTip, sunText, rangeText } from './lib/skyhover.js';
 import { OpticsPanel, SpectrumPanel, SpectraPanel } from './optics.js';
 import { FramePreview, ViewControls, useColorView, scaleTag, inspectLink } from './lib/preview.js';
@@ -55,7 +56,7 @@ const fmtMag = (p) => (p.peak_mag == null ? null : `${p.mag_estimated ? '≈' : 
 const fmtAng = (a) => (a >= 60 ? `${(a / 60).toFixed(1)}′` : `${a < 10 ? Number(a).toFixed(1) : Math.round(a)}″`);
 const fmtSize = (p) => (p.ang_size_arcsec == null ? null : `${p.size_estimated ? '≈' : ''}${fmtAng(p.ang_size_arcsec)}`);
 const LIGHT_OPTS = [['any', 'any'], ['sunlit', 'sunlit'], ['dark_sky', 'sunlit, dark sky']];
-const SCREENS = [['sky', 'Sky chart'], ['passes', 'Passes'], ['neo', 'NEOs'], ['track', 'Track'], ['drives', 'Drives'], ['pointing', 'Pointing model']];
+const SCREENS = [['sky', 'Sky chart'], ['passes', 'Passes'], ['neo', 'NEOs'], ['transits', 'Transits'], ['track', 'Track'], ['drives', 'Drives'], ['pointing', 'Pointing model']];
 const screenFromHash = () => { const h = location.hash.slice(1); return SCREENS.some(([id]) => id === h) ? h : 'track'; };
 const LATER = ['Sequences', 'Recordings', 'Calibration', 'Setup'];
 
@@ -1540,6 +1541,9 @@ function App() {
     <div class="neo-wrap" hidden=${screen !== 'neo'}>
       <${NeoScreen} active=${screen === 'neo' && connected} ask=${ask} send=${send} hello=${hello} tel=${tel}
         focus=${neoFocus} setFocus=${setNeoFocus} />
+    </div>
+    <div class="neo-wrap" hidden=${screen !== 'transits'}>
+      <${TransitScreen} active=${screen === 'transits' && connected} ask=${ask} send=${send} />
     </div>
     <div class="sky-screen" hidden=${screen !== 'sky'}>
       <${SkyChartScreen} active=${screen === 'sky' && connected} hello=${hello} tel=${tel} status=${status}
