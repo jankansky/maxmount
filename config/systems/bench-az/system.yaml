@@ -103,7 +103,7 @@ imaging:
 optics:
   id: c8
   focuser:
-    backend: none             # no EAF yet: eaf once it is on the knob (else the missing SDK stops the wheel too)
+    backend: eaf              # ZWO EAF on the knob (EAF SDK 1.8.5, firmware 3.8.1, 60000 steps; its own backlash at 0)
     sdk_lib: /usr/local/lib/libEAFFocuser.so
     backlash: 120             # measure: steps the knob turns after a reversal before the image moves
     approach: out             # every move finishes moving outward (+steps)
