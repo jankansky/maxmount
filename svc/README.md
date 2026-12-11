@@ -194,7 +194,7 @@ the dark. Dark sweep (about 30 minutes) takes full-frame masters over gain (0–
 exposure (shortest to 30 s), plus a bin-2 one, into `<data_dir>/widefield/darks/sweeps/<UTC>/`,
 then fits every sweep at this offset:
 
-    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t (2^((T − T0)/Td(p)) D(p) + G(p)) + [t > 10 ms] e(p)
+    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t (2^((T − T0)/Td(p)) D(p) + G(p)) + [t > 10 ms] e(p) + b(g, t)
 
 - per pixel: a bias pattern after the amplifier, one before it (scaled by gain), the thermal
   dark signal D (dark current, hot pixels), dark signal that does not cool away G (glow,
@@ -209,6 +209,10 @@ then fits every sweep at this offset:
 - pixels that saturate are left out of their fit (also full well below the ADC's top); pixels
   no dark fits (telegraph hot pixels, ones full within a second) are marked unstable and
   filled from their same-colour neighbours after the dark is subtracted;
+- b(g, t), the same for every pixel, is each gain's level offset, one for bias frames and one
+  for exposures: the ASI224MC's levels miss the rest by gain, alike in every session (+0.4
+  counts at 5 dB, −0.37 for 10 dB biases but +0.1 for its exposures). Needs bias frames at three
+  or more gains;
 - bin, ROI and RAW8 are derived from the full frame.
 
 Sweeps on nights of different temperature add up. The fit leaves each master out in turn and

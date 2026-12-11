@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The dark model (darkmodel.py): recovering a known synthetic sensor from a sweep of masters."""
+import dataclasses
 import math
 
 import numpy as np
@@ -163,3 +164,39 @@ def test_dark_signal_that_does_not_cool(tmp_path):
     # two temperatures leave Td open: no G then
     two = [m for m in darkmodel.scan(tmp_path / "sweeps") if m.temp > 15]
     assert darkmodel.fit(two, offset=50, validate_model=False).G is None
+
+
+
+def test_level_offsets_by_gain(tmp_path):
+    """The ASI224MC's levels miss a + k s + step by gain, alike in every session (+0.4 counts at
+    5 dB, -0.37 for 10 dB biases but +0.1 for its exposures): per-gain offsets take them."""
+    truth = sensor()
+    boff = {0: 0.0, 5: 0.0, 10: 6.0, 20: -30.0, 30: 0.0}     # bias frames, RAW16
+    eoff = {0: 0.0, 5: 8.0, 10: -6.0, 20: -30.0, 30: 10.0}   # exposed frames
+    rng = np.random.default_rng(0)
+    d = tmp_path / "sweeps"
+    i = 0
+    for night, Tn in enumerate((18.0, 26.0)):
+        dd = d / f"2026120{night + 1}"
+        dd.mkdir(parents=True)
+        for g in K_TRUE:
+            for t in (0.000032, 1, 4, 10, 30):
+                T = Tn + 0.1 * (i % 7)
+                i += 1
+                n = 20 if t < 0.01 else 8
+                f = master(truth, g, t, T, n, rng) + (eoff[g] if t > 0.01 else boff[g])
+                key = darks.dark_key("RAW16", 1, "full", t * 1000, g) + "_o50"
+                fitsio.write(dd / f"dark_{key}.fits", f.astype(np.float32), [("CCD-TEMP", T), ("NCOMBINE", n), ("OFFSET", 50)])
+    model = darkmodel.fit(darkmodel.scan(d), offset=50, validate_model=False)
+    a, s, D = truth
+    cold = D <= 50
+
+    def miss(m, g, t):
+        want = a + K_TRUE[g] * s + K_TRUE[g] * t * D + (eoff[g] if t > 0.01 else boff[g])
+        return abs(float(np.median((m.full_frame(t, g, T0) - want)[cold])))
+    for g in K_TRUE:
+        assert miss(model, g, 0.000032) < 2.0 and miss(model, g, 10) < 2.0, g
+    plain = dataclasses.replace(model, b=None, be=None)
+    assert max(miss(plain, g, t) for g in K_TRUE for t in (0.000032, 10)) > 5.0
+    back = darkmodel.DarkModel.read(model.save(tmp_path / "m.npz"))
+    assert back.be is not None and len(back.b) == 5 and "level by gain" in back.describe()

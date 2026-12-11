@@ -165,9 +165,20 @@ class DarkModel:
     td_vals: np.ndarray | None = None  # Td of each class of pixel (None: td for all)
     td_cls: np.ndarray | None = None   # each pixel's class (uint8), indexing td_vals
     bad: np.ndarray | None = None      # unstable pixels (bool): telegraph hot pixels, ones that fill at once
+    b_gains: np.ndarray | None = None  # dB, where the level was measured ...
+    b: np.ndarray | None = None        # ... a bias frame's departure there from the rest (RAW16, every pixel alike)
+    be: np.ndarray | None = None       # ... and an exposed frame's (t > BIAS_MAX_S)
 
     def kgain(self, g: float) -> float:
         return _kgain(self.gains, self.k, g)
+
+    def level_offset(self, g: float, t: float) -> float:
+        """The frame's level departure from the per-pixel terms at gain g, for a bias frame or an
+        exposed one (interpolated in dB; flat outside)."""
+        v = self.be if t > BIAS_MAX_S else self.b
+        if v is None or len(v) == 0:
+            return 0.0
+        return float(np.interp(float(g), self.b_gains, v))
 
     def temp_factor(self, temp: float):
         """2^((T - t0) / Td): a number, or per pixel (float32) with classes of Td."""
@@ -181,7 +192,7 @@ class DarkModel:
         """The RAW16 full-frame prediction (float32)."""
         k = self.kgain(gain)
         fac = self.temp_factor(temp)
-        f = self.a + np.float32(k) * self.s + (np.float32(k * t) * fac if isinstance(fac, np.ndarray) else np.float32(k * t * fac)) * self.D
+        f = self.a + np.float32(k) * self.s + np.float32(self.level_offset(gain, t)) + (np.float32(k * t) * fac if isinstance(fac, np.ndarray) else np.float32(k * t * fac)) * self.D
         if self.G is not None:
             f = f + np.float32(k * t) * self.G
         if self.e is not None and t > BIAS_MAX_S:
@@ -208,6 +219,8 @@ class DarkModel:
             tot = float(np.median(self.D + self.G))
             td += f", {100 * float(np.median(self.G)) / tot:.0f} % of the typical pixel's dark at {self.t0:.0f} °C not thermal" if tot > 0 else ""
         bad = "" if self.bad is None else f", {int(self.bad.sum())} unstable pixels"
+        if self.b is not None and len(self.b):
+            bad += f", level by gain within {max(np.abs(self.b).max(), np.abs(self.be).max()) / 16:.2f} counts"
         return (f"dark model from {self.n_masters} masters, {lo:.1f} to {hi:.1f} °C, gains {self.gains.min():g}–{self.gains.max():g} dB, "
                 f"{td}{bad}")
 
@@ -220,6 +233,7 @@ class DarkModel:
                  **({} if self.e is None else {"e": self.e}), **({} if self.G is None else {"G": self.G}),
                  **({} if self.td_cls is None else {"td_vals": self.td_vals, "td_cls": self.td_cls}),
                  **({} if self.bad is None else {"bad": self.bad}),
+                 **({} if self.b is None else {"b_gains": self.b_gains, "b": self.b, "be": self.be}),
                  meta=np.array([self.t0, self.td, float(self.td_fitted), -1 if self.offset is None else self.offset,
                                 self.n_masters, *self.temp_range]),
                  text=np.array([self.bin_mode, self.fitted_utc, self.report]))
@@ -234,7 +248,9 @@ class DarkModel:
             return cls(z["a"], z["s"], z["D"], z["gains"], z["k"], t0, td, bool(fitted), None if off < 0 else int(off),
                        bin_mode, int(n), (tlo, thi), when, report, e=z["e"] if "e" in z.files else None,
                        G=z["G"] if "G" in z.files else None, td_vals=z["td_vals"] if "td_vals" in z.files else None,
-                       td_cls=z["td_cls"] if "td_cls" in z.files else None, bad=z["bad"] if "bad" in z.files else None)
+                       td_cls=z["td_cls"] if "td_cls" in z.files else None, bad=z["bad"] if "bad" in z.files else None,
+                       b_gains=z["b_gains"] if "b_gains" in z.files else None, b=z["b"] if "b" in z.files else None,
+                       be=z["be"] if "be" in z.files else None)
 
 
 def model_path(directory: str | Path, offset: int | None) -> Path:
@@ -422,6 +438,51 @@ def _sample_resid(S: _Sample, kf, t0, td, sol, i):
     return S.y[i] - _dot(sol, v)
 
 
+def _tmean(r: np.ndarray) -> float:
+    lo, hi = np.percentile(r, [2, 98])
+    r = r[(r >= lo) & (r <= hi)]
+    return float(r.mean()) if r.size else 0.0
+
+
+def _level_offsets(S: _Sample, kf, t0, td):
+    """Each gain's level offsets, the same for every pixel: one for bias frames, one for exposed
+    frames (the ordinary pixels' trimmed mean residual of that gain's masters, found by
+    alternating with the sample fit; the bias offsets less their weighted fit by c1 + c2 k, which
+    a and s carry). The ASI224MC's levels miss a + k s + step by gain in the same way in every
+    session: +0.4 counts at 5 dB, -0.37 for 10 dB biases but +0.1 for its exposures, -0.7 at 30 dB.
+    Fewer than three gains with bias frames: none."""
+    ms = S.ms
+    exposed = np.array([m.t > BIAS_MAX_S for m in ms])
+    gains = np.array(sorted({m.gain for m in ms if m.t <= BIAS_MAX_S}))
+    if gains.size < 3:
+        return None, None, None, np.zeros(len(ms))
+    y0 = S.y
+    kk = np.array([kf(g) for g in gains])
+    off = np.zeros(len(ms))
+    b = np.zeros(gains.size)
+    be = np.zeros(gains.size)
+    try:
+        for _ in range(4):
+            S.y = y0 - off[:, None]
+            sol = _sample_fit(S, kf, t0, td, np.ones(len(ms), bool))
+            res = [_tmean(_sample_resid(S, kf, t0, td, sol, i)[S.ok[i] & ~S.hot]) for i in range(len(ms))]
+            wb = np.zeros(gains.size)
+            for j, g in enumerate(gains):
+                rb = [res[i] for i, m in enumerate(ms) if m.gain == g and not exposed[i]]
+                re_ = [res[i] for i, m in enumerate(ms) if m.gain == g and exposed[i]]
+                b[j] += np.mean(rb)
+                wb[j] = len(rb)
+                be[j] += np.mean(re_) if re_ else 0.0
+            X = np.stack([np.ones_like(kk), kk], 1) * np.sqrt(wb)[:, None]
+            c = np.linalg.lstsq(X, b * np.sqrt(wb), rcond=None)[0]
+            b -= c[0] + c[1] * kk
+            be -= c[0] + c[1] * kk
+            off = np.array([np.interp(m.gain, gains, be if exposed[i] else b) for i, m in enumerate(ms)])
+    finally:
+        S.y = y0
+    return gains, b, be, off
+
+
 def clipped_bias(ms: list[Master]) -> list[Master]:
     """The bias masters (shortest exposure per gain) whose read noise clips at zero."""
     out = []
@@ -473,6 +534,10 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
     gains, k = _gain_curve(S, t0, td)
     kf = lambda x: _kgain(gains, k, x)  # noqa: E731
 
+    # Each gain's level offsets; the rest of the fit sees the masters less them.
+    b_gains, b, be, boff = _level_offsets(S, kf, t0, td)
+    S.y = S.y - boff[:, None]
+
     # Td by class of pixel (thermal strength D from a fit at the one Td), from the series.
     edges = td_vals = None
     S.td_px = td
@@ -512,6 +577,7 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
         for c in range(0, hi - lo, CHUNK):
             Y = np.stack([y[c:c + CHUNK] for y in ys])
             ok = ~_saturated(ms, Y)
+            Y = Y - boff[:, None]
             kill = _no_glow(ms, S.series, ok) if S.glow else None
             sol = _solve([(v, Y[i], w * ok[i]) for i, (v, w) in enumerate(designs)], kill)
             if td_vals is not None:
@@ -535,7 +601,8 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
     model = DarkModel(a, s, D, gains, k, t0, td, td_fitted, offset,
                       n_masters=len(ms), temp_range=(float(temps.min()), float(temps.max())) if temps.size else (t0, t0),
                       fitted_utc=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), e=e, G=G,
-                      td_vals=td_vals, td_cls=None if cls_map is None else cls_map.reshape(shape), bad=bad.reshape(shape))
+                      td_vals=td_vals, td_cls=None if cls_map is None else cls_map.reshape(shape), bad=bad.reshape(shape),
+                      b_gains=b_gains, b=b, be=be)
     model.bin_mode = _pick_bin_mode(model, [m for m in masters if m.offset == offset and not m.full and m.bin > 1])
     if validate_model:
         model.report, model.extra["validation"] = validate(model, S, kf)
