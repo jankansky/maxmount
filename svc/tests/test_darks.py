@@ -95,6 +95,7 @@ def test_widefield_sim_dark_sweep_and_model(tmp_path):
     cam = widefield.WidefieldSimBackend(cfg, None, time_scale=0.002)
     cam.dark_lib = darks.DarkLibrary(tmp_path)
     cam.SWEEP_GAINS_DB, cam.SWEEP_EXPOSURES, cam.SWEEP_CHECKS = (0, 6, 12), ((0, 3), (500, 3), (2000, 3)), ()
+    cam.SWEEP_SUBSECOND = ()
     assert "no dark model" in cam.dark_status()[1]
     cam.set("dark_sweep", "start")
     assert cam.dark_status()[0] and "dark sweep" in cam.dark_status()[1]

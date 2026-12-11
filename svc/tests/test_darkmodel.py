@@ -200,3 +200,57 @@ def test_level_offsets_by_gain(tmp_path):
     assert max(miss(plain, g, t) for g in K_TRUE for t in (0.000032, 10)) > 5.0
     back = darkmodel.DarkModel.read(model.save(tmp_path / "m.npz"))
     assert back.be is not None and len(back.b) == 5 and "level by gain" in back.describe()
+
+
+def test_sub_second_mode_glow(tmp_path):
+    """Under 1 s ZWO cameras read out in another mode, with a glow at the bottom that rises over
+    ~0.1 s and then slowly (the ASI224MC: ~7 counts at 999 ms, 20 dB; none at 1000 ms), and per
+    k twice as strong from some gain on (the ASI224MC: between 6 and 7 dB; here from 10 dB)."""
+    truth = sensor()
+    a, s, D = truth
+    P = np.zeros((H, W), np.float32)
+    P[-12:] = np.linspace(0, 60, 12)[:, None]   # RAW16 at 0 dB, the bottom rows
+    Q = 0.5 * P                                 # per s
+    tau = 0.08
+    rng = np.random.default_rng(0)
+    d = tmp_path / "sweeps"
+    i = 0
+    for night, Tn in enumerate((18.0, 26.0)):
+        dd = d / f"2026120{night + 1}"
+        dd.mkdir(parents=True)
+        for g in K_TRUE:
+            for t in (0.000032, 0.01, 0.03, 0.1, 0.3, 0.999, 1, 4, 10, 30):
+                T = Tn + 0.1 * (i % 7)
+                i += 1
+                n = 20 if t < 0.01 else 8
+                f = master(truth, g, t, T, n, rng)
+                if t < 1:
+                    f = f + K_TRUE[g] * (1 + (g >= 10)) * (P * (1 - math.exp(-t / tau)) + Q * t)
+                key = darks.dark_key("RAW16", 1, "full", t * 1000, g) + "_o50"
+                fitsio.write(dd / f"dark_{key}.fits", f.astype(np.float32), [("CCD-TEMP", T), ("NCOMBINE", n), ("OFFSET", 50)])
+    model = darkmodel.fit(darkmodel.scan(d), offset=50, validate_model=False)
+    assert model.P is not None and 0.04 < model.tau < 0.16
+    assert len(model.P) == 2 and model.regime(5) == 0 and model.regime(7) == 0 and model.regime(10) == 1 and model.regime(30) == 1
+    bottom = np.zeros((H, W), bool)
+    bottom[-6:] = True
+    for g in (5, 20):
+        for t in (0.05, 0.5, 0.999, 1.0, 2.0):  # 50 and 500 ms: no master
+            k = K_TRUE[g]
+            glow = k * (1 + (g >= 10)) * (P * (1 - math.exp(-t / tau)) + Q * t) if t < 1 else 0
+            want = a + k * s + k * t * 2 ** ((22 - T0) / TD) * D + glow
+            miss = model.full_frame(t, g, 22) - want
+            assert abs(float(np.median(miss[bottom & (D <= 50)]))) < 0.03 * k * 120 + 3, (g, t)
+    back = darkmodel.DarkModel.read(model.save(tmp_path / "m.npz"))
+    assert back.long_s == darkmodel.LONG_MODE_S and back.tau == model.tau and "changing at 10 dB" in back.describe()
+    assert np.array_equal(back.full_frame(0.5, 20, 22), model.full_frame(0.5, 20, 22))
+
+
+def test_fit_progress(tmp_path):
+    """The fit reports its stages as it goes and its time at the end."""
+    d = write_sweep(tmp_path, sensor(), temps=(18.0, 26.0))
+    seen = []
+    model = darkmodel.fit(darkmodel.scan(d), offset=50, progress=darkmodel.FitProgress(seen.append))
+    stages = [x.split(": ", 1)[1].split(" (")[0] for x in seen]
+    assert stages[0] == "reading the masters" and "full fit" in stages and stages[-1] == "leave-one-out check"
+    assert all(x.startswith("fitting the dark model: ") and "min so far" in x for x in seen)
+    assert "fitted in" in model.report

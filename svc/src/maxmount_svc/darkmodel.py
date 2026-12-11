@@ -5,7 +5,10 @@ offset, on as many nights (temperatures) as there are.
 
 Each pixel p of the full-resolution RAW16 frame is modelled as
 
-    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t (2^((T - T0) / Td) D(p) + G(p)) + [t > BIAS_MAX_S] e(p)
+    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t (2^((T - T0) / Td) D(p) + G(p)) + [t >= LONG_MODE_S] e(p)
+                       + [t < LONG_MODE_S] k(g) (P_r(p) (1 - exp(-t / tau)) + Q_r(p) t)
+
+with r the glow regime of gain g (the ASI224MC's bottom-edge glow per k doubles between 6 and 7 dB).
 
 - a: the bias pattern added after the amplifier (the same at every gain);
 - s: the bias pattern ahead of it, which the gain scales;
@@ -41,6 +44,7 @@ own noise): when the two agree, the model adds no error of its own.
 """
 from __future__ import annotations
 
+import logging
 import math
 import re
 import time
@@ -59,7 +63,14 @@ FLOOR_FRACTION = 0.001    # ... with more pixels than this at its minimum clips 
 KEY = re.compile(r"dark_(?P<fmt>RAW16|RAW8|MONO16|MONO8)_bin(?P<bin>\d)_(?P<roi>\d+x\d+|full)_(?P<ms>[\d.]+)ms_(?P<db>[\d.]+)dB"
                  r"(?:_o(?P<off>\d+))?\.fits$")
 CHUNK = 131072            # pixels per block of the full fit
-BIAS_MAX_S = 0.01         # exposures this short are bias frames (no step e)
+BIAS_MAX_S = 0.01         # exposures this short are bias frames
+LONG_MODE_S = 1.0         # ZWO cameras read out in another mode from 1 s: the step e from there; below
+                          # it, a glow that rises over ~0.1 s (P) and then slowly (Q): the ASI224MC's
+                          # bottom rows ~7 counts over the model at 999 ms, 20 dB, none at 1000 ms
+SUB_EXPOSURES = 3         # distinct exposures between BIAS_MAX_S and LONG_MODE_S needed to fit P, Q
+REGIME_CHANGE = 0.3       # a gain whose sub-second glow (per k) differs by this much of the regime's
+                          # largest starts a new glow regime
+VALIDATE_PER_SETTING = 2  # the leave-one-out check: at most this many masters per (gain, exposure)
 SIGNIFICANT = 20          # a hot pixel measures the gain when its slope is this many sigma clear
 RIDGE = 1e-3             # the weak pull of e and G toward 0 (relative to their own weight)
 TD_CLASSES = (90.0, 99.0, 99.9)  # percentiles of the thermal signal D: the classes with their own Td
@@ -160,14 +171,30 @@ class DarkModel:
     fitted_utc: str = ""
     report: str = ""        # validate()'s summary
     extra: dict = field(default_factory=dict)
-    e: np.ndarray | None = None  # the step for exposures over BIAS_MAX_S (None: none)
+    e: np.ndarray | None = None  # the step for exposures of long_s and over (None: none)
     G: np.ndarray | None = None  # dark signal per second at 0 dB that does not depend on temperature (None: none)
     td_vals: np.ndarray | None = None  # Td of each class of pixel (None: td for all)
     td_cls: np.ndarray | None = None   # each pixel's class (uint8), indexing td_vals
     bad: np.ndarray | None = None      # unstable pixels (bool): telegraph hot pixels, ones that fill at once
     b_gains: np.ndarray | None = None  # dB, where the level was measured ...
     b: np.ndarray | None = None        # ... a bias frame's departure there from the rest (RAW16, every pixel alike)
-    be: np.ndarray | None = None       # ... and an exposed frame's (t > BIAS_MAX_S)
+    be: np.ndarray | None = None       # ... and a long exposure's (t >= long_s)
+    P: np.ndarray | None = None        # sub-second glow per regime (regimes, H, W): its fast part at 0 dB (RAW16) ...
+    Q: np.ndarray | None = None        # ... and its slow part (RAW16 per s)
+    sub_gains: np.ndarray | None = None  # dB, the gains with sub-second masters, ...
+    sub_reg: np.ndarray | None = None    # ... and each one's glow regime (index into P, Q)
+    tau: float = 0.0                   # the fast part's time constant, s
+    long_s: float = BIAS_MAX_S + 1e-6  # exposures this long and over get e (models before LONG_MODE_S: over BIAS_MAX_S)
+
+    def long(self, t: float) -> bool:
+        return t >= self.long_s
+
+    def regime(self, g: float) -> int:
+        """The glow regime of gain g: that of the highest measured gain at or below it."""
+        if self.sub_gains is None or len(self.sub_gains) == 0:
+            return 0
+        j = int(np.searchsorted(self.sub_gains, float(g) + 1e-9)) - 1
+        return int(self.sub_reg[max(j, 0)])
 
     def kgain(self, g: float) -> float:
         return _kgain(self.gains, self.k, g)
@@ -175,7 +202,7 @@ class DarkModel:
     def level_offset(self, g: float, t: float) -> float:
         """The frame's level departure from the per-pixel terms at gain g, for a bias frame or an
         exposed one (interpolated in dB; flat outside)."""
-        v = self.be if t > BIAS_MAX_S else self.b
+        v = self.be if self.long(t) else self.b
         if v is None or len(v) == 0:
             return 0.0
         return float(np.interp(float(g), self.b_gains, v))
@@ -195,8 +222,11 @@ class DarkModel:
         f = self.a + np.float32(k) * self.s + np.float32(self.level_offset(gain, t)) + (np.float32(k * t) * fac if isinstance(fac, np.ndarray) else np.float32(k * t * fac)) * self.D
         if self.G is not None:
             f = f + np.float32(k * t) * self.G
-        if self.e is not None and t > BIAS_MAX_S:
+        if self.e is not None and self.long(t):
             f = f + self.e
+        if self.P is not None and not self.long(t):
+            r = self.regime(gain)
+            f = f + np.float32(k * (1 - math.exp(-t / self.tau))) * self.P[r] + np.float32(k * t) * self.Q[r]
         return np.minimum(f, np.float32(65535))
 
     def predict(self, fmt: str, bin_: int, roi, t: float, gain: float, temp: float) -> np.ndarray:
@@ -219,6 +249,12 @@ class DarkModel:
             tot = float(np.median(self.D + self.G))
             td += f", {100 * float(np.median(self.G)) / tot:.0f} % of the typical pixel's dark at {self.t0:.0f} °C not thermal" if tot > 0 else ""
         bad = "" if self.bad is None else f", {int(self.bad.sum())} unstable pixels"
+        if self.P is not None:
+            bad += f", sub-second glow fitted (rising over {1000 * self.tau:.0f} ms"
+            if len(self.P) > 1:
+                starts = [f"{g:g}" for j, g in enumerate(self.sub_gains) if j and self.sub_reg[j] != self.sub_reg[j - 1]]
+                bad += f"; {len(self.P)} regimes, changing at {', '.join(starts)} dB"
+            bad += ")"
         if self.b is not None and len(self.b):
             bad += f", level by gain within {max(np.abs(self.b).max(), np.abs(self.be).max()) / 16:.2f} counts"
         return (f"dark model from {self.n_masters} masters, {lo:.1f} to {hi:.1f} °C, gains {self.gains.min():g}–{self.gains.max():g} dB, "
@@ -234,6 +270,8 @@ class DarkModel:
                  **({} if self.td_cls is None else {"td_vals": self.td_vals, "td_cls": self.td_cls}),
                  **({} if self.bad is None else {"bad": self.bad}),
                  **({} if self.b is None else {"b_gains": self.b_gains, "b": self.b, "be": self.be}),
+                 **({} if self.P is None else {"P": self.P, "Q": self.Q, "sub_gains": self.sub_gains, "sub_reg": self.sub_reg}),
+                 modes=np.array([self.long_s, self.tau]),
                  meta=np.array([self.t0, self.td, float(self.td_fitted), -1 if self.offset is None else self.offset,
                                 self.n_masters, *self.temp_range]),
                  text=np.array([self.bin_mode, self.fitted_utc, self.report]))
@@ -250,7 +288,10 @@ class DarkModel:
                        G=z["G"] if "G" in z.files else None, td_vals=z["td_vals"] if "td_vals" in z.files else None,
                        td_cls=z["td_cls"] if "td_cls" in z.files else None, bad=z["bad"] if "bad" in z.files else None,
                        b_gains=z["b_gains"] if "b_gains" in z.files else None, b=z["b"] if "b" in z.files else None,
-                       be=z["be"] if "be" in z.files else None)
+                       be=z["be"] if "be" in z.files else None, P=z["P"] if "P" in z.files else None,
+                       Q=z["Q"] if "Q" in z.files else None, sub_gains=z["sub_gains"] if "sub_gains" in z.files else None,
+                       sub_reg=z["sub_reg"] if "sub_reg" in z.files else None,
+                       **({"long_s": float(z["modes"][0]), "tau": float(z["modes"][1])} if "modes" in z.files else {}))
 
 
 def model_path(directory: str | Path, offset: int | None) -> Path:
@@ -302,7 +343,10 @@ class _Sample:
         self.hot = np.isin(self.idx, hot)
         self.y = np.stack([m.data().ravel()[self.idx] for m in ms]).astype(np.float64)  # (masters, pixels)
         # the step e: only with both bias frames and real exposures (else it is the bias)
-        self.step = any(m.t <= BIAS_MAX_S for m in ms) and any(m.t > BIAS_MAX_S for m in ms)
+        self.step = any(m.t < LONG_MODE_S for m in ms) and any(m.t >= LONG_MODE_S for m in ms)
+        # the sub-second glow: with enough exposures between bias frames and LONG_MODE_S
+        self.sub = len({round(m.t, 4) for m in ms if BIAS_MAX_S < m.t < LONG_MODE_S}) >= SUB_EXPOSURES
+        self.subm = None  # (tau, gains, regimes) once fitted
         # Temperature series: one setting (gain, exposure) at three or more temperatures spanning
         # MIN_SPAN_C (a cool-down, sweeps on several nights). Td comes from them, and with them
         # G (temperature-independent dark signal) can be told from D: at two temperatures any Td
@@ -345,15 +389,18 @@ def _x(m: Master, t0: float, td: float) -> float:
 
 def _gain_curve(S: _Sample, t0: float, td: float):
     """k(g) relative to 0 dB: the median ratio of the hot pixels' dark slopes at each gain to
-    those at the lowest gain, each pixel's slope from its unclipped exposures over BIAS_MAX_S at
-    that gain (all exposures if fewer than two are). Only pixels whose slope at the lowest gain
+    those at the lowest gain, each pixel's slope from its unclipped exposures of LONG_MODE_S and over at
+    that gain (gains with fewer left out; all exposures if no gain has two). Only pixels whose slope at the lowest gain
     stands SIGNIFICANT times the ordinary pixels' scatter above theirs count, and of many, the
     stronger half. A median: some hot pixels are erratic (a least-squares ratio followed the
     strongest few: 3.4 for 1.7 at 5 dB on the ASI224MC)."""
     slopes = {}
+    has_long = any(sum(m.gain == g and m.t >= LONG_MODE_S for m in S.ms) >= 2 for g in {m.gain for m in S.ms})
     for g in sorted({m.gain for m in S.ms}):
-        rows = [i for i, m in enumerate(S.ms) if m.gain == g and m.t > BIAS_MAX_S]
+        rows = [i for i, m in enumerate(S.ms) if m.gain == g and m.t >= LONG_MODE_S]
         if len(rows) < 2:
+            if has_long:  # sub-second masters only: their glow is not dark current; k comes from neighbours
+                continue
             rows = [i for i, m in enumerate(S.ms) if m.gain == g]
         x = np.array([_x(S.ms[i], t0, td) for i in rows])[:, None]
         y = S.y[rows]
@@ -409,11 +456,26 @@ def _solve(rows, kill: np.ndarray | None = None, n: int | None = None, q: int | 
     return np.linalg.solve(A, r[..., None])[..., 0]
 
 
-def _design(m: Master, kf, t0: float, td, step: bool = True, glow: bool = False):
-    """The design vector (a, s, D[, e][, G]) and weight of a master; with td per pixel (an
+def _regime_of(sub, g: float) -> int:
+    _tau, gains, reg = sub
+    j = int(np.searchsorted(gains, float(g) + 1e-9)) - 1
+    return int(reg[max(j, 0)])
+
+
+def _design(m: Master, kf, t0: float, td, step: bool = True, glow: bool = False, sub=None):
+    """The design vector (a, s, D[, e][, P_r, Q_r for each glow regime r][, G]) and weight of a
+    master; sub: (tau, gains, regimes) of the sub-second glow, or None. With td per pixel (an
     array) the design is per pixel: (terms, pixels)."""
     k = kf(m.gain)
-    v = [1.0, k, k * _x(m, t0, td)] + ([1.0 if m.t > BIAS_MAX_S else 0.0] if step else []) + ([k * m.t] if glow else [])
+    short = m.t < LONG_MODE_S
+    v = [1.0, k, k * _x(m, t0, td)] + ([0.0 if short else 1.0] if step else [])
+    if sub is not None:
+        tau, _g, reg = sub
+        r = _regime_of(sub, m.gain)
+        for j in range(int(reg.max()) + 1):
+            on = short and j == r
+            v += [k * (1 - math.exp(-m.t / tau)) if on else 0.0, k * m.t if on else 0.0]
+    v += [k * m.t] if glow else []
     if any(np.ndim(x) for x in v):
         return np.stack(np.broadcast_arrays(*[np.asarray(x, np.float64) for x in v])), m.n / k ** 2
     return np.array(v), m.n / k ** 2
@@ -428,14 +490,71 @@ def _sample_fit(S: _Sample, kf, t0, td, use: np.ndarray):
     rows = []
     for i, m in enumerate(S.ms):
         if use[i]:
-            v, w = _design(m, kf, t0, td, S.step, S.glow)
+            v, w = _design(m, kf, t0, td, S.step, S.glow, S.subm)
             rows.append((v, S.y[i], w * S.ok[i]))
     return _solve(rows, S.kill)
 
 
 def _sample_resid(S: _Sample, kf, t0, td, sol, i):
-    v, _ = _design(S.ms[i], kf, t0, td, S.step, S.glow)
+    v, _ = _design(S.ms[i], kf, t0, td, S.step, S.glow, S.subm)
     return S.y[i] - _dot(sol, v)
+
+
+def _glow_regimes(ms: list[Master], kf):
+    """The sub-second glow's regimes: (gains with sub-second masters, each one's regime). Each
+    gain's glow per k (its longest sub-second master less its bias, over 8 x 4 blocks); a gain
+    whose glow differs from its regime's first gain by REGIME_CHANGE of that one's largest starts
+    a new regime. Gains whose longest sub-second exposures differ: one regime."""
+    gains = sorted({m.gain for m in ms if BIAS_MAX_S < m.t < LONG_MODE_S})
+    prof, longest = {}, set()
+    for g in gains:
+        sub = max((m for m in ms if m.gain == g and BIAS_MAX_S < m.t < LONG_MODE_S), key=lambda m: m.t)
+        bias = [m for m in ms if m.gain == g and m.t <= BIAS_MAX_S]
+        if not bias:
+            return np.array(gains, float), np.zeros(len(gains), np.int64)
+        longest.add(round(sub.t, 4))
+        d = (sub.data() - min(bias, key=lambda m: abs(m.temp - sub.temp) if math.isfinite(m.temp) else 0).data()) / kf(g)
+        h, w = d.shape
+        prof[g] = np.array([[np.median(d[r * h // 8:(r + 1) * h // 8, c * w // 4:(c + 1) * w // 4]) for c in range(4)] for r in range(8)])
+    reg = np.zeros(len(gains), np.int64)
+    if len(longest) == 1:
+        ref = prof[gains[0]]
+        for j, g in enumerate(gains[1:], 1):
+            if np.abs(prof[g] - ref).max() > REGIME_CHANGE * max(np.abs(ref).max(), 1e-6):
+                ref = prof[g]
+                reg[j] = reg[j - 1] + 1
+            else:
+                reg[j] = reg[j - 1]
+    return np.array(gains, float), reg
+
+
+def _fit_tau(S: _Sample, kf, t0, td, gains, reg) -> float:
+    """The sub-second glow's time constant: the one (20 ms to 0.5 s; 9 on a log grid, then a
+    parabola through the best three) whose fit leaves the least weighted residual in the
+    sub-second masters (ordinary pixels and hot alike, the worst 2 % left out)."""
+    sub = [i for i, m in enumerate(S.ms) if BIAS_MAX_S < m.t < LONG_MODE_S]
+
+    def cost(tau):
+        S.subm = (float(tau), gains, reg)
+        sol = _sample_fit(S, kf, t0, td, np.ones(len(S.ms), bool))
+        tot = 0.0
+        for i in sub:
+            r2 = (S.ms[i].n / kf(S.ms[i].gain) ** 2) * S.ok[i] * _sample_resid(S, kf, t0, td, sol, i) ** 2
+            tot += float(np.sort(r2)[: int(0.98 * r2.size)].sum())
+        return tot
+    try:
+        lt = np.linspace(math.log(0.02), math.log(0.5), 9)
+        c = np.array([cost(math.exp(x)) for x in lt])
+        b = int(np.argmin(c))
+        if 0 < b < len(lt) - 1:
+            y0, y1, y2 = c[b - 1:b + 2]
+            den = y0 - 2 * y1 + y2
+            step = lt[1] - lt[0]
+            x = lt[b] + (0.5 * step * (y0 - y2) / den if den > 0 else 0.0)
+            return float(math.exp(x))
+        return float(math.exp(lt[b]))
+    finally:
+        S.subm = None
 
 
 def _tmean(r: np.ndarray) -> float:
@@ -452,7 +571,7 @@ def _level_offsets(S: _Sample, kf, t0, td):
     session: +0.4 counts at 5 dB, -0.37 for 10 dB biases but +0.1 for its exposures, -0.7 at 30 dB.
     Fewer than three gains with bias frames: none."""
     ms = S.ms
-    exposed = np.array([m.t > BIAS_MAX_S for m in ms])
+    exposed = np.array([m.t >= LONG_MODE_S for m in ms])
     gains = np.array(sorted({m.gain for m in ms if m.t <= BIAS_MAX_S}))
     if gains.size < 3:
         return None, None, None, np.zeros(len(ms))
@@ -477,6 +596,9 @@ def _level_offsets(S: _Sample, kf, t0, td):
             c = np.linalg.lstsq(X, b * np.sqrt(wb), rcond=None)[0]
             b -= c[0] + c[1] * kk
             be -= c[0] + c[1] * kk
+            has_e = np.array([any(exposed[i] for i, m in enumerate(ms) if m.gain == g) for g in gains])
+            if has_e.any() and not has_e.all():  # gains with bias and sub-second masters only: from their neighbours
+                be[~has_e] = np.interp(gains[~has_e], gains[has_e], be[has_e])
             off = np.array([np.interp(m.gain, gains, be if exposed[i] else b) for i, m in enumerate(ms)])
     finally:
         S.y = y0
@@ -494,9 +616,65 @@ def clipped_bias(ms: list[Master]) -> list[Master]:
     return out
 
 
-def fit(masters: list[Master], offset: int | None = None, td: float | None = None, validate_model: bool = True) -> DarkModel:
+log = logging.getLogger(__name__)
+
+FIT_STAGES = ("reading the masters", "doubling temperature", "gain curve", "sub-second glow", "level by gain",
+              "doubling temperature by class", "full fit", "leave-one-out check")
+
+
+class FitProgress:
+    """The fit's progress: stage (of FIT_STAGES), the fraction of it done, the time so far and,
+    within a stage that reports fractions, its time left. on_change(text) gets each update
+    (at most every 2 s within a stage); the log gets each stage's end with its time."""
+
+    def __init__(self, on_change=None):
+        self.on_change = on_change
+        self.t0 = time.monotonic()
+        self.stage, self.stage_t0, self.frac, self.last = None, self.t0, 0.0, 0.0
+        self.times: dict[str, float] = {}
+
+    def __call__(self, stage: str, frac: float | None = None) -> None:
+        now = time.monotonic()
+        if stage != self.stage:
+            self._end(now)
+            self.stage, self.stage_t0, self.frac, self.last = stage, now, 0.0, 0.0
+        elif frac is not None and now - self.last < 2.0:
+            self.frac = frac
+            return
+        self.frac = frac or 0.0
+        self.last = now
+        if self.on_change:
+            self.on_change(self.text())
+
+    def _end(self, now: float) -> None:
+        if self.stage is not None:
+            self.times[self.stage] = now - self.stage_t0
+            log.info("dark model fit: %s took %.1f min", self.stage, self.times[self.stage] / 60)
+
+    def done(self) -> str:
+        self._end(time.monotonic())
+        self.stage = None
+        parts = ", ".join(f"{k} {v / 60:.1f}" for k, v in self.times.items() if v >= 30)
+        return f"fitted in {(time.monotonic() - self.t0) / 60:.1f} min" + (f" ({parts} min)" if parts else "")
+
+    def text(self) -> str:
+        now = time.monotonic()
+        n = FIT_STAGES.index(self.stage) + 1 if self.stage in FIT_STAGES else 0
+        out = f"fitting the dark model: {self.stage} ({n}/{len(FIT_STAGES)}"
+        if self.frac > 0:
+            out += f", {100 * self.frac:.0f} %"
+            if self.frac >= 0.05:
+                out += f", ~{(now - self.stage_t0) * (1 - self.frac) / self.frac / 60:.0f} min left in it"
+        return out + f") · {(now - self.t0) / 60:.0f} min so far"
+
+
+def fit(masters: list[Master], offset: int | None = None, td: float | None = None, validate_model: bool = True,
+        progress: FitProgress | None = None) -> DarkModel:
     """Fit the model to the full-frame 16-bit masters at this offset (at least two gains and
-    two exposures). Bin-2 masters, if any, choose the bin mode."""
+    two exposures). Bin-2 masters, if any, choose the bin mode. progress: reported to as it goes
+    (its done() text ends the report)."""
+    prog = progress or FitProgress()
+    prog(FIT_STAGES[0])
     ms = [m for m in masters if m.full and m.offset == offset]
     if len({m.gain for m in ms}) < 2 or len({m.t for m in ms}) < 2:
         raise ValueError(f"the dark model needs full-frame 16-bit masters at offset {offset} at two or more gains and exposures")
@@ -519,6 +697,7 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
             tot += float(((m.n / kf(m.gain) ** 2) * S.ok[i] * r ** 2).sum())
         return tot
 
+    prog(FIT_STAGES[1])
     td_fitted = False
     if td is None and S.series:  # from the temperature series
         cands = np.arange(3.0, 20.01, 0.1)
@@ -531,10 +710,18 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
             cands = np.arange(3.0, 20.01, 0.25)
             scores = [score(c) for c in cands]
             td, td_fitted = float(cands[int(np.argmin(scores))]), True
+    prog(FIT_STAGES[2])
     gains, k = _gain_curve(S, t0, td)
     kf = lambda x: _kgain(gains, k, x)  # noqa: E731
 
+    # The sub-second glow's time constant, from the sample (the rest of the fit uses it).
+    if S.sub:
+        prog(FIT_STAGES[3])
+        sg, sr = _glow_regimes(ms, kf)
+        S.subm = (_fit_tau(S, kf, t0, td, sg, sr), sg, sr)
+
     # Each gain's level offsets; the rest of the fit sees the masters less them.
+    prog(FIT_STAGES[4])
     b_gains, b, be, boff = _level_offsets(S, kf, t0, td)
     S.y = S.y - boff[:, None]
 
@@ -542,6 +729,7 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
     edges = td_vals = None
     S.td_px = td
     if td_fitted and S.series:
+        prog(FIT_STAGES[5])
         d_s = _sample_fit(S, kf, t0, td, allm)[:, 2]
         edges = np.percentile(d_s[~S.hot], TD_CLASSES)
         cls_s = np.digitize(d_s, edges)
@@ -566,12 +754,15 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
     # classes: a fit at the one Td gives each pixel's class, then the fit at its class' Td.
     npx = shape[0] * shape[1]
     bad = np.zeros(npx, bool)
-    q = 3 + S.step + S.glow
+    nreg = 0 if S.subm is None else int(S.subm[2].max()) + 1
+    q = 3 + S.step + 2 * nreg + S.glow
     cols = [np.zeros(npx, np.float32) for _ in range(q)]
     cls_map = np.zeros(npx, np.uint8) if td_vals is not None else None
-    designs = [_design(m, kf, t0, td, S.step, S.glow) for m in ms]
+    designs = [_design(m, kf, t0, td, S.step, S.glow, S.subm) for m in ms]
     block = CHUNK * 2  # memory: masters x block x 4 bytes (28 masters: 29 MB)
+    prog(FIT_STAGES[6])
     for lo in range(0, npx, block):
+        prog(FIT_STAGES[6], lo / npx)
         hi = min(npx, lo + block)
         ys = [m.data().ravel()[lo:hi].copy() for m in ms]
         for c in range(0, hi - lo, CHUNK):
@@ -584,7 +775,7 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
                 cl = np.digitize(sol[:, 2], edges)
                 cls_map[lo + c:lo + c + len(sol)] = cl
                 tdp = td_vals[cl]
-                per = lambda: (_design(m, kf, t0, tdp, S.step, S.glow) for m in ms)  # noqa: E731 - one at a time (memory)
+                per = lambda: (_design(m, kf, t0, tdp, S.step, S.glow, S.subm) for m in ms)  # noqa: E731 - one at a time (memory)
                 sol = _solve(((v, Y[i], w * ok[i]) for i, (v, w) in enumerate(per())), kill, n=Y.shape[1], q=q)
             else:
                 per = lambda: iter(designs)  # noqa: E731
@@ -597,15 +788,24 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
                 col[lo + c:lo + c + len(sol)] = x
     a, s, D, *rest = (c.reshape(shape) for c in cols)
     e = rest.pop(0) if S.step else None
+    P = Q = None
+    if nreg:
+        P = np.stack([rest[2 * r] for r in range(nreg)])
+        Q = np.stack([rest[2 * r + 1] for r in range(nreg)])
+        rest = rest[2 * nreg:]
     G = rest.pop(0) if S.glow else None
     model = DarkModel(a, s, D, gains, k, t0, td, td_fitted, offset,
                       n_masters=len(ms), temp_range=(float(temps.min()), float(temps.max())) if temps.size else (t0, t0),
                       fitted_utc=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), e=e, G=G,
                       td_vals=td_vals, td_cls=None if cls_map is None else cls_map.reshape(shape), bad=bad.reshape(shape),
-                      b_gains=b_gains, b=b, be=be)
+                      b_gains=b_gains, b=b, be=be, P=P, Q=Q, tau=S.subm[0] if nreg else 0.0,
+                      sub_gains=S.subm[1] if nreg else None, sub_reg=S.subm[2] if nreg else None, long_s=LONG_MODE_S)
     model.bin_mode = _pick_bin_mode(model, [m for m in masters if m.offset == offset and not m.full and m.bin > 1])
     if validate_model:
-        model.report, model.extra["validation"] = validate(model, S, kf)
+        prog(FIT_STAGES[7])
+        model.report, model.extra["validation"] = validate(model, S, kf, prog)
+    done = prog.done()
+    model.report = f"{model.report}; {done}" if model.report else done
     return model
 
 
@@ -631,13 +831,26 @@ def _roi_of(model: DarkModel, m: Master, shape) -> tuple[int, int, int, int] | N
     return (*roi_origin(sensor, m.bin, w, h), w, h)
 
 
-def validate(model: DarkModel, S: _Sample, kf) -> tuple[str, list[dict]]:
+def validate(model: DarkModel, S: _Sample, kf, prog: FitProgress | None = None) -> tuple[str, list[dict]]:
     """Leave each master out in turn, predict it from the rest (sampled pixels), and compare
     the residual with the master's own noise (from the in-sample fit's scatter)."""
     ms = S.ms
     out = []
     sol_all = _sample_fit(S, kf, model.t0, S.td_px, np.ones(len(ms), bool))
+    # at most VALIDATE_PER_SETTING masters per (gain, exposure), the coldest and warmest first
+    # (a cool-down's dozens of one setting add time, not information)
+    groups: dict = {}
     for i, m in enumerate(ms):
+        groups.setdefault((m.gain, round(m.t, 4), m.bin, m.roi), []).append(i)
+    check = set()
+    for ix in groups.values():
+        ix = sorted(ix, key=lambda i: ms[i].temp if math.isfinite(ms[i].temp) else 0.0)
+        check.update(ix[:: max(len(ix) - 1, 1)][:VALIDATE_PER_SETTING])
+    for i, m in enumerate(ms):
+        if i not in check:
+            continue
+        if prog:
+            prog(FIT_STAGES[7], len(out) / len(check))
         use = np.ones(len(ms), bool)
         use[i] = False
         # leaving out a gain's only exposure of some length is fine; leaving out its last two is not
@@ -646,11 +859,16 @@ def validate(model: DarkModel, S: _Sample, kf) -> tuple[str, list[dict]]:
         sol = _sample_fit(S, kf, model.t0, S.td_px, use)
         r = _sample_resid(S, kf, model.t0, S.td_px, sol, i)
         ok = S.ok[i]
-        sig = S.y[i] - sol @ np.array([1.0, kf(m.gain), 0.0] + ([float(m.t > BIAS_MAX_S)] if S.step else [])
-                                      + ([0.0] if S.glow else []))  # the dark signal (thermal and not)
-        hot = S.hot & ok
+        sig = S.y[i] - sol @ np.array([1.0, kf(m.gain), 0.0] + ([float(m.t >= LONG_MODE_S)] if S.step else [])
+                                      + [0.0] * (2 * (int(S.subm[2].max()) + 1) if S.subm else 0)
+                                      + ([0.0] if S.glow else []))  # the dark signal
         cold = ok & ~S.hot
         r_in = _sample_resid(S, kf, model.t0, S.td_px, sol_all, i)
+        # hot pixels whose signal stands SIGNIFICANT times the master's noise clear: in fewer, the
+        # noise of the master (cold, few frames) and not the model sets the relative error
+        noise = float(np.sqrt(np.mean(r_in[cold] ** 2))) if cold.any() else math.inf
+        hot = S.hot & ok & (sig > SIGNIFICANT * noise)
+        hot = hot if hot.sum() >= 10 else np.zeros_like(hot)
         out.append({"name": m.path.name, "gain": m.gain, "t": m.t, "temp": m.temp,
                     "rms": float(np.sqrt(np.mean(r[cold] ** 2))) if cold.any() else math.nan,
                     "rms_in": float(np.sqrt(np.mean(r_in[cold] ** 2))) if cold.any() else math.nan,
@@ -661,5 +879,6 @@ def validate(model: DarkModel, S: _Sample, kf) -> tuple[str, list[dict]]:
     rms_in = [o["rms_in"] / 16 for o in out]
     txt = (f"left-out masters: typical pixel residual {np.median(rms):.2f} ADU (12-bit; {np.median(rms_in):.2f} fitted with them), "
            f"worst {np.max(rms):.2f}; "
-           + (f"hot pixels at ≥ 9 s within {100 * np.median(rel):.1f} % (median), worst series {100 * np.max(rel):.1f} %" if rel else ""))
+           + (f"hot pixels at ≥ 9 s ({SIGNIFICANT}σ clear of the noise, {len(rel)} masters) within {100 * np.median(rel):.1f} % (median), "
+              f"worst {100 * np.max(rel):.1f} %" if rel else ""))
     return txt, out

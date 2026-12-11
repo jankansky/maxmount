@@ -667,9 +667,9 @@ function WidefieldPanel({ cam, frames, send, hello }) {
           if (window.confirm('Cap the lens, then OK: 20 dark frames at the current exposure and gain.')) cmd({ set: { name: 'take_darks', value: '20' } });
         }}>${cam.dark_active ? 'Cancel darks' : 'Take darks'}</button>
       ${!cam.dark_active && html`<button class="btn" disabled=${!cam.connected || busy}
-        title="Dark model: master darks over gain (0–30 dB) and exposure (shortest to 30 s), about 30 minutes with the lens capped, then a fit that gives a dark for any exposure, gain, bin, ROI and temperature. Sweeps on nights of different temperatures improve it; the settings return afterwards."
+        title="Dark model: master darks over gain (0–30 dB) and exposure (shortest to 30 s, with sub-second ones: ZWO cameras read out differently under 1 s), about 40 minutes with the lens capped, then a fit that gives a dark for any exposure, gain, bin, ROI and temperature. Sweeps on nights of different temperatures improve it; the settings return afterwards."
         onClick=${() => {
-          if (window.confirm('Cap the lens, then OK: a dark sweep of about 30 minutes for the dark model.')) cmd({ set: { name: 'dark_sweep', value: 'start' } });
+          if (window.confirm('Cap the lens, then OK: a dark sweep of about 40 minutes for the dark model.')) cmd({ set: { name: 'dark_sweep', value: 'start' } });
         }}>Dark sweep</button>`}
       ${!cam.dark_active && (cam.settings || []).some((x) => x.name === 'offset') && html`<button class="btn" disabled=${!cam.connected || busy}
         title="Offset: the lowest black level at which the bias stays clear of zero at 0 and 30 dB (5 sigma of read noise), from short frames with the lens capped, in under a minute. The camera keeps it; put it in cameras.widefield.offset and run the dark sweep at it."

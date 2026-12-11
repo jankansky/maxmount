@@ -190,16 +190,24 @@ field.
 **Widefield darks** (`darks.py`, `darkmodel.py`). With the lens capped, Take darks makes a
 master dark for the current exposure, gain, format, bin, ROI and offset; frames at exactly those
 settings have it subtracted (keeping the sky level). For any other settings the dark model gives
-the dark. Dark sweep (about 30 minutes) takes full-frame masters over gain (0–30 dB) and
-exposure (shortest to 30 s), plus a bin-2 one, into `<data_dir>/widefield/darks/sweeps/<UTC>/`,
+the dark. Dark sweep (about 40 minutes) takes full-frame masters over gain (0–30 dB) and
+exposure (shortest to 30 s, with 10–999 ms), plus a bin-2 one, into `<data_dir>/widefield/darks/sweeps/<UTC>/`,
 then fits every sweep at this offset:
 
-    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t (2^((T − T0)/Td(p)) D(p) + G(p)) + [t > 10 ms] e(p) + b(g, t)
+    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t (2^((T − T0)/Td(p)) D(p) + G(p)) + [t ≥ 1 s] e(p) + b(g, t)
+                       + [t < 1 s] k(g) (P_r(p) (1 − e^(−t/τ)) + Q_r(p) t)
 
 - per pixel: a bias pattern after the amplifier, one before it (scaled by gain), the thermal
   dark signal D (dark current, hot pixels), dark signal that does not cool away G (glow,
   readout: ~40 % of the ASI224MC's typical pixel at 28 °C) and a step e between bias frames
-  and real exposures (~0.5 counts at 0 dB);
+  and exposures of 1 s or more (~0.5 counts at 0 dB);
+- under 1 s ZWO cameras read out in another mode, with a glow of its own (P, Q), worst at the
+  bottom edge: rising over ~0.1 s (τ, fitted), then slowly. The ASI224MC's bottom rows read
+  ~7 counts over the rest at 999 ms and 20 dB, and nothing extra at 1000 ms. The glow's
+  pattern changes with gain in steps (regime r, found from each gain's glow): the ASI224MC's
+  bottom edge per k doubles between 6 and 7 dB, so the sweep takes its 10–999 ms exposures at
+  0, 5, 6, 7, 10, 20 and 30 dB. Needs three or more sub-second exposures; without them, a
+  sub-second dark misses that glow;
 - k(g), the conversion gain, is the median ratio of the hot pixels' dark slopes (some hot
   pixels are erratic);
 - Td, the doubling temperature, comes from temperature series (one setting at three or more

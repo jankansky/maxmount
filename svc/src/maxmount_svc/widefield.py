@@ -559,6 +559,10 @@ class _WidefieldBase:
     # -- the dark model (darkmodel.py) ------------------------------------------------------------
     SWEEP_GAINS_DB = (0, 5, 10, 20, 30)
     SWEEP_EXPOSURES = ((0, 20), (1000, 10), (4000, 10), (10000, 8), (30000, 6))  # (ms, frames); 0 = the shortest
+    # under 1 s ZWO cameras read out in another mode, with a glow of its own (darkmodel.LONG_MODE_S)
+    SWEEP_SUBSECOND = ((10, 10), (30, 10), (100, 10), (300, 10), (999, 10))
+    # ... at these gains (with their bias): the ASI224MC's bottom-edge glow per gain doubles between 6 and 7 dB
+    SWEEP_SUBSECOND_GAINS_DB = (0, 5, 6, 7, 10, 20, 30)
     SWEEP_CHECKS = (({"bin": "2"}, 10, 10000, 8),)  # other settings, to check the model's bin mode
 
     def sweep_dir(self) -> Path:
@@ -566,8 +570,9 @@ class _WidefieldBase:
 
     def dark_sweep(self, value: str) -> None:
         """Start a dark sweep (value "start"; "0" cancels, as take_darks 0): full-frame masters
-        over SWEEP_GAINS_DB x SWEEP_EXPOSURES into a new directory under <darks>/sweeps, then a
-        fit of the dark model to every sweep at this offset. About 30 minutes, the lens capped.
+        over SWEEP_GAINS_DB x SWEEP_EXPOSURES and SWEEP_SUBSECOND_GAINS_DB x SWEEP_SUBSECOND into a new directory under
+        <darks>/sweeps, then a fit of the dark model to every sweep at this offset. About 40
+        minutes, the lens capped. "subsecond": the bias and SWEEP_SUBSECOND only (a few minutes).
         The settings return to what they were."""
         if value in ("0", "cancel", "stop"):
             self.take_darks("0")
@@ -582,8 +587,15 @@ class _WidefieldBase:
             raise CameraError("stop recording before taking darks")
         lo_exp = self.limits["exposure_ms"][0]
         lo_g, hi_g = self.limits["gain"][:2]
-        steps = [({}, g, max(ms, lo_exp), n) for g in self.SWEEP_GAINS_DB if lo_g <= g <= hi_g for ms, n in self.SWEEP_EXPOSURES]
-        steps += [(c, g, ms, n) for c, g, ms, n in self.SWEEP_CHECKS
+        if value not in ("start", "subsecond"):
+            raise CameraError(f"dark_sweep: '{value}' (start, subsecond or cancel)")
+        sub = self.SWEEP_EXPOSURES[:1] + self.SWEEP_SUBSECOND  # with the bias
+        plan = {g: set(sub) for g in self.SWEEP_SUBSECOND_GAINS_DB if self.SWEEP_SUBSECOND}
+        if value == "start":
+            for g in self.SWEEP_GAINS_DB:
+                plan.setdefault(g, set()).update(self.SWEEP_EXPOSURES)
+        steps = [({}, g, max(ms, lo_exp), n) for g in sorted(plan) if lo_g <= g <= hi_g for ms, n in sorted(plan[g])]
+        steps += [(c, g, ms, n) for c, g, ms, n in (self.SWEEP_CHECKS if value == "start" else ())
                   if all(str(v) in ([str(b) for b in self.bins] if k == "bin" else self.formats if k == "format" else self.rois()) for k, v in c.items())]
         lib = darks.DarkLibrary(self.sweep_dir())
         saved = {k: self.v[k] for k in ("exposure_ms", "gain", "format", "bin", "roi")}
@@ -764,7 +776,8 @@ class _WidefieldBase:
         self._sweep_msg = "fitting the dark model…"
         try:
             masters = darkmodel.scan(self.dark_lib.dir / "sweeps")
-            model = darkmodel.fit(masters, offset=self.offset)
+            prog = darkmodel.FitProgress(lambda text: setattr(self, "_sweep_msg", text))  # the dark status shows it
+            model = darkmodel.fit(masters, offset=self.offset, progress=prog)
             model.save(darkmodel.model_path(self.dark_lib.dir, self.offset))
             self._sweep_msg = model.describe() + "; " + model.report
             log.info("widefield: %s", self._sweep_msg)
