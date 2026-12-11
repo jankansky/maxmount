@@ -185,6 +185,8 @@ cameras:
     latency_ms: 0             # frame arrival after the exposure ends (readout + transfer, ~tens of ms): to measure
     exposure_ms: 1000
     gain: 20                  # dB (the ASI SDK's gain unit is 0.1 dB)
+    offset: 40                # black level: Find offset gave 32 (2026-12-10; bias 28 / 32 counts, read noise 5.2 / 1.0 counts
+                              # at 30 / 0 dB, 5.2 sigma above the floor of 1 count); 40 for margin (about 1 count per step)
     usb_bandwidth: 40         # % of USB 3, leaving the rest for the main ZWO camera
     packet_size: 0            # aravis only
     legacy_gvsp: false        # aravis only (GS1380)
