@@ -38,7 +38,7 @@ from pathlib import Path
 import erfa
 import numpy as np
 
-from . import astro, boresight, darks, gvsp, kinematics, platesolve, pointfit, skycat
+from . import astro, boresight, darkmodel, darks, gvsp, kinematics, platesolve, pointfit, skycat
 from .camera import CameraError, CameraService, Shot
 from .zwo import Recorder
 from .closedloop import CameraGeometry
@@ -247,6 +247,14 @@ class _WidefieldBase:
         self._dark_job: darks.DarkJob | None = None
         self._dark_msg = ""
         self.capped = False  # simulator: darks are taken with the lens capped
+        # The dark model (darkmodel.py), fitted to the dark sweeps under <darks>/sweeps: the dark
+        # for settings without a master. Read from disk when its file changes.
+        self._model: tuple[float, darkmodel.DarkModel | None] = (0.0, None)
+        self._model_cache: tuple | None = None  # (settings and temperature, dark, median)
+        self._sweep: threading.Thread | None = None
+        self._sweep_cancel = threading.Event()
+        self._sweep_msg = ""
+        self._fitting = False
         # The frames last shown (previews and captures), raw, by mid-exposure time: Solve can
         # take the one on screen. preview_t_ns: the time of the frame preview_array returned.
         self._recent: deque = deque(maxlen=6)
@@ -283,8 +291,10 @@ class _WidefieldBase:
             lo, hi, step = self.limits[name]
             return {"name": name, "label": label, "value": f"{self.v[name]:g}", "numeric": True, "min": lo, "max": hi,
                     "step": step, "unit": unit}
-        out = [num("exposure_ms", "Exposure", "ms"), num("gain", "Gain", "dB"),
-               {"name": "format", "label": "Format", "value": self.v["format"], "choices": self.formats}]
+        out = [num("exposure_ms", "Exposure", "ms"), num("gain", "Gain", "dB")]
+        if "offset" in self.limits:
+            out.append(num("offset", "Offset", ""))
+        out.append({"name": "format", "label": "Format", "value": self.v["format"], "choices": self.formats})
         if self.bins:
             out += [{"name": "bin", "label": "Bin", "value": self.v["bin"], "choices": [str(b) for b in self.bins]},
                     {"name": "roi", "label": "ROI", "value": self.v["roi"], "choices": self.rois()}]
@@ -295,6 +305,15 @@ class _WidefieldBase:
         if name == "take_darks":  # an action: N frames with the lens capped
             self.take_darks(value)
             return
+        if name == "dark_sweep":  # an action: masters over gain and exposure for the dark model
+            self.dark_sweep(value)
+            return
+        if name == "dark_model":  # an action: fit the dark model to the sweeps
+            self.fit_dark_model()
+            return
+        if name == "find_offset":  # an action: the lowest offset whose bias clears zero
+            self.find_offset(value)
+            return
         if name == "dark":
             if value not in ("on", "off"):
                 raise CameraError(f"dark: '{value}' not offered (on, off)")
@@ -302,6 +321,8 @@ class _WidefieldBase:
             return
         if self._dark_job is not None and not self._dark_job.finished.is_set():
             raise CameraError("taking darks: wait for them to finish (or set take_darks to 0 to cancel)")
+        if self._sweep is not None and self._sweep.is_alive() and threading.current_thread() is not self._sweep:
+            raise CameraError(f"{self._sweep.name.replace('-', ' ')}: wait for it to finish (or set take_darks to 0 to cancel)")
         if name in self.limits:
             try:
                 x = float(value)
@@ -353,7 +374,13 @@ class _WidefieldBase:
 
     # -- dark frames (darks.py) ------------------------------------------------------------------
     def dark_key(self) -> str:
-        return darks.dark_key(self.v["format"], self.bin, self.v["roi"], self.v["exposure_ms"], self.v["gain"])
+        key = darks.dark_key(self.v["format"], self.bin, self.v["roi"], self.v["exposure_ms"], self.v["gain"])
+        return key if self.offset is None else f"{key}_o{self.offset}"
+
+    @property
+    def offset(self) -> int | None:
+        """The black level (ZWO), part of every dark's key; None for a camera without one."""
+        return int(self.v["offset"]) if "offset" in self.v else None
 
     def _master(self):
         """The master dark matching the current settings: (dark, median, header) or None."""
@@ -364,32 +391,81 @@ class _WidefieldBase:
             return None
         return m
 
+    def dark_model(self) -> darkmodel.DarkModel | None:
+        """The fitted dark model for this offset, or None."""
+        if self.dark_lib is None:
+            return None
+        p = darkmodel.model_path(self.dark_lib.dir, self.offset)
+        try:
+            mt = p.stat().st_mtime
+        except OSError:
+            self._model = (0.0, None)
+            return None
+        if mt != self._model[0]:
+            try:
+                m = darkmodel.DarkModel.read(p)
+            except Exception as e:  # noqa: BLE001 - unreadable: no model
+                log.warning("widefield: dark model %s: %s", p, e)
+                m = None
+            if m is not None and m.a.shape != self.sensor[::-1]:
+                m = None
+            self._model, self._model_cache = (mt, m), None
+        return self._model[1]
+
+    def _modelled(self, shape):
+        """The dark model's dark for the current settings and temperature: (dark, median, T)
+        or None. Kept while the settings hold and the temperature moves less than 0.5 C."""
+        m = self.dark_model()
+        if m is None:
+            return None
+        temp = self._temperature if math.isfinite(self._temperature) else m.t0
+        key = (self.v["format"], self.bin, self.v["roi"], self.v["exposure_ms"], self.v["gain"], shape)
+        c = self._model_cache
+        if c is not None and c[0] == key and abs(c[3] - temp) < 0.5:
+            return c[1], c[2], c[3]
+        h, w = shape[:2]
+        sensor_b = (self.sensor[0] // self.bin, self.sensor[1] // self.bin)
+        roi = None if (w, h) == sensor_b else (*darkmodel.roi_origin(self.sensor, self.bin, w, h), w, h)
+        dark = m.predict(self.v["format"], self.bin, roi, self.v["exposure_ms"] / 1000, self.v["gain"], temp)
+        if dark.shape != tuple(shape[:2]):
+            return None
+        med = float(np.median(dark))
+        self._model_cache = (key, dark, med, temp)
+        return dark, med, temp
+
     def calibrate(self, frame: np.ndarray) -> np.ndarray:
-        """The frame with the matching master dark subtracted (dark on and one exists)."""
+        """The frame with its dark subtracted (dark on): the matching master, or else the dark
+        model's prediction for these settings and the sensor's temperature."""
         if self.v["dark"] != "on":
             return frame
         m = self._master()
-        if m is None or m[0].shape != frame.shape[:2]:
+        if m is not None and m[0].shape == frame.shape[:2]:
+            return darks.subtract(frame, m[0], m[1], self.full_scale())
+        md = self._modelled(frame.shape)
+        if md is None:
             return frame
-        return darks.subtract(frame, m[0], m[1], self.full_scale())
+        return darks.subtract(frame, md[0], md[1], self.full_scale())
 
-    def take_darks(self, value: str) -> None:
-        """Start (n >= 3) or cancel (0) taking n darks at the current settings. The lens must be
-        capped: this camera has no shutter."""
+    def take_darks(self, value: str, lib: darks.DarkLibrary | None = None) -> darks.DarkJob | None:
+        """Start (n >= 3) or cancel (0, also a dark sweep) taking n darks at the current
+        settings, into lib (the dark library). The lens must be capped: this camera has no
+        shutter."""
         try:
             n = int(float(value))
         except ValueError:
             raise CameraError(f"take_darks: '{value}' is not a number") from None
         job = self._dark_job
         if n == 0:
+            self._sweep_cancel.set()
             if job is not None and not job.finished.is_set():
                 job.cancel()
-            return
+            return None
         if not 3 <= n <= 200:
             raise CameraError("take_darks: 3 to 200 frames")
         if job is not None and not job.finished.is_set():
             raise CameraError("already taking darks")
-        if self.dark_lib is None:
+        lib = lib or self.dark_lib
+        if lib is None:
             raise CameraError("no dark library (data directory)")
         if self.recording:
             raise CameraError("stop recording before taking darks")
@@ -414,10 +490,12 @@ class _WidefieldBase:
                      ("NCOMBINE", job.n, "frames: mean without each pixel's min and max"),
                      ("XBINNING", self.bin), ("YBINNING", self.bin), ("FORMAT", settings["format"]), ("ROI", settings["roi"]),
                      ("DATE-OBS", time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(t0))), ("INSTRUME", self.model)]
+            if self.offset is not None:
+                cards.append(("OFFSET", self.offset, "black level"))
             if temps:
                 cards.append(("CCD-TEMP", round(sum(temps) / len(temps), 1), "sensor temperature, C"))
             try:
-                p = self.dark_lib.save(key, master, cards)
+                p = lib.save(key, master, cards)
             except OSError as e:
                 self._dark_msg = f"darks not saved: {e}"
                 return
@@ -426,22 +504,254 @@ class _WidefieldBase:
 
         self._dark_msg = ""
         self._dark_job = darks.DarkJob(n, key, grab, done)
+        return self._dark_job
 
     def dark_status(self) -> tuple[bool, str]:
         """(taking darks now, a line for the GUI)."""
         job = self._dark_job
+        sweeping = self._sweep is not None and self._sweep.is_alive()
         if job is not None and not job.finished.is_set():
-            return True, f"taking darks {job.done_frames}/{job.n} (lens capped)"
+            return True, (self._sweep_msg + ": " if sweeping else "") + f"taking darks {job.done_frames}/{job.n} (lens capped)"
+        if sweeping:
+            return True, self._sweep_msg
         m = self._master()
-        if m is None:
-            note = f"no master dark for {self.v['exposure_ms']:g} ms, {self.v['gain']:g} dB, {self.v['format']}, bin {self.bin}, {self.v['roi']}"
-        else:
+        if m is not None:
             hdr = m[2]
             when = str(hdr.get("DATE-OBS", ""))[:16].replace("T", " ")
             note = (("subtracting" if self.v["dark"] == "on" else "not subtracting (off)")
                     + f" master dark of {hdr.get('NCOMBINE', '?')} frames, {when} UTC"
                     + darks.temp_text(self._temperature, hdr.get("CCD-TEMP")))
-        return False, (self._dark_msg + " · " if self._dark_msg else "") + note
+        elif (model := self.dark_model()) is not None:
+            lo, hi = model.temp_range
+            t = self._temperature
+            outside = math.isfinite(t) and not lo - 3 <= t <= hi + 3
+            note = (("subtracting" if self.v["dark"] == "on" else "not subtracting (off)")
+                    + f" the dark model's dark ({model.n_masters} masters, {lo:.0f}–{hi:.0f} °C"
+                    + (f"; sensor {t:.1f} °C, outside: a sweep at this temperature would help)" if outside else ")"))
+        else:
+            off = "" if self.offset is None else f", offset {self.offset}"
+            note = (f"no master dark for {self.v['exposure_ms']:g} ms, {self.v['gain']:g} dB, {self.v['format']}, "
+                    f"bin {self.bin}, {self.v['roi']}{off}, and no dark model")
+        msg = " · ".join(x for x in (self._dark_msg, self._sweep_msg) if x)
+        return False, (msg + " · " if msg else "") + note
+
+    # -- the dark model (darkmodel.py) ------------------------------------------------------------
+    SWEEP_GAINS_DB = (0, 5, 10, 20, 30)
+    SWEEP_EXPOSURES = ((0, 20), (1000, 10), (4000, 10), (10000, 8), (30000, 6))  # (ms, frames); 0 = the shortest
+    SWEEP_CHECKS = (({"bin": "2"}, 10, 10000, 8),)  # other settings, to check the model's bin mode
+
+    def sweep_dir(self) -> Path:
+        return self.dark_lib.dir / "sweeps" / time.strftime("%Y%m%d-%H%M", time.gmtime())
+
+    def dark_sweep(self, value: str) -> None:
+        """Start a dark sweep (value "start"; "0" cancels, as take_darks 0): full-frame masters
+        over SWEEP_GAINS_DB x SWEEP_EXPOSURES into a new directory under <darks>/sweeps, then a
+        fit of the dark model to every sweep at this offset. About 30 minutes, the lens capped.
+        The settings return to what they were."""
+        if value in ("0", "cancel", "stop"):
+            self.take_darks("0")
+            return
+        if self.dark_lib is None:
+            raise CameraError("no dark library (data directory)")
+        if self._sweep is not None and self._sweep.is_alive():
+            raise CameraError("already taking a dark sweep")
+        if self._dark_job is not None and not self._dark_job.finished.is_set():
+            raise CameraError("already taking darks")
+        if self.recording:
+            raise CameraError("stop recording before taking darks")
+        lo_exp = self.limits["exposure_ms"][0]
+        lo_g, hi_g = self.limits["gain"][:2]
+        steps = [({}, g, max(ms, lo_exp), n) for g in self.SWEEP_GAINS_DB if lo_g <= g <= hi_g for ms, n in self.SWEEP_EXPOSURES]
+        steps += [(c, g, ms, n) for c, g, ms, n in self.SWEEP_CHECKS
+                  if all(str(v) in ([str(b) for b in self.bins] if k == "bin" else self.formats if k == "format" else self.rois()) for k, v in c.items())]
+        lib = darks.DarkLibrary(self.sweep_dir())
+        saved = {k: self.v[k] for k in ("exposure_ms", "gain", "format", "bin", "roi")}
+        self._sweep_cancel.clear()
+
+        def run():
+            done = 0
+            try:
+                for change, g, ms, n in steps:
+                    if self._sweep_cancel.is_set():
+                        break
+                    for k, v in {**{k: saved[k] for k in ("format", "bin", "roi")}, **change}.items():
+                        if self.v[k] != v:
+                            self.set(k, str(v))
+                    self.set("gain", f"{g:g}")
+                    self.set("exposure_ms", f"{ms:g}")
+                    self._sweep_msg = f"dark sweep {done + 1}/{len(steps)}: {ms:g} ms, {g:g} dB" + (f", {change}" if change else "")
+                    job = self.take_darks(str(n), lib)
+                    job.finished.wait()
+                    if job.error:
+                        raise CameraError(job.error)
+                    done += 1
+            except Exception as e:  # noqa: BLE001 - reported in the status
+                self._sweep_msg = f"dark sweep stopped after {done} of {len(steps)} masters: {e}"
+            else:
+                self._sweep_msg = (f"dark sweep cancelled after {done} of {len(steps)} masters" if self._sweep_cancel.is_set()
+                                   else f"dark sweep done: {done} masters in {lib.dir.name}")
+            finally:
+                for k in ("format", "bin", "roi", "gain", "exposure_ms"):
+                    try:
+                        if self.v[k] != saved[k]:
+                            self.set(k, str(saved[k]))
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("widefield: restoring %s after the dark sweep: %s", k, e)
+            if done == len(steps):
+                self._fit()
+
+        self._sweep = threading.Thread(target=run, daemon=True, name="dark-sweep")
+        self._sweep_msg = f"dark sweep: {len(steps)} masters, about {sum(n * (ms / 1000 + 0.2) for _, _, ms, n in steps) / 60:.0f} min"
+        self._sweep.start()
+
+    # -- the offset (black level) ---------------------------------------------------------------
+    OFFSET_CLEAR_SIGMA = 5.0    # the bias must sit this many read-noise sigmas above the floor
+    OFFSET_PILE = 0.01          # the lowest offset's frames clip when this many pixels sit at their minimum
+
+    def _bias_stats(self) -> dict:
+        """Bias frames at the current settings: the median level, the read noise (from the
+        difference of two frames) and the fraction of pixels at the frame's minimum, in 12-bit
+        counts (pixels there in both frames, dead ones, left out). The first frame after a change is
+        dropped."""
+        scale = 4095.0 / self.full_scale()
+        frames = []
+        for _ in range(3):
+            f, _t, _e = self.frame_after(time.time_ns(), calibrated=False)
+            frames.append(np.asarray(f, np.float32) * scale)
+        a, b = frames[1], frames[2]
+        d = (a - b)[::2, ::2]
+        sigma = 1.4826 * float(np.median(np.abs(d - np.median(d)))) / math.sqrt(2)
+        lo = min(float(a.min()), float(b.min()))
+        la, lb = a <= lo, b <= lo  # at the minimum in one frame only: noise clipped (dead pixels are in both)
+        pile = (np.count_nonzero(la) + np.count_nonzero(lb) - 2 * np.count_nonzero(la & lb)) / (2 * a.size)
+        return {"level": float(np.median(a)), "sigma": max(sigma, 0.3), "min": lo, "pile": pile}
+
+    def find_offset(self, value: str = "start") -> None:
+        """Find the lowest offset at which the bias clears the floor at both ends of the dark
+        sweep's gains, with the lens capped: shortest exposures, full 16-bit frames. The floor
+        is the lowest value of the lowest offset's frames when more than OFFSET_PILE of the
+        pixels pile up there (0 otherwise); an offset is clear when the bias sits
+        OFFSET_CLEAR_SIGMA read-noise sigmas above it (Gaussian noise: 3e-7 of the pixels
+        clip). Steps up from the
+        lowest offset, doubling, then bisects. Leaves the camera at the offset found (put it in
+        cameras.widefield.offset); the other settings return. "0" cancels."""
+        if value in ("0", "cancel", "stop"):
+            self.take_darks("0")
+            return
+        if "offset" not in self.limits:
+            raise CameraError("this camera has no offset setting")
+        if self._sweep is not None and self._sweep.is_alive():
+            raise CameraError(f"already busy: {self._sweep.name.replace('-', ' ')}")
+        if self._dark_job is not None and not self._dark_job.finished.is_set():
+            raise CameraError("already taking darks")
+        if self.recording:
+            raise CameraError("stop recording before finding the offset")
+        lo_o, hi_o = (int(x) for x in self.limits["offset"][:2])
+        lo_g, hi_g = self.limits["gain"][:2]
+        gains = sorted({min(max(g, lo_g), hi_g) for g in (min(self.SWEEP_GAINS_DB), max(self.SWEEP_GAINS_DB))}, reverse=True)
+        deep = next((f for f in ("RAW16", "MONO16") if f in self.formats), None)
+        if deep is None:
+            raise CameraError("no 16-bit format to measure the bias with")
+        saved = {k: self.v[k] for k in ("exposure_ms", "gain", "format", "bin", "roi", "offset")}
+        self._sweep_cancel.clear()
+
+        floor = 0.0
+
+        def clear(out: list[dict]) -> bool:
+            for st in out:
+                st["clear"] = (st["level"] - floor) / st["sigma"]
+            return all(st["clear"] >= self.OFFSET_CLEAR_SIGMA for st in out)
+
+        def probe(o: int) -> list[dict]:
+            if self._sweep_cancel.is_set():
+                raise CameraError("cancelled")
+            self.set("offset", str(o))
+            out = []
+            for g in gains:
+                self.set("gain", f"{g:g}")
+                self._sweep_msg = f"finding the offset: trying {o} at {g:g} dB (lens capped)"
+                out.append(dict(self._bias_stats(), gain=g))
+            log.info("widefield: offset %d: %s", o, "; ".join(
+                f"{s['gain']:g} dB level {s['level']:.1f} sigma {s['sigma']:.2f} min {s['min']:.0f} pile {s['pile']:.1e}" for s in out))
+            return out
+
+        def run():
+            nonlocal floor
+            found, result = None, None
+            self.capped = True
+            try:
+                for k, v in (("format", deep), ("bin", "1"), ("roi", "full"), ("exposure_ms", f"{self.limits['exposure_ms'][0]:g}")):
+                    if str(self.v[k]) != v:
+                        self.set(k, v)
+                first = probe(lo_o)
+                if any(st["pile"] > self.OFFSET_PILE for st in first):
+                    floor = min(st["min"] for st in first)  # the lowest value the camera gives
+                bad = good = None
+                if clear(first):
+                    good, result = lo_o, first
+                else:
+                    bad, step = lo_o, 1
+                    while good is None and bad < hi_o:
+                        o = min(bad + step, hi_o)
+                        out = probe(o)
+                        if clear(out):
+                            good, result = o, out
+                        else:
+                            bad, step = o, step * 2
+                    if good is None:
+                        raise CameraError(f"the bias clips even at offset {hi_o}")
+                    while good - bad > 1:
+                        o = (good + bad) // 2
+                        out = probe(o)
+                        if clear(out):
+                            good, result = o, out
+                        else:
+                            bad = o
+                found = good
+            except Exception as e:  # noqa: BLE001 - reported in the status
+                self._sweep_msg = ("finding the offset cancelled" if self._sweep_cancel.is_set()
+                                   else f"finding the offset stopped: {e}")
+            else:
+                parts = ", ".join(f"{s['gain']:g} dB: bias {s['level']:.0f}, read noise {s['sigma']:.1f}" for s in result)
+                self._sweep_msg = (f"offset {found}: {parts} (12-bit counts), {min(s['clear'] for s in result):.1f} sigma above the "
+                                   f"floor {floor:.0f}. Set cameras.widefield.offset: {found} in the system config, then run a dark sweep")
+                log.info("widefield: %s", self._sweep_msg)
+            finally:
+                self.capped = False
+                keep = dict(saved, offset=found if found is not None else saved["offset"])
+                for k in ("format", "bin", "roi", "gain", "exposure_ms", "offset"):
+                    try:
+                        if self.v[k] != keep[k]:
+                            self.set(k, f"{keep[k]:g}" if isinstance(keep[k], float) else str(keep[k]))
+                    except Exception as e:  # noqa: BLE001
+                        log.warning("widefield: restoring %s after finding the offset: %s", k, e)
+
+        self._sweep = threading.Thread(target=run, daemon=True, name="finding-the-offset")
+        self._sweep_msg = "finding the offset (lens capped)"
+        self._sweep.start()
+
+    def fit_dark_model(self) -> None:
+        """Fit the dark model to every sweep at this offset, in the background."""
+        if self.dark_lib is None:
+            raise CameraError("no dark library (data directory)")
+        if self._fitting:
+            raise CameraError("already fitting the dark model")
+        threading.Thread(target=self._fit, daemon=True, name="dark-model").start()
+
+    def _fit(self) -> None:
+        self._fitting = True
+        self._sweep_msg = "fitting the dark model…"
+        try:
+            masters = darkmodel.scan(self.dark_lib.dir / "sweeps")
+            model = darkmodel.fit(masters, offset=self.offset)
+            model.save(darkmodel.model_path(self.dark_lib.dir, self.offset))
+            self._sweep_msg = model.describe() + "; " + model.report
+            log.info("widefield: %s", self._sweep_msg)
+        except Exception as e:  # noqa: BLE001 - reported in the status
+            self._sweep_msg = f"dark model not fitted: {e}"
+            log.warning("widefield: %s", self._sweep_msg)
+        finally:
+            self._fitting = False
 
     # -- SER recording (raw Bayer for colour cameras) -------------------------------------------
     @property
@@ -594,8 +904,14 @@ class _WidefieldBase:
         }
         if self.bayer:  # the raw mosaic is saved; debayering software reads the pattern
             hdr.update(BAYERPAT=self.bayer, XBAYROFF=0, YBAYROFF=0)
+        if self.offset is not None:
+            hdr["OFFSET"] = self.offset
+        if math.isfinite(self._temperature):
+            hdr["CCD-TEMP"] = round(self._temperature, 1)
         if self._master() is not None:  # raw on disk; this master matches it (the preview has it subtracted)
             hdr["DARKFILE"] = self.dark_lib.path(self.dark_key()).name
+        elif self.dark_model() is not None:  # or the dark model's prediction does
+            hdr["DARKFILE"] = darkmodel.model_path(self.dark_lib.dir, self.offset).name
         if self.bin > 1:
             hdr.update(XBINNING=self.bin, YBINNING=self.bin, XPIXSZ=self.pixel_um * self.bin, YPIXSZ=self.pixel_um * self.bin)
         h, w = frame.shape[:2]
@@ -620,9 +936,15 @@ class WidefieldSimBackend(_WidefieldBase):
 
     simulated = True
 
-    def __init__(self, cfg: WidefieldSettings, site, pointing=None, seed: int = 11, time_scale: float = 1.0):
+    OFFSET_COUNTS = 1.0  # simulated offset: 12-bit counts of bias per unit
+
+    def __init__(self, cfg: WidefieldSettings, site, pointing=None, seed: int = 11, time_scale: float = 1.0,
+                 offset: int | None = None):
         super().__init__(cfg)
         self.model = "GigE widefield (simulated)"
+        if offset is not None:  # a ZWO-like black level: the bias is offset * OFFSET_COUNTS, clipping at 0 when low
+            self.limits["offset"] = (0.0, 255.0, 1.0)
+            self.v["offset"] = float(offset)
         self.site = site
         self.pointing = pointing
         self.truth = PointingModel(dict(cfg.sim_model))
@@ -659,6 +981,8 @@ class WidefieldSimBackend(_WidefieldBase):
         else:
             adu = render_sky(self.cfg, self.site, t_mid, pose[0], pose[1], exp, self.v["gain"], self._rng,
                              cloudy=self.cfg.sim_cloudy)
+        if "offset" in self.v:  # the renders' bias is 200 counts: move it to the offset's
+            adu = np.clip(adu.astype(np.int32) - 200 + int(round(self.v["offset"] * self.OFFSET_COUNTS)), 0, 4095).astype(np.uint16)
         return self._out(adu), t_mid
 
     def _grab(self):
@@ -979,13 +1303,16 @@ class ZwoWidefieldBackend(_WidefieldBase):
                 c = ctl["BandWidth"]
                 cam.set_control_value(asi.ASI_BANDWIDTHOVERLOAD, int(min(max(self.cfg.usb_bandwidth, c["MinValue"]), c["MaxValue"])))
             if "Offset" in ctl:
-                cam.set_control_value(asi.ASI_OFFSET, int(ctl["Offset"]["DefaultValue"]))
+                c = ctl["Offset"]
+                self.limits["offset"] = (float(c["MinValue"]), float(c["MaxValue"]), 1.0)
+                want = self.cfg.offset if self.cfg.offset >= 0 else int(c["DefaultValue"])
+                self.v["offset"] = float(min(max(want, c["MinValue"]), c["MaxValue"]))
             # Raw frames at unity white balance (see zwo.WB_UNITY); the colour preview balances
             # itself on the sky.
             set_white_balance(cam, ctl, unity=True)
         except asi.ZWO_Error as e:
             raise CameraError(f"widefield {self.model}: {e}") from None
-        for n in ("geometry", "exposure_ms", "gain"):
+        for n in ("geometry", "exposure_ms", "gain", "offset"):
             self._apply(n)
         self._read_temperature()
         return self.model
@@ -1018,6 +1345,9 @@ class ZwoWidefieldBackend(_WidefieldBase):
                 cam.set_control_value(asi.ASI_EXPOSURE, int(round(self.v["exposure_ms"] * 1000)))
             elif name == "gain":
                 cam.set_control_value(asi.ASI_GAIN, int(round(self.v["gain"] * 10)))
+            elif name == "offset":
+                if "offset" in self.v:
+                    cam.set_control_value(asi.ASI_OFFSET, int(self.v["offset"]))
             elif name in ("format", "bin", "roi", "geometry"):
                 # The ROI centred in the binned sensor, with the SDK's alignment (width % 8,
                 # height % 2) and an even origin (the Bayer phase stays).

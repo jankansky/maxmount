@@ -423,7 +423,8 @@ def cmd_widefield(args, sys_: SystemSettings) -> int:
     sim = args.sim or cfg.backend == "sim"
     try:
         if sim:
-            backend = WidefieldSimBackend(cfg, sys_.site)
+            # with a ZWO-like offset (bias of 1 count by default, clipping like the real camera's)
+            backend = WidefieldSimBackend(cfg, sys_.site, offset=cfg.offset if cfg.offset >= 0 else 1)
         elif cfg.backend == "zwo":  # the main ZWO camera (cameras.zwo.camera) is left alone
             backend = ZwoWidefieldBackend(cfg, sys_.zwo.sdk_lib, exclude=sys_.zwo.camera)
         else:

@@ -187,6 +187,30 @@ Frames get headers for AstroImageJ and go to `<zwo data>/transits/<date>_<name>/
 `lightcurve.csv`. On the simulator the window is replayed with synthetic frames of the real
 field.
 
+**Widefield darks** (`darks.py`, `darkmodel.py`). With the lens capped, Take darks makes a
+master dark for the current exposure, gain, format, bin, ROI and offset; frames at exactly those
+settings have it subtracted (keeping the sky level). For any other settings the dark model gives
+the dark. Dark sweep (about 30 minutes) takes full-frame masters over gain (0–30 dB) and
+exposure (shortest to 30 s), plus a bin-2 one, into `<data_dir>/widefield/darks/sweeps/<UTC>/`,
+then fits every sweep at this offset:
+
+    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t 2^((T − T0)/Td) D(p)
+
+- per pixel: a bias pattern after the amplifier, one before it (scaled by gain) and the dark
+  signal (hot pixels, glow);
+- k(g), the conversion gain, is measured from the hot pixels; Td, the doubling temperature, is
+  fitted once the sweeps span 4 °C (6 °C assumed until then);
+- bin, ROI and RAW8 are derived from the full frame.
+
+Sweeps on nights of different temperature add up. The fit leaves each master out in turn and
+reports how well the rest predict it. The camera's own temperature reading is used as T.
+`cameras.widefield.offset` sets the black level. It must keep the read noise clear of zero at
+every gain, or no dark subtracts correctly; the fit refuses sweeps whose bias clips. Find offset
+(lens capped, under a minute) takes pairs of shortest-exposure frames at 0 and 30 dB, stepping
+the offset up from the lowest (doubling, then bisecting), and stops at the lowest one whose
+median bias is 5 sigma of read noise above the floor (the value the lowest offset's frames
+pile up at). The camera keeps that offset; put it in the system config before the sweep.
+
 **Pointing runs** (`pointrun.py`, `pointfit.py`; queryable `svc/pointing`, `pointing.proto`;
 GUI: Pointing model). A run plans points evenly over the sky between the horizon mask + 5° and
 80°, away from the Sun and the Moon. Every fourth point is taken past the zenith in full mode,

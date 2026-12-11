@@ -86,3 +86,55 @@ def test_widefield_sim_darks_remove_hot_pixels(tmp_path):
     assert "dark_MONO16_bin1_full_2000ms_6.0dB.fits" in shot.files[0][1][:2880].decode()
     with pytest.raises(widefield.CameraError):
         cam.set("take_darks", "2")
+
+
+def test_widefield_sim_dark_sweep_and_model(tmp_path):
+    """A (reduced) dark sweep into <darks>/sweeps, the model fitted after it, and the model's
+    dark subtracted at settings with no master; the settings come back afterwards."""
+    cfg = replace(WidefieldSettings(), width=320, height=240, exposure_ms=1500.0, gain=4.0, sim_hot_pixels=True)
+    cam = widefield.WidefieldSimBackend(cfg, None, time_scale=0.002)
+    cam.dark_lib = darks.DarkLibrary(tmp_path)
+    cam.SWEEP_GAINS_DB, cam.SWEEP_EXPOSURES, cam.SWEEP_CHECKS = (0, 6, 12), ((0, 3), (500, 3), (2000, 3)), ()
+    assert "no dark model" in cam.dark_status()[1]
+    cam.set("dark_sweep", "start")
+    assert cam.dark_status()[0] and "dark sweep" in cam.dark_status()[1]
+    with pytest.raises(widefield.CameraError):
+        cam.set("gain", "3")
+    cam._sweep.join(60)
+    for _ in range(200):
+        if not cam._fitting:
+            break
+        time.sleep(0.05)
+    active, note = cam.dark_status()
+    assert not active and "dark model from 9 masters" in note, note
+    assert len(list((tmp_path / "sweeps").rglob("dark_*.fits"))) == 9 and (tmp_path / "darkmodel.npz").exists()
+    assert cam.v["exposure_ms"] == 1500.0 and cam.v["gain"] == 4.0  # restored
+    hot = widefield.hot_pixels(cfg.width, cfg.height) > 10
+    cam.set("dark", "off")
+    raw, _t, _e = cam.frame_after(time.time_ns())
+    cam.set("dark", "on")
+    cal, _t, _e = cam.frame_after(time.time_ns())
+    assert "the dark model's dark" in cam.dark_status()[1]
+    assert abs(np.median(cal[hot]) - np.median(cal)) < 0.1 * (np.median(raw[hot]) - np.median(raw))
+    assert "darkmodel.npz" in cam.capture(0, None, False).files[0][1][:2880].decode()
+
+
+def test_widefield_sim_find_offset():
+    """Find offset: from a bias that clips (offset 1, as the real ASI224MC's default) to the
+    lowest offset whose bias sits 5 sigma of read noise clear of zero at 30 dB (the simulated
+    read noise is 3.5 e- x 0.25 x 10^(30/20) = 27.7 counts: offset ~139); the other settings
+    come back, the offset stays."""
+    cfg = replace(WidefieldSettings(), width=320, height=240, exposure_ms=1500.0, gain=4.0)
+    cam = widefield.WidefieldSimBackend(cfg, None, time_scale=0.002, offset=1)
+    assert any(s["name"] == "offset" for s in cam.settings()) and cam.dark_key().endswith("_o1")
+    cam.set("find_offset", "start")
+    assert cam.dark_status()[0]
+    with pytest.raises(widefield.CameraError):
+        cam.set("gain", "3")
+    cam._sweep.join(60)
+    active, note = cam.dark_status()
+    assert not active and "Set cameras.widefield.offset" in note, note
+    assert 134 <= cam.v["offset"] <= 146 and f"offset: {cam.offset}" in note
+    assert cam.v["exposure_ms"] == 1500.0 and cam.v["gain"] == 4.0 and not cam.capped
+    with pytest.raises(widefield.CameraError):
+        widefield.WidefieldSimBackend(cfg, None).set("find_offset", "start")  # no offset setting

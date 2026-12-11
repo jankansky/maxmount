@@ -659,13 +659,23 @@ function WidefieldPanel({ cam, frames, send, hello }) {
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}
         onClick=${() => cmd({ liveview: !cam.liveview })}>${cam.liveview ? 'Live view on' : 'Live view'}</button>
-      ${field('exposure_ms')}${field('gain')}${field('format')}${field('bin')}${field('roi')}${field('dark')}
+      ${field('exposure_ms')}${field('gain')}${field('offset')}${field('format')}${field('bin')}${field('roi')}${field('dark')}
       <button class=${'btn' + (cam.dark_active ? ' on' : '')} disabled=${!cam.connected || (busy && !cam.dark_active)}
         title="Master dark for the current exposure, gain, format, bin and ROI: 20 frames with the lens capped (this camera has no shutter)"
         onClick=${() => {
           if (cam.dark_active) { cmd({ set: { name: 'take_darks', value: '0' } }); return; }
           if (window.confirm('Cap the lens, then OK: 20 dark frames at the current exposure and gain.')) cmd({ set: { name: 'take_darks', value: '20' } });
         }}>${cam.dark_active ? 'Cancel darks' : 'Take darks'}</button>
+      ${!cam.dark_active && html`<button class="btn" disabled=${!cam.connected || busy}
+        title="Dark model: master darks over gain (0–30 dB) and exposure (shortest to 30 s), about 30 minutes with the lens capped, then a fit that gives a dark for any exposure, gain, bin, ROI and temperature. Sweeps on nights of different temperatures improve it; the settings return afterwards."
+        onClick=${() => {
+          if (window.confirm('Cap the lens, then OK: a dark sweep of about 30 minutes for the dark model.')) cmd({ set: { name: 'dark_sweep', value: 'start' } });
+        }}>Dark sweep</button>`}
+      ${!cam.dark_active && (cam.settings || []).some((x) => x.name === 'offset') && html`<button class="btn" disabled=${!cam.connected || busy}
+        title="Offset: the lowest black level at which the bias stays clear of zero at 0 and 30 dB (5 sigma of read noise), from short frames with the lens capped, in under a minute. The camera keeps it; put it in cameras.widefield.offset and run the dark sweep at it."
+        onClick=${() => {
+          if (window.confirm('Cap the lens, then OK: find the lowest offset whose bias stays clear of zero.')) cmd({ set: { name: 'find_offset', value: 'start' } });
+        }}>Find offset</button>`}
       <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} colour=${!!shown?.color} />
       <button class="btn" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>Capture frame</button>
       <${InspectButton} frame=${frames?.capture} />
@@ -677,9 +687,9 @@ function WidefieldPanel({ cam, frames, send, hello }) {
         }}
         title="Plate-solve the frame on screen (or the next one): where the camera points, and the mount's pointing error; the solved frame stays on screen with the catalogue stars">${cam.solving ? 'Solving…' : 'Solve'}</button>
       <span class="small solvefrom" title="Where to start the search: empty uses where the mount points. Fill in az and el (degrees) for a camera off the mount or a mount that is lost; ± is how far to search (empty: configured; over ~5° the search goes area by area, a few seconds each)">
-        from az <input type="number" step="1" style="width:68px" aria-label="Solve from az" placeholder="mount" value=${hint.az} onInput=${(e) => setHint('az', e.target.value)} />
-        el <input type="number" step="1" style="width:64px" aria-label="Solve from el" placeholder="mount" value=${hint.el} onInput=${(e) => setHint('el', e.target.value)} />
-        ± <input type="number" min="1" max="90" step="1" style="width:44px" aria-label="Solve search radius" placeholder=${String(hello?.widefield?.search_radius_deg ?? 5)} value=${hint.r} onInput=${(e) => setHint('r', e.target.value)} />°</span>
+        from az <input type="text" inputmode="decimal" class="deg" aria-label="Solve from az" placeholder="mount" value=${hint.az} onInput=${(e) => setHint('az', e.target.value)} />
+        el <input type="text" inputmode="decimal" class="deg" aria-label="Solve from el" placeholder="mount" value=${hint.el} onInput=${(e) => setHint('el', e.target.value)} />
+        ± <input type="text" inputmode="numeric" class="rad" aria-label="Solve search radius" placeholder=${String(hello?.widefield?.search_radius_deg ?? 5)} value=${hint.r} onInput=${(e) => setHint('r', e.target.value)} />°</span>
       <label class="check small" title="Catalogue stars (to mag 8) from the last solve, drawn on the image"><input type="checkbox" aria-label="Star overlay" checked=${stars} onChange=${(e) => setStars(e.target.checked)} /> Stars</label>
       ${held && html`<button class="btn" onClick=${() => setHeld(null)} title="Stop holding the solved frame: show the camera's frames again">Back to live</button>`}
     </div>

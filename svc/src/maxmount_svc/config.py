@@ -239,6 +239,8 @@ class WidefieldSettings:
     legacy_stream_rate: float = 115e6  # ... the camera's stream rate then, bytes/s (the GS1380's throttle corrupts frames: keep it at full)
     sim_distortion_k1: float = 0.0    # the simulated lens' radial distortion (platesolve's convention)
     usb_bandwidth: int = 40           # zwo: the camera's share of USB 3 (%, the SDK's BandWidth), leaving room for the main camera
+    offset: int = -1                  # zwo: the black level (the SDK's Offset), -1 = the camera's default; high enough that
+                                      # the read noise never clips at zero, or no dark is right (darkmodel.py)
 
     @property
     def arcsec_per_px(self) -> float:
