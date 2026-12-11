@@ -686,6 +686,58 @@ angle and filter (flats only), and date.
   vignetting from the telescope stays fixed. Flats are therefore taken at the rotator angles a
   session will use, or modelled as a fixed part and a rotating part.
 
+### C8 + ASI533MM Pro calibration plan
+
+*Plan (2026-12-11); nothing built yet.* The widefield camera already has a dark library, a dark
+model, twilight flats and Gaia photometry (`darks.py`, `darkmodel.py`, `flats.py`, `wfphot.py`),
+but they live in its service. The C8's ZWO service records darks and flats only as spectrum
+sessions, and transit quick-look applies no calibration. Step one is to move the library, the
+dark model and flats into code both camera services share.
+
+**Darks at a fixed −10 °C.**
+- **Taken through the filter wheel's opaque blank,** so they run unattended with no cap on the C8.
+  Check once that the blank is light-tight: blank darks against capped darks on a bright evening.
+- **A simpler dark model.** At a fixed set point the temperature terms of the widefield model are
+  not needed: per gain, bias + exposure × dark current + glow.
+  - Keep a small temperature term anyway. The cooler holds about 30–35 °C below ambient, so −10 °C
+    may not hold on warm nights (cooler at 100 %). The status flags it; a −5 °C set point may be
+    needed in summer.
+- **Two or three gains**, e.g. 0 and 100 (where the IMX533's high-conversion-gain mode starts): a
+  sweep of about 15 minutes.
+- **The widefield camera's checks, repeated:**
+  - the 999 ms against 1000 ms readout-mode test (the IMX533 is said to have no amp glow; one test
+    settles whether it has a sub-second mode);
+  - Find offset;
+  - the hot pixels' history.
+- **A nightly check:** a few darks through the blank, to catch bias drift.
+
+**Flats from a panel.** Transits need flats accurate on large scales: without a derotator, the
+comparison stars cross hundreds of pixels in a night (see Field rotation, below).
+- **The panel:** covers the 203 mm aperture (9″ or larger). LED panels dimmed by PWM band a rolling
+  shutter's frames at short exposures: use 1–2 s or longer, dim by DC or ND layers.
+- **Panel flats, one action:** for each filter asked for, turn the wheel, set the exposure to about
+  40 % of full well, take 30–50 frames, subtract the dark model's dark and combine (as
+  `flats.combine`). At ~20k e⁻ a frame, 40 frames give ~0.1 % noise per pixel; a defocused star
+  averages over far more pixels.
+- **Keyed by filter and focuser position:** defocus for transits changes the dust donuts' shape.
+  The camera's rotation stays fixed while there is no rotator.
+- **Checks:**
+  - the panel's own unevenness: turn it 90° and repeat, then divide one flat by the other;
+  - against the sky: twilight flats (the widefield code) divided by panel flats;
+  - the one that matters most here, a star flat: dither across a star field and measure one star's
+    flux all over the sensor with the Gaia photometry. That gives the flat's large-scale error.
+- **Photon transfer and linearity from the same panel:** an exposure ramp gives e⁻/ADU, read
+  noise, full well and the non-linearity. Transit depths of 0.5–1 % need the non-linearity known,
+  with a correction or a maximum level for the target.
+
+**Use.**
+- Transit quick-look (`transitphot.py`) subtracts the dark and divides by the flat.
+- Each transit session's directory gets a master dark and flat for its settings, and frames name
+  them (`DARKFILE`, `FLATFILE`), for AstroImageJ.
+
+**Open questions:** the panel (which one; PWM or DC dimming); the gains and filters for transits
+(r′? L?); defocus and the EAF.
+
 ## Recording and frame processing
 
 **Recording.** Narrow-field ROI frames are written losslessly as SER (the format planetary and
@@ -741,11 +793,26 @@ To be replaced by measured light-curve scatter once real data exist.
 
 **Alt-az specifics:**
 - **Field rotation:** without the [rotator](#field-rotator), stars move over different pixels
-  through a transit, and flat-field errors become slow trends. Mitigations:
-  - target at the field centre;
-  - comparison stars close to it;
-  - good twilight flats;
-  - stars defocused over many pixels.
+  through a transit, and flat-field errors become slow trends.
+  - **How far:** the target stays put (the mount tracks it), but near the meridian the field turns
+    ~16°/h at 45° elevation and ~23°/h at 60°, so a comparison star 10′ out (~1000 px) moves
+    ~1000 px over a 3-hour transit. On an equatorial mount with guiding it moves a few pixels.
+  - **What it costs (estimate):** with good panel flats, ~0.1–0.3 % of large-scale error is left
+    (vignetting, panel gradients, the rest of the dust donuts: ~850 px across at f/6.3 with the
+    filter ~20 mm from the sensor). With 3–5 comparison stars that makes a smooth ~0.5–1 ppt trend,
+    and after detrending ~0.1–0.3 ppt in the depth: comparable to the 0.2–0.4 ppt depth precision
+    for a V 10–11 host. Without flats, trends of several ppt. An equatorial mount pays ~0.05 ppt
+    here, but a German equatorial's meridian flip mid-transit usually costs a free jump of 1–3 ppt.
+  - **Mitigations:**
+    - target at the field centre;
+    - comparison stars close to it (motion scales with distance) and spread around it (their flat
+      errors partly cancel);
+    - panel flats ([C8 calibration plan](#c8--asi533mm-pro-calibration-plan)), checked with a star
+      flat;
+    - detrending on the rotation angle as well as airmass;
+    - stars defocused over many pixels.
+  - **To measure:** one night on a field with no transit, tracked through the same rotation: the
+    comparison stars' light curves give the real penalty. To do before relying on sub-ppt depths.
 - **Zenith:** plans avoid windows that pass within ~5° of the zenith, where rotation is too fast.
 - **No over-the-top flip during a window:** a flip turns the field 180° and moves every star to
   new pixels.
@@ -841,8 +908,8 @@ The chart draws the sensor, the circle that stays on it, the comparisons, and a 
   - guiding on;
   - refocus to the same defocus offset on temperature change;
   - stop at egress + baseline.
-- **Calibration:** the calibration library supplies darks, bias and twilight flats in the same
-  filter and defocus.
+- **Calibration:** the calibration library supplies darks and panel flats in the same filter and
+  defocus ([C8 calibration plan](#c8--asi533mm-pro-calibration-plan)).
 
 **Frames and reduction:**
 - **Headers:** every frame carries `DATE-OBS` (exposure start, from the PPS-disciplined clock,
