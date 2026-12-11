@@ -437,6 +437,7 @@ class CameraService:
         self.wheel_id = wheel_id      # filterwheel/<id>: a grating in the beam switches on spectrum mode
         self._filter = ""
         self._wheel_key = None
+        self._wheel_slots: list = []      # the wheel's slots, from its status
         self._saving: dict | None = None  # Save spectrum: the stack being collected
         self._integ: dict | None = None   # a spectrum integration's running sum (object / standard)
         self._integ_rec = None
@@ -522,6 +523,7 @@ class CameraService:
         if st.position < 0 or st.position >= len(st.slots):
             return
         slot = st.slots[st.position]
+        self._wheel_slots = [(s.name, s.kind) for s in st.slots]
         key = (slot.name, slot.kind, slot.grating.SerializeToString())
         if key == self._wheel_key:
             return
@@ -538,6 +540,33 @@ class CameraService:
                  if slot.kind == "grating" else None)
             self.backend.set_spectro(g, slot.name)
             self._set(message=f"{slot.name} in the beam: spectrum mode" if g else f"{slot.name} in the beam")
+
+    def wheel_to(self, target: str, timeout_s: float = 60.0) -> tuple[bool, str, str]:
+        """Turn the filter wheel to a slot (by kind, e.g. "dark", or by name) and wait until its
+        status says it is there: (ok, message, the slot that was in the beam before)."""
+        if not self.wheel_id:
+            return False, "no filter wheel", ""
+        with self._lock:
+            before = self._filter
+        name = next((n for n, k in self._wheel_slots if k == target), None) or next((n for n, _k in self._wheel_slots if n == target), None)
+        if name is None:
+            return False, f"the wheel has no '{target}' slot", before
+        if before == name:
+            return True, "", before
+        out = self.client.query(f"filterwheel/{self.wheel_id}/cmd", mpb.FilterWheelCommand(slot_name=name).SerializeToString(), timeout=30)
+        if out is None:
+            return False, "no reply from the filter wheel service", before
+        rep = mpb.FilterWheelReply()
+        rep.ParseFromString(out)
+        if not rep.ok:
+            return False, rep.message, before
+        end = time.monotonic() + timeout_s
+        while time.monotonic() < end:
+            with self._lock:
+                if self._filter == name:
+                    return True, "", before
+            time.sleep(0.2)
+        return False, f"the wheel did not reach {name} in {timeout_s:.0f} s", before
 
     def _on_spectrum(self, d: dict) -> None:
         """A stacked spectrum from the backend's video thread -> camera/<id>/spectrum; also

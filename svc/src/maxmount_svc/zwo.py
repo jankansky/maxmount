@@ -41,6 +41,7 @@ empty, frames are dropped (and counted) rather than stalling the camera.
 from __future__ import annotations
 
 import dataclasses
+import logging
 import math
 import queue
 import shutil
@@ -50,9 +51,11 @@ from pathlib import Path
 
 import numpy as np
 
-from . import calib, darks, focusmetric, slitless, specrec
+from . import calib, darkmodel, darks, focusmetric, slitless, specrec
 from .camera import CameraError, Shot
 from .roitrack import RoiTracker, measure
+
+log = logging.getLogger(__name__)
 from .ser import SerWriter
 
 NS = 1_000_000_000
@@ -374,6 +377,14 @@ class _ZwoBase(calib.Calibrated):
         # previews get the dark subtracted (Dark on) and the filter's flat divided (Flat on).
         self.v["dark"] = "on"
         self.v["flat"] = "on"
+        self.adc_bits = 12                       # the ADC (the SDK's BitDepth): the dark model reports in its counts
+        # Dark sweeps (dark_sweep): through the wheel's blank (wheel_to, set by the service) or capped.
+        self.wheel_to = None                     # (kind or name) -> (ok, message, the slot that was in the beam)
+        self.sweep_gains = (0, 100)              # SDK gain units (0.1 dB); config: zwo.dark_gains
+        self._sweep: threading.Thread | None = None
+        self._sweep_cancel = threading.Event()
+        self._sweep_msg = ""
+        self._fitting = False
 
     # ROI in binned pixels, centred, with the SDK's alignment (width % 8, height % 2, even origin).
     def roi(self) -> tuple[int, int, int, int]:
@@ -421,7 +432,178 @@ class _ZwoBase(calib.Calibrated):
 
     def dark_status(self) -> tuple[bool, str]:
         """(taking darks now, the dark's and the flat's lines for the GUI)."""
-        return False, self.cal_note()
+        busy = self._sweep is not None and self._sweep.is_alive()
+        note = self.cal_note()
+        if busy:
+            return True, self._sweep_msg + note[note.index("\n"):]
+        return False, (self._sweep_msg + " · " if self._sweep_msg else "") + note
+
+    # -- dark sweeps (for the dark model) --------------------------------------------------------
+    # (ms, frames); 0 = the shortest. At a fixed sensor temperature (the cooler's set point) the
+    # model needs exposures and gains only. The sub-second ones show (and model) a readout mode
+    # under 1 s, as the ASI224MC has.
+    SWEEP_EXPOSURES = ((0, 20), (1000, 10), (10000, 8), (30000, 6), (60000, 5))
+    SWEEP_SUBSECOND = ((10, 10), (100, 10), (999, 10))
+    COOLER_SETTLE_S = 900        # wait this long for the sensor to reach the cooler's target
+    COOLER_TOLERANCE_C = 0.5
+    LEAK_COUNTS = 8              # a long master this many ADC counts over its gain's bias: light gets in
+
+    def sweep_plan(self, value: str = "start") -> list[tuple[float, float, int]]:
+        """(gain, exposure ms, frames) for a sweep: every gain in sweep_gains with the bias, the
+        sub-second and the long exposures; value "quick": the bias and 1 s only."""
+        lo = self.limits["exposure_ms"][0]
+        exps = (self.SWEEP_EXPOSURES[:2] if value == "quick" else
+                tuple(sorted(set(self.SWEEP_EXPOSURES) | set(self.SWEEP_SUBSECOND))))
+        hi = self.limits["exposure_ms"][1]
+        return [(float(g), max(float(ms), lo), n) for g in self.sweep_gains for ms, n in exps if ms <= hi]
+
+    def dark_sweep(self, value: str) -> None:
+        """Start a dark sweep or cancel it ("0"). "start": the wheel turns to its blank (kind
+        dark) and back afterwards; "capped": the C8 is capped (no wheel); "quick": through the
+        blank, bias and 1 s only (a nightly check of the bias). Full frames, RAW16, bin 1, at
+        the cooler's target (waits for it); masters into <darks>/sweeps/<UTC>/, then the dark
+        model is fitted to every sweep at this offset. The settings, live view and filter come
+        back afterwards."""
+        if value in ("0", "cancel", "stop"):
+            self._sweep_cancel.set()
+            return
+        if value not in ("start", "capped", "quick"):
+            raise CameraError(f"dark_sweep: '{value}' (start, capped, quick or cancel)")
+        if self.dark_lib is None:
+            raise CameraError("no dark library (data directory)")
+        if self._sweep is not None and self._sweep.is_alive():
+            raise CameraError("already taking a dark sweep")
+        if self.recording or (self._spec_rec is not None and self._spec_rec.active):
+            raise CameraError("stop recording before taking darks")
+        if self.has_cooler and self.v.get("cooler") != "on":
+            raise CameraError("turn the cooler on: darks are for the temperature the camera works at")
+        if value != "capped" and self.wheel_to is None:
+            raise CameraError("no filter wheel: cap the C8 and use 'capped'")
+        if "RAW16" not in self.types:
+            raise CameraError("this camera has no RAW16")
+        plan = self.sweep_plan(value)
+        self._sweep_cancel.clear()
+        self._sweep = threading.Thread(target=self._sweep_run, args=(value, plan), daemon=True, name="dark-sweep")
+        mins = sum(n * (ms / 1000 + 0.3) for _g, ms, n in plan) / 60
+        self._sweep_msg = f"dark sweep: {len(plan)} masters, about {mins:.0f} min"
+        self._sweep.start()
+
+    def _wait_cooler(self) -> str:
+        if not self.has_cooler:
+            return ""
+        end = time.monotonic() + self.COOLER_SETTLE_S
+        target = float(self.v["target_temp_c"])
+        while not self._sweep_cancel.is_set():
+            self._update_cooler()
+            t = self._temperature
+            if math.isfinite(t) and abs(t - target) <= self.COOLER_TOLERANCE_C:
+                return ""
+            if time.monotonic() > end:
+                return (f"the sensor did not reach {target:g} °C in {self.COOLER_SETTLE_S / 60:.0f} min ({t:.1f} °C, "
+                        f"cooler {self._cooler_power:.0f} %): too warm for this set point?")
+            self._sweep_msg = f"dark sweep: waiting for the sensor to reach {target:g} °C ({t:.1f} °C)"
+            self._sweep_cancel.wait(5)
+        return "cancelled"
+
+    def _sweep_run(self, value: str, plan) -> None:
+        saved = {k: self.v[k] for k in ("image_type", "bin", "roi", "gain", "exposure_ms")}
+        was_video, back, done, leaks = self._video, None, 0, []
+        lib = darks.DarkLibrary(self.dark_lib.dir / "sweeps" / time.strftime("%Y%m%d-%H%M", time.gmtime()))
+        why = ""
+        try:
+            if value != "capped":
+                self._sweep_msg = "dark sweep: turning the wheel to the blank"
+                ok, msg, back = self.wheel_to("dark")
+                if not ok:
+                    raise CameraError(f"the wheel: {msg}")
+            why = self._wait_cooler()
+            if why:
+                return
+            if self._video:
+                self._stop_video()
+            for k, v in (("image_type", "RAW16"), ("bin", "1"), ("roi", "full")):
+                if self.v[k] != v:
+                    self.set(k, v)
+            bias: dict[float, float] = {}
+            for g, ms, n in plan:
+                if self._sweep_cancel.is_set():
+                    why = "cancelled"
+                    break
+                self.set("gain", f"{g:g}")
+                self.set("exposure_ms", f"{ms:g}")
+                self._sweep_msg = f"dark sweep {done + 1}/{len(plan)}: {ms:g} ms, gain {g:g} ({g / 10:g} dB), {n} frames"
+                stack = darks.Stack()
+                temps = []
+                for _ in range(n):
+                    if self._sweep_cancel.is_set():
+                        break
+                    stack.add(self._snapshot(self._sweep_cancel))
+                    self._update_cooler()
+                    if math.isfinite(self._temperature):
+                        temps.append(self._temperature)
+                if self._sweep_cancel.is_set():
+                    why = "cancelled"
+                    break
+                master = stack.master()
+                cards = [("IMAGETYP", "Master Dark"), ("EXPTIME", ms / 1000), ("GAIN", g / 10, "dB (SDK gain / 10)"),
+                         ("NCOMBINE", n, "frames: mean without each pixel's min and max"), ("XBINNING", 1), ("YBINNING", 1),
+                         ("FORMAT", "RAW16"), ("ROI", "full"), ("OFFSET", self.offset, "black level"),
+                         ("DATE-OBS", time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())), ("INSTRUME", self.model),
+                         ("DARKSRC", "blank filter" if value != "capped" else "capped")]
+                if temps:
+                    cards.append(("CCD-TEMP", round(sum(temps) / len(temps), 2), "sensor temperature, C"))
+                lib.save(self.dark_key(), master, cards)
+                med = float(np.median(master))
+                if ms <= self.limits["exposure_ms"][0] * 1.001:
+                    bias[g] = med
+                elif g in bias and ms >= 10000 and med - bias[g] > self.LEAK_COUNTS * 2 ** (16 - self.adc_bits):
+                    leaks.append(f"{ms / 1000:g} s at gain {g:g}: {(med - bias[g]) / 2 ** (16 - self.adc_bits):.0f} counts over the bias")
+                done += 1
+        except Exception as e:  # noqa: BLE001 - reported in the status
+            why = f"{type(e).__name__}: {e}"
+        finally:
+            for k in ("image_type", "bin", "roi", "gain", "exposure_ms"):
+                try:
+                    if self.v[k] != saved[k]:
+                        self.set(k, str(saved[k]))
+                except Exception as e:  # noqa: BLE001
+                    log.warning("zwo: restoring %s after the dark sweep: %s", k, e)
+            if back and value != "capped":
+                try:
+                    self.wheel_to(back)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("zwo: turning the wheel back to %s: %s", back, e)
+            if was_video and not self._video:
+                self._start_video()
+        leak = f"; light gets in? {'; '.join(leaks)}" if leaks else ""
+        if why or done < len(plan):
+            self._sweep_msg = f"dark sweep stopped after {done} of {len(plan)} masters: {why or 'stopped'}{leak}"
+            return
+        self._sweep_msg = f"dark sweep done: {done} masters in {lib.dir.name}{leak}"
+        if value != "quick":
+            self._fit()
+
+    def fit_dark_model(self) -> None:
+        if self.dark_lib is None:
+            raise CameraError("no dark library (data directory)")
+        if self._fitting:
+            raise CameraError("already fitting the dark model")
+        threading.Thread(target=self._fit, daemon=True, name="dark-model").start()
+
+    def _fit(self) -> None:
+        self._fitting = True
+        prefix = self._sweep_msg + "; " if self._sweep_msg.startswith("dark sweep done") else ""
+        try:
+            masters = darkmodel.scan(self.dark_lib.dir / "sweeps")
+            prog = darkmodel.FitProgress(lambda text: setattr(self, "_sweep_msg", prefix + text))
+            model = darkmodel.fit(masters, offset=self.offset, progress=prog, adc_bits=self.adc_bits)
+            model.save(darkmodel.model_path(self.dark_lib.dir, self.offset))
+            self._sweep_msg = prefix + model.describe() + "; " + model.report
+        except Exception as e:  # noqa: BLE001 - reported in the status
+            self._sweep_msg = prefix + f"dark model not fitted: {e}"
+        finally:
+            self._fitting = False
+        log.info("zwo: %s", self._sweep_msg)
 
     def roi_center(self) -> tuple[float, float]:
         """The ROI's centre in unbinned sensor pixels."""
@@ -461,6 +643,15 @@ class _ZwoBase(calib.Calibrated):
         ]
 
     def set(self, name: str, value: str) -> None:
+        if name == "dark_sweep":  # an action: masters through the blank (or capped) for the dark model
+            self.dark_sweep(value)
+            return
+        if name == "dark_model":  # an action: fit the dark model to the sweeps
+            self.fit_dark_model()
+            return
+        if (self._sweep is not None and self._sweep.is_alive() and threading.current_thread() is not self._sweep
+                and name not in ("dark", "flat", "anti_dew")):
+            raise CameraError("taking a dark sweep: wait for it to finish (or cancel it)")
         if name in ("dark", "flat"):
             if value not in ("on", "off"):
                 raise CameraError(f"{name}: '{value}' not offered (on, off)")
@@ -1046,6 +1237,7 @@ class ZwoSimBackend(_ZwoBase):
             self._enable_cooler()
         self._temperature = 24.5
         self.ambient_c = 24.5
+        self.time_scale = 1.0  # tests: single exposures take this fraction of their time
         self._cool_t = time.monotonic()
         rng = np.random.default_rng(seed)
         w, h = self.sensor
@@ -1286,7 +1478,7 @@ class ZwoSimBackend(_ZwoBase):
         return self._frame(self._origin_at(self._grabbed))
 
     def _snapshot(self, abort: threading.Event) -> np.ndarray:
-        abort.wait(min(self.v["exposure_ms"] / 1000, 30))
+        abort.wait(min(self.v["exposure_ms"] / 1000, 30) * self.time_scale)
         return self._frame()
 
 
@@ -1326,6 +1518,7 @@ class ZwoSdkBackend(_ZwoBase):
         self.model = str(info.get("Name", "ZWO"))
         self.sensor = (int(info["MaxWidth"]), int(info["MaxHeight"]))
         self.pixel_um = float(info.get("PixelSize", 3.75))
+        self.adc_bits = int(info.get("BitDepth", 12) or 12)  # the ASI533MM: 14
         self.color = bool(info.get("IsColorCam", True))
         self.bins = [int(b) for b in info.get("SupportedBins", [1, 2]) if b]
         fmts = {asi.ASI_IMG_RAW8: "RAW8", asi.ASI_IMG_RAW16: "RAW16", asi.ASI_IMG_RGB24: "RGB24"}

@@ -342,6 +342,7 @@ def cmd_zwo(args, sys_: SystemSettings) -> int:
         cal_dir = Path(cfg.data_dir).expanduser() / "zwo"
         backend.dark_lib = darks.DarkLibrary(cal_dir / "darks")   # calib.py: darks, the dark model, flats per filter
         backend.flat_lib = flats.FlatLibrary(cal_dir / "flats")
+        backend.sweep_gains = tuple(cfg.dark_gains)
     except CameraError as e:
         print(f"mount-svc: {e}", file=sys.stderr)
         return 1
@@ -466,6 +467,8 @@ def _serve_camera(sys_: SystemSettings, backend, camera_id: str, data_dir: str, 
     signal.signal(signal.SIGTERM, lambda *_: stop.append(1))
     with MountClient(sys_.zenoh) as client:
         svc = CameraService(client, backend, camera_id, data_dir, fps, wheel_id=wheel_id, vsx_lookup=sys_.spectra.vsx_lookup)
+        if wheel_id and hasattr(backend, "wheel_to"):
+            backend.wheel_to = svc.wheel_to  # dark sweeps through the wheel's blank
         if save_to in svc.storage:
             svc._save_to = save_to
         cleanup = setup(client) if setup else None

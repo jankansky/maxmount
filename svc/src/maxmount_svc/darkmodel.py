@@ -185,6 +185,12 @@ class DarkModel:
     sub_reg: np.ndarray | None = None    # ... and each one's glow regime (index into P, Q)
     tau: float = 0.0                   # the fast part's time constant, s
     long_s: float = BIAS_MAX_S + 1e-6  # exposures this long and over get e (models before LONG_MODE_S: over BIAS_MAX_S)
+    adc_bits: int = 12                 # the camera's ADC (RAW16 counts per ADC count: 2^(16 - adc_bits)); for reports
+
+    @property
+    def lsb(self) -> float:
+        """RAW16 units per ADC count."""
+        return float(2 ** (16 - self.adc_bits))
 
     def long(self, t: float) -> bool:
         return t >= self.long_s
@@ -256,7 +262,7 @@ class DarkModel:
                 bad += f"; {len(self.P)} regimes, changing at {', '.join(starts)} dB"
             bad += ")"
         if self.b is not None and len(self.b):
-            bad += f", level by gain within {max(np.abs(self.b).max(), np.abs(self.be).max()) / 16:.2f} counts"
+            bad += f", level by gain within {max(np.abs(self.b).max(), np.abs(self.be).max()) / self.lsb:.2f} counts"
         return (f"dark model from {self.n_masters} masters, {lo:.1f} to {hi:.1f} °C, gains {self.gains.min():g}–{self.gains.max():g} dB, "
                 f"{td}{bad}")
 
@@ -271,7 +277,7 @@ class DarkModel:
                  **({} if self.bad is None else {"bad": self.bad}),
                  **({} if self.b is None else {"b_gains": self.b_gains, "b": self.b, "be": self.be}),
                  **({} if self.P is None else {"P": self.P, "Q": self.Q, "sub_gains": self.sub_gains, "sub_reg": self.sub_reg}),
-                 modes=np.array([self.long_s, self.tau]),
+                 modes=np.array([self.long_s, self.tau, self.adc_bits]),
                  meta=np.array([self.t0, self.td, float(self.td_fitted), -1 if self.offset is None else self.offset,
                                 self.n_masters, *self.temp_range]),
                  text=np.array([self.bin_mode, self.fitted_utc, self.report]))
@@ -291,7 +297,8 @@ class DarkModel:
                        be=z["be"] if "be" in z.files else None, P=z["P"] if "P" in z.files else None,
                        Q=z["Q"] if "Q" in z.files else None, sub_gains=z["sub_gains"] if "sub_gains" in z.files else None,
                        sub_reg=z["sub_reg"] if "sub_reg" in z.files else None,
-                       **({"long_s": float(z["modes"][0]), "tau": float(z["modes"][1])} if "modes" in z.files else {}))
+                       **({"long_s": float(z["modes"][0]), "tau": float(z["modes"][1])} if "modes" in z.files else {}),
+                       **({"adc_bits": int(z["modes"][2])} if "modes" in z.files and len(z["modes"]) > 2 else {}))
 
 
 def model_path(directory: str | Path, offset: int | None) -> Path:
@@ -669,7 +676,7 @@ class FitProgress:
 
 
 def fit(masters: list[Master], offset: int | None = None, td: float | None = None, validate_model: bool = True,
-        progress: FitProgress | None = None) -> DarkModel:
+        progress: FitProgress | None = None, adc_bits: int = 12) -> DarkModel:
     """Fit the model to the full-frame 16-bit masters at this offset (at least two gains and
     two exposures). Bin-2 masters, if any, choose the bin mode. progress: reported to as it goes
     (its done() text ends the report)."""
@@ -800,6 +807,7 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
                       td_vals=td_vals, td_cls=None if cls_map is None else cls_map.reshape(shape), bad=bad.reshape(shape),
                       b_gains=b_gains, b=b, be=be, P=P, Q=Q, tau=S.subm[0] if nreg else 0.0,
                       sub_gains=S.subm[1] if nreg else None, sub_reg=S.subm[2] if nreg else None, long_s=LONG_MODE_S)
+    model.adc_bits = int(adc_bits)
     model.bin_mode = _pick_bin_mode(model, [m for m in masters if m.offset == offset and not m.full and m.bin > 1])
     if validate_model:
         prog(FIT_STAGES[7])
@@ -875,9 +883,9 @@ def validate(model: DarkModel, S: _Sample, kf, prog: FitProgress | None = None) 
                     "hot_rel": float(np.median(np.abs(r[hot]) / np.maximum(sig[hot], 1))) if hot.any() and m.t > 0.5 else math.nan})
     longest = [o for o in out if o["t"] >= 9]
     rel = [o["hot_rel"] for o in longest if math.isfinite(o["hot_rel"])]
-    rms = [o["rms"] / 16 for o in out]
-    rms_in = [o["rms_in"] / 16 for o in out]
-    txt = (f"left-out masters: typical pixel residual {np.median(rms):.2f} ADU (12-bit; {np.median(rms_in):.2f} fitted with them), "
+    rms = [o["rms"] / model.lsb for o in out]
+    rms_in = [o["rms_in"] / model.lsb for o in out]
+    txt = (f"left-out masters: typical pixel residual {np.median(rms):.2f} ADU ({model.adc_bits}-bit; {np.median(rms_in):.2f} fitted with them), "
            f"worst {np.max(rms):.2f}; "
            + (f"hot pixels at ≥ 9 s ({SIGNIFICANT}σ clear of the noise, {len(rel)} masters) within {100 * np.median(rel):.1f} % (median), "
               f"worst {100 * np.max(rel):.1f} %" if rel else ""))

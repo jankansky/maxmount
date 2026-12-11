@@ -76,6 +76,7 @@ class ZwoSettings:
     record_buffer_mb: float = 512.0   # SER recording: frames queued in RAM while the card catches up
     record_min_free_mb: float = 2048.0  # SER recording stops when the disk has less free space than this
     roi_latency_frames: float = 2.0   # ROI tracking: frames still read at the old position after a move
+    dark_gains: list = field(default_factory=lambda: [0, 100])  # dark sweeps: SDK gains (0.1 dB; the IMX533's HCG starts at 100)
     # Simulator only: the "true" errors the camera loop has to find (the sim draws the target
     # where it really is relative to where the mount points) and how the sensor really sits.
     sim_time_error_s: float = 0.12        # satellites: along-track (TLE) error

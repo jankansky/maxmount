@@ -494,6 +494,14 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
     <div class="toolbar" title=${cam.recording ? 'format, bin and ROI are fixed while recording' : ''}>
       ${field('image_type', cam.recording)}${field('bin', cam.recording)}${field('roi', cam.recording)}
       ${field('bandwidth')}${field('dark')}${field('flat')}
+      <button class=${'btn' + (cam.dark_active ? ' on' : '')} disabled=${!cam.connected || cam.recording}
+        title="Dark sweep for the dark model: the wheel turns to its blank, the sensor settles at the cooler's target, then full-frame RAW16 masters at each configured gain (bias, 10 ms–1 s, 1–60 s; about 20 minutes per two gains), a check that no light gets in, and the fit. The filter, settings and video come back afterwards. Shift-click: the C8 is capped instead (no wheel)."
+        onClick=${(e) => {
+          if (cam.dark_active) { cmd({ set: { name: 'dark_sweep', value: '0' } }); return; }
+          const capped = e.shiftKey;
+          if (window.confirm(capped ? 'C8 capped, cooler on, then OK: a dark sweep (about 20 minutes), then the dark model.'
+            : 'Cooler on, then OK: the wheel turns to the blank for a dark sweep (about 20 minutes), then the dark model.')) cmd({ set: { name: 'dark_sweep', value: capped ? 'capped' : 'start' } });
+        }}>${cam.dark_active ? 'Cancel darks' : 'Dark sweep'}</button>
       <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} colour=${!!shown?.color} />
       <button class="btn primary" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>${busy ? 'Saving…' : 'Capture frame'}</button>
       <${InspectButton} frame=${frames?.capture} />
@@ -510,7 +518,7 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
     </div>
     ${cam.has_cooler && html`<${CoolerBar} cam=${cam} cmd=${cmd} field=${field} />`}
     <${RecordBar} cam=${cam} cmd=${cmd} disabled=${off} />
-    ${cam.dark_note && String(cam.dark_note).split('\n').map((l, i) => html`<div class="small mono muted" aria-label=${i ? 'Flat field' : 'Dark frames'}>${i ? l : `Dark: ${l}`}</div>`)}
+    ${cam.dark_note && String(cam.dark_note).split('\n').map((l, i) => html`<div class=${'small mono' + (cam.dark_active && !i ? '' : ' muted')} aria-label=${i ? 'Flat field' : 'Dark frames'}>${cam.dark_active && !i ? html`<span class="recdot">●</span> ` : ''}${i ? l : `Dark: ${l}`}</div>`)}
     <div class="dslr-info">
       <canvas ref=${histRef} class="hist" role="img" aria-label="Histogram"></canvas>
       <span class="small mono">${shown ? `median ${Math.round(shown.median)} · 99% ${Math.round(shown.p99)} · saturated ${(shown.saturated_frac * 100).toFixed(2)}%` : ''}

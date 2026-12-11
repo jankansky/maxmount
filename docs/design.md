@@ -696,7 +696,10 @@ in its service.
   filter's flat, and applies them.
 - **The C8 camera** has Dark and Flat settings, a status line, and `DARKFILE` / `FLATFILE` /
   `FILTER` in saved headers.
-- **Not yet:** the steps below, and calibration in transit quick-look.
+- **Built:** the dark sweep through the blank. It waits for the cooler's target, checks for light
+  leaks, and the model reports in the camera's own ADC bits.
+- **Not yet:** panel flats, the photon transfer ramp, the nightly quick check on a schedule, and
+  calibration in transit quick-look.
 
 **Darks at a fixed −10 °C.**
 - **Taken through the filter wheel's opaque blank,** so they run unattended with no cap on the C8.

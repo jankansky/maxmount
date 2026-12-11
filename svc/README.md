@@ -269,9 +269,20 @@ one set per filter.
 - **Gain:** darks are keyed and modelled in dB (the SDK's gain is 0.1 dB steps).
 - **Which flat:** the newest for the filter in the beam (`flat_<filter>_<UTC>.fits`).
 - **Saved frames** stay raw, with `DARKFILE`, `FLATFILE` and `FILTER` in the header.
-- **Not built yet:** taking the 533's darks through the wheel's blank, panel flats and a dark
-  model for its 14-bit ADC (the model's constants assume 12 bits). See the C8 calibration
-  plan in `docs/design.md`.
+- **Dark sweep** (C8 panel; shift-click when the C8 is capped and there's no wheel):
+  1. the wheel turns to its blank (slot kind `dark`);
+  2. the sweep waits up to 15 minutes for the sensor to reach the cooler's target (the
+     cooler must be on);
+  3. it takes full-frame RAW16 bin-1 masters at each of `zwo.dark_gains` (SDK units;
+     default 0 and 100): bias, 10, 100 and 999 ms, 1, 10, 30 and 60 s;
+  4. any master of 10 s or more over 8 ADC counts above its gain's bias is reported as light
+     getting in;
+  5. the dark model is fitted, reporting in the camera's own ADC counts (the SDK's BitDepth:
+     14 for the 533).
+
+  Filter, settings and video come back afterwards. About 20 minutes for two gains. "quick"
+  takes the bias and 1 s only, as a nightly check.
+- **Not built yet:** panel flats. See the C8 calibration plan in `docs/design.md`.
 
 **Widefield photometry** (`wfphot.py`; Photometry on). Each solve also calibrates the frame
 against Gaia DR3, in G.
