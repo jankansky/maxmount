@@ -38,7 +38,7 @@ from pathlib import Path
 import erfa
 import numpy as np
 
-from . import astro, boresight, darkmodel, darks, gvsp, kinematics, platesolve, pointfit, skycat
+from . import astro, boresight, darkmodel, darks, flats, gvsp, kinematics, platesolve, pointfit, skycat, wfphot
 from .camera import CameraError, CameraService, Shot
 from .zwo import Recorder
 from .closedloop import CameraGeometry
@@ -132,13 +132,13 @@ class ObservedFrame:
 
 def render_sky(cfg: WidefieldSettings, site, t_ns: int, a: float, e: float, exposure_s: float, gain_db: float,
                rng: np.random.Generator, rotation_deg: float | None = None, flip: bool | None = None,
-               cloudy: bool = False, mag_limit: float = 8.0) -> np.ndarray:
+               cloudy: bool = False, mag_limit: float = 8.0, sky_e_s: float = 25.0) -> np.ndarray:
     """A 12-bit frame (uint16 ADU, not shifted) of the sky seen by a camera whose boresight is
     the ideal mechanical pose (a, e), at t_ns. Sensor +x at rotation_deg from +azimuth."""
     w, h = cfg.width, cfg.height
     rot = cfg.sim_rotation_deg if rotation_deg is None else rotation_deg
     geom = CameraGeometry.from_config(cfg.arcsec_per_px, rot, cfg.sim_flip if flip is None else flip)
-    e_img = np.full((h, w), 25.0 * exposure_s, np.float32)  # sky background, e-/px
+    e_img = np.full((h, w), sky_e_s * exposure_s, np.float32)  # sky background, e-/px
     if not cloudy and site is not None:
         az, el = (float(v) for v in kinematics.from_mech(a, e))
         rc, dc = icrs_of(site, t_ns, az, el)
@@ -176,6 +176,8 @@ def render_sky(cfg: WidefieldSettings, site, t_ns: int, a: float, e: float, expo
                 if not len(gx) or not len(gy):
                     continue
                 e_img[ys, xs] += (f / (2 * math.pi * sigma ** 2)) * np.exp(-(gy[:, None] ** 2 + gx[None, :] ** 2) / (2 * sigma ** 2))
+    if cfg.sim_vignetting:
+        e_img *= response(w, h, cfg.sim_vignetting)
     if cfg.sim_hot_pixels:
         e_img += hot_pixels(w, h) * exposure_s
     noise = rng.standard_normal(e_img.shape, dtype=np.float32)
@@ -186,6 +188,24 @@ def render_sky(cfg: WidefieldSettings, site, t_ns: int, a: float, e: float, expo
 
 
 _HOT_SEED = 7
+
+
+@functools.lru_cache(maxsize=4)
+def response(w: int, h: int, vignetting: float) -> np.ndarray:
+    """The simulated lens and sensor's response (what a flat measures): light falling off as
+    r^2 to 1 - vignetting at the corners, off centre a little, times 1 % rms pixel to pixel.
+    Shared: do not modify."""
+    rng = np.random.default_rng(_HOT_SEED + 1)
+    y, x = np.mgrid[0:h, 0:w].astype(np.float32)
+    r2 = ((x - 0.52 * w) ** 2 + (y - 0.48 * h) ** 2) / ((0.5 * w) ** 2 + (0.5 * h) ** 2)
+    return ((1 - vignetting * r2) * (1 + 0.01 * rng.standard_normal((h, w)))).astype(np.float32)
+
+
+def twilight_sky(sun_el: float) -> float:
+    """Simulated sky brightness, e-/s per pixel, with the Sun at sun_el (rad): about a
+    magnitude fainter per degree of the Sun's depression, down to the night's 25."""
+    d = -math.degrees(sun_el)
+    return 25.0 + 5e5 * 10 ** (-0.4 * max(d - 1.0, 0.0)) if d < 18 else 25.0
 
 
 @functools.lru_cache(maxsize=4)
@@ -255,6 +275,19 @@ class _WidefieldBase:
         self._sweep_cancel = threading.Event()
         self._sweep_msg = ""
         self._fitting = False
+        # Flat fields (flats.py): the library is set by the service, with the mount (mount_goto,
+        # mount_settled) and the site for twilight flats; "flat" on: divide frames by the newest.
+        self.flat_lib: flats.FlatLibrary | None = None
+        self.v["flat"] = "on"
+        self.v["photometry"] = "off"  # each solve also calibrates against Gaia (WidefieldService.photometry)
+        self.mount_goto = None     # (az, el rad, name) -> "" or why the mount would not go
+        self.mount_settled = None  # (timeout s) -> True once the mount holds still
+        self.flat_site = None
+        self._flat_run: threading.Thread | None = None
+        self._flat_cancel = threading.Event()
+        self._flat_msg = ""
+        self._flat_cache: tuple | None = None  # (flat path and mtime, bin, shape, flat for the frame)
+        self.phot_note = None      # () -> the photometry's line (set by the service)
         # The frames last shown (previews and captures), raw, by mid-exposure time: Solve can
         # take the one on screen. preview_t_ns: the time of the frame preview_array returned.
         self._recent: deque = deque(maxlen=6)
@@ -299,6 +332,8 @@ class _WidefieldBase:
             out += [{"name": "bin", "label": "Bin", "value": self.v["bin"], "choices": [str(b) for b in self.bins]},
                     {"name": "roi", "label": "ROI", "value": self.v["roi"], "choices": self.rois()}]
         out.append({"name": "dark", "label": "Dark", "value": self.v["dark"], "choices": ["on", "off"]})
+        out.append({"name": "flat", "label": "Flat", "value": self.v["flat"], "choices": ["on", "off"]})
+        out.append({"name": "photometry", "label": "Photometry", "value": self.v["photometry"], "choices": ["on", "off"]})
         return out
 
     def set(self, name: str, value: str) -> None:
@@ -314,11 +349,16 @@ class _WidefieldBase:
         if name == "find_offset":  # an action: the lowest offset whose bias clears zero
             self.find_offset(value)
             return
-        if name == "dark":
-            if value not in ("on", "off"):
-                raise CameraError(f"dark: '{value}' not offered (on, off)")
-            self.v["dark"] = value
+        if name == "twilight_flats":  # an action: flats from the twilight sky (or "here": a panel)
+            self.twilight_flats(value)
             return
+        if name in ("dark", "flat", "photometry"):
+            if value not in ("on", "off"):
+                raise CameraError(f"{name}: '{value}' not offered (on, off)")
+            self.v[name] = value
+            return
+        if self._flat_run is not None and self._flat_run.is_alive() and threading.current_thread() is not self._flat_run:
+            raise CameraError("taking flats: wait for them to finish (or cancel them)")
         if self._dark_job is not None and not self._dark_job.finished.is_set():
             raise CameraError("taking darks: wait for them to finish (or set take_darks to 0 to cancel)")
         if self._sweep is not None and self._sweep.is_alive() and threading.current_thread() is not self._sweep:
@@ -451,21 +491,62 @@ class _WidefieldBase:
     def calibrate(self, frame: np.ndarray) -> np.ndarray:
         """The frame with its dark subtracted (dark on): the matching master, or else the dark
         model's prediction for these settings and the sensor's temperature; then the model's
-        unstable pixels filled from their (same-colour) neighbours."""
+        unstable pixels filled from their (same-colour) neighbours; then divided by the flat
+        (flat on; only with the dark subtracted: a flat divides the light, not the dark)."""
         if self.v["dark"] != "on":
             return frame
         m = self._master()
         if m is not None and m[0].shape == frame.shape[:2]:
-            out = darks.subtract(frame, m[0], m[1], self.full_scale())
+            out, ped = darks.subtract(frame, m[0], m[1], self.full_scale()), m[1]
         else:
             md = self._modelled(frame.shape)
             if md is None:
                 return frame
-            out = darks.subtract(frame, md[0], md[1], self.full_scale())
+            out, ped = darks.subtract(frame, md[0], md[1], self.full_scale()), md[1]
         bad = self._bad(frame.shape)
         if bad is not None:
             out = darks.fill_bad(out, bad, 2 if self.bayer and self.bin == 1 else 1)
+        if self.v["flat"] == "on":
+            f = self._flat_for(frame.shape)
+            if f is not None:
+                out = flats.apply(out, f, ped, self.full_scale())
         return out
+
+    def flat(self):
+        """The newest flat: (flat, header, path) or None."""
+        if self.flat_lib is None:
+            return None
+        got = self.flat_lib.latest()
+        if got is None or got[0].shape != self.sensor[::-1]:
+            return None
+        return got
+
+    def signal(self, raw: np.ndarray) -> np.ndarray | None:
+        """The light in a raw frame (float32): (frame - dark) / flat, unstable pixels filled;
+        the flat only with Flat on. None without a dark (master or model)."""
+        md = self._master() or self._modelled(raw.shape)
+        if md is None or md[0].shape != raw.shape[:2]:
+            return None
+        out = raw.astype(np.float32) - md[0]
+        bad = self._bad(raw.shape)
+        if bad is not None:
+            out = darks.fill_bad(out, bad, 2 if self.bayer and self.bin == 1 else 1)
+        if self.v["flat"] == "on" and (f := self._flat_for(raw.shape)) is not None:
+            out /= np.maximum(f, np.float32(0.05))
+        return out
+
+    def _flat_for(self, shape) -> np.ndarray | None:
+        """The newest flat binned and cropped to a frame of this shape (cached)."""
+        got = self.flat()
+        if got is None:
+            return None
+        flat, _hdr, p = got
+        h, w = shape[:2]
+        key = (p, id(flat), self.bin, h, w)
+        c = self._flat_cache
+        if c is None or c[0] != key:
+            self._flat_cache = c = (key, flats.for_frame(flat, self.sensor, self.bin, w, h))
+        return c[1]
 
     def take_darks(self, value: str, lib: darks.DarkLibrary | None = None) -> darks.DarkJob | None:
         """Start (n >= 3) or cancel (0, also a dark sweep) taking n darks at the current
@@ -554,7 +635,25 @@ class _WidefieldBase:
             note = (f"no master dark for {self.v['exposure_ms']:g} ms, {self.v['gain']:g} dB, {self.v['format']}, "
                     f"bin {self.bin}, {self.v['roi']}{off}, and no dark model")
         msg = " · ".join(x for x in (self._dark_msg, self._sweep_msg) if x)
-        return False, (msg + " · " if msg else "") + note
+        phot = self.phot_note() if self.phot_note else ""
+        return False, ((msg + " · " if msg else "") + note + "\nFlat: " + self.flat_note()
+                       + ("\nPhotometry: " + (phot or "on: each solve is calibrated against Gaia") if phot or self.v["photometry"] == "on" else ""))
+
+    def flat_note(self) -> str:
+        """The flat's line for the GUI: a run in progress, or the flat in use."""
+        if self._flat_run is not None and self._flat_run.is_alive():
+            return self._flat_msg
+        got = self.flat()
+        if got is None:
+            note = "none yet: Twilight flats takes them at dusk or dawn"
+        else:
+            _f, hdr, p = got
+            note = (("dividing by" if self.v["flat"] == "on" and self.v["dark"] == "on" else
+                     "not dividing (flat off)" if self.v["flat"] != "on" else "not dividing (needs the dark on)")
+                    + f" {p.name}, {hdr.get('NCOMBINE', '?')} frames, {flats.age_text(hdr)}"
+                    + (f" ({hdr['FLATNOTE']})" if hdr.get("FLATNOTE") else "")
+                    + "; take new ones after changing the lens' f-stop or focus")
+        return (self._flat_msg + " · " if self._flat_msg else "") + note
 
     # -- the dark model (darkmodel.py) ------------------------------------------------------------
     SWEEP_GAINS_DB = (0, 5, 10, 20, 30)
@@ -787,6 +886,179 @@ class _WidefieldBase:
         finally:
             self._fitting = False
 
+    # -- flat fields (flats.py) -------------------------------------------------------------------
+    FLAT_WAIT_S = 2 * 3600   # how long a run waits for twilight
+    FLAT_TOO_BRIGHT_WAIT_S = 15
+
+    def twilight_flats(self, value: str) -> None:
+        """Start flats ("start": the mount goes to the flat patch of the twilight sky and steps
+        round it; waits for the Sun to be between SUN_HIGH_DEG and SUN_LOW_DEG; "here": where
+        the camera points now, at once, for a light panel or a hand-pointed mount) or cancel
+        them ("0"). flats.N_FRAMES frames, the exposure following the sky, then the flat is
+        saved and used. The exposure returns to what it was."""
+        if value in ("0", "cancel", "stop"):
+            self._flat_cancel.set()
+            return
+        if value not in ("start", "here"):
+            raise CameraError(f"twilight_flats: '{value}' (start, here or cancel)")
+        if self.flat_lib is None:
+            raise CameraError("no flat library (data directory)")
+        if self._flat_run is not None and self._flat_run.is_alive():
+            raise CameraError("already taking flats")
+        if (self._dark_job is not None and not self._dark_job.finished.is_set()) or (self._sweep is not None and self._sweep.is_alive()):
+            raise CameraError("taking darks: wait for them to finish")
+        if self.recording:
+            raise CameraError("stop recording before taking flats")
+        if self.dark_model() is None:
+            raise CameraError("flats need the dark model (Dark sweep): their exposures change with the sky")
+        move = value == "start"
+        if move and (self.mount_goto is None or self.flat_site is None):
+            raise CameraError("no mount here: point the camera yourself and use 'here'")
+        self._flat_cancel.clear()
+        self._flat_msg = "flats: starting"
+        self._flat_run = threading.Thread(target=self._flats, args=(move,), daemon=True, name="twilight-flats")
+        self._flat_run.start()
+
+    def _sun_el(self) -> tuple[float, float] | None:
+        if self.flat_site is None:
+            return None
+        az, el = astro.sun_observed(np.int64(time.time_ns()), self.flat_site)
+        return float(az), float(el)
+
+    def _sun_rising(self) -> bool:
+        if self.flat_site is None:
+            return False
+        t = time.time_ns()
+        e0 = astro.sun_observed(np.int64(t), self.flat_site)[1]
+        e1 = astro.sun_observed(np.int64(t + 60 * NS), self.flat_site)[1]
+        return float(e1) > float(e0)
+
+    def _flats(self, move: bool) -> None:
+        saved = self.v["exposure_ms"]
+        lo_ms, hi_ms = self.limits["exposure_ms"][0], min(self.limits["exposure_ms"][1], flats.MAX_EXPOSURE_MS)
+        frames: list[np.ndarray] = []
+        history: list[tuple[float, float, float]] = []
+        info = {"exp": [], "sun": [], "temp": [], "t0": time.time()}
+        why = ""
+        try:
+            if move:
+                why = self._wait_twilight()
+                if why:
+                    return
+            exp_ms, k, bright_since = min(max(saved, lo_ms), hi_ms), 0, None
+            while len(frames) < flats.N_FRAMES and not self._flat_cancel.is_set():
+                sun = self._sun_el()
+                if move:
+                    if not flats.SUN_LOW_DEG * DEG <= sun[1] <= (flats.SUN_HIGH_DEG + 2) * DEG:
+                        why = f"the Sun left twilight ({math.degrees(sun[1]):.1f}°)"
+                        break
+                    az, el = flats.dither(k, *flats.flat_spot(*sun))
+                    err = self.mount_goto(az, el, f"flat {len(frames) + 1}/{flats.N_FRAMES}")
+                    if err:
+                        why = f"the mount would not go: {err}"
+                        break
+                    if not self.mount_settled(60.0):
+                        why = "the mount did not settle"
+                        break
+                if self.v["exposure_ms"] != exp_ms:
+                    self.set("exposure_ms", f"{exp_ms:.6g}")
+                t_start = time.time()
+                frame, _t, _e = self.frame_after(time.time_ns(), calibrated=False)
+                md = self._master() or self._modelled(frame.shape)
+                if md is None:
+                    why = "no dark for the flats"
+                    break
+                signal = frame.astype(np.float32) - md[0]
+                bad = self._bad(frame.shape)
+                if bad is not None:
+                    signal = darks.fill_bad(signal, bad, 2 if self.bayer and self.bin == 1 else 1)
+                lv = flats.levels(signal, self.bayer)
+                full = self.full_scale() - md[1]
+                frac = max(lv) / full
+                history.append((t_start, exp_ms, max(lv)))
+                k += 1
+                if flats.LO <= frac <= flats.HI and min(lv) > 0:
+                    frames.append(flats.normalise(signal, self.bayer))
+                    info["exp"].append(exp_ms)
+                    if sun:
+                        info["sun"].append(math.degrees(sun[1]))
+                    if math.isfinite(self._temperature):
+                        info["temp"].append(self._temperature)
+                    bright_since = None
+                state = f"{len(frames)}/{flats.N_FRAMES} kept, last {exp_ms:g} ms at {frac * 100:.0f} % of full scale" + (
+                    f", Sun {math.degrees(sun[1]):.1f}°" if sun else "")
+                nxt = flats.next_exposure(history, time.time(), full, lo_ms, hi_ms)
+                if frac > flats.HI and exp_ms <= lo_ms * 1.001:  # too bright even at the shortest
+                    bright_since = bright_since or time.time()
+                    if not move or self._sun_rising() or time.time() - bright_since > 1800:  # dawn: only brighter
+                        why = "the sky is too bright for the shortest exposure"
+                        break
+                    self._flat_msg = f"flats: {state}; too bright, waiting"
+                    if self._flat_cancel.wait(self.FLAT_TOO_BRIGHT_WAIT_S):
+                        break
+                    continue
+                if frac < flats.LO and exp_ms >= hi_ms * 0.999:
+                    why = "the sky got too dark for the longest exposure"
+                    break
+                exp_ms = nxt
+                self._flat_msg = f"flats: {state}"
+        except Exception as e:  # noqa: BLE001 - reported in the status
+            log.exception("widefield: flats")
+            why = f"{type(e).__name__}: {e}"
+        finally:
+            try:
+                if self.v["exposure_ms"] != saved:
+                    self.set("exposure_ms", f"{saved:g}")
+            except Exception as e:  # noqa: BLE001
+                log.warning("widefield: restoring the exposure after flats: %s", e)
+            self._finish_flats(frames, info, why, move)
+
+    def _wait_twilight(self) -> str:
+        """Wait until the Sun is in twilight (dusk or dawn); "" when it is, or why not."""
+        end = time.time() + self.FLAT_WAIT_S
+        while not self._flat_cancel.is_set():
+            _az, el = self._sun_el()
+            d = math.degrees(el)
+            if flats.SUN_LOW_DEG <= d <= flats.SUN_HIGH_DEG:
+                return ""
+            if time.time() > end:
+                return f"no twilight within {self.FLAT_WAIT_S / 3600:.0f} h"
+            self._flat_msg = (f"flats: waiting for twilight (Sun {d:.1f}°; flats between {flats.SUN_HIGH_DEG:g}° "
+                              f"and {flats.SUN_LOW_DEG:g}°)")
+            self._flat_cancel.wait(30)
+        return "cancelled"
+
+    def _finish_flats(self, frames, info, why, move) -> None:
+        if self._flat_cancel.is_set() and not why:
+            why = "cancelled"
+        if len(frames) < flats.MIN_FRAMES:
+            self._flat_msg = f"flats not saved: {why or 'stopped'} ({len(frames)} frames kept, {flats.MIN_FRAMES} needed)"
+            log.info("widefield: %s", self._flat_msg)
+            return
+        try:
+            flat, stats = flats.combine(frames, self.bayer)
+            frames.clear()
+            cards = [("IMAGETYP", "Master Flat"), ("NCOMBINE", stats["n"], "frames, clipped mean"),
+                     ("DATE-OBS", time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(info["t0"]))),
+                     ("INSTRUME", self.model), ("GAIN", float(self.v["gain"])),
+                     ("EXPMIN", min(info["exp"]) / 1000, "s"), ("EXPMAX", max(info["exp"]) / 1000, "s"),
+                     ("FLATSRC", "twilight sky" if move else "here (panel or pointed by hand)")]
+            if self.bayer:
+                cards.append(("BAYERPAT", self.bayer))
+            if info["sun"]:
+                cards += [("SUNELMIN", round(min(info["sun"]), 2), "deg"), ("SUNELMAX", round(max(info["sun"]), 2), "deg")]
+            if info["temp"]:
+                cards.append(("CCD-TEMP", round(sum(info["temp"]) / len(info["temp"]), 1), "sensor temperature, C"))
+            for c in stats["channels"]:
+                cards.append((f"CORN_{c['name']}"[:8], round(c["corner"], 4), f"{c['name']}: corners / centre"))
+            cards.append(("FLATNOIS", round(max(c["noise"] for c in stats["channels"]), 5), "pixel noise, fraction"))
+            p = self.flat_lib.save(flat, cards, info["t0"])
+            self._flat_msg = f"flat saved: {p.name}, " + flats.summary(stats) + (f" (stopped: {why})" if why else "")
+        except Exception as e:  # noqa: BLE001
+            log.exception("widefield: combining flats")
+            self._flat_msg = f"flats not saved: {type(e).__name__}: {e}"
+        log.info("widefield: %s", self._flat_msg)
+
     # -- SER recording (raw Bayer for colour cameras) -------------------------------------------
     @property
     def recording(self) -> bool:
@@ -946,6 +1218,8 @@ class _WidefieldBase:
             hdr["DARKFILE"] = self.dark_lib.path(self.dark_key()).name
         elif self.dark_model() is not None:  # or the dark model's prediction does
             hdr["DARKFILE"] = darkmodel.model_path(self.dark_lib.dir, self.offset).name
+        if (fl := self.flat()) is not None:  # the flat the preview is divided by
+            hdr["FLATFILE"] = fl[2].name
         if self.bin > 1:
             hdr.update(XBINNING=self.bin, YBINNING=self.bin, XPIXSZ=self.pixel_um * self.bin, YPIXSZ=self.pixel_um * self.bin)
         h, w = frame.shape[:2]
@@ -985,6 +1259,7 @@ class WidefieldSimBackend(_WidefieldBase):
         self.time_scale = time_scale  # tests: exposures take this fraction of their time
         self._rng = np.random.default_rng(seed)
         self._temperature = 18.0
+        self.panel_e_s = 0.0  # tests: a light panel over the lens, e-/s per pixel
 
     def open(self) -> str:
         return self.model
@@ -1008,13 +1283,18 @@ class WidefieldSimBackend(_WidefieldBase):
             raise CameraError("stopped")
         t_mid = t0 + int(exp * NS / 2) if self.time_scale >= 1 else (t0 + time.time_ns()) // 2
         pose = self.true_pose(t_mid)
+        sky = 25.0
+        if self.cfg.sim_twilight and self.site is not None:
+            sky = twilight_sky(float(astro.sun_observed(np.int64(t_mid), self.site)[1]))
         if self.capped:
             adu = render_dark(self.cfg, exp, self.v["gain"], self._rng)
+        elif self.panel_e_s:
+            adu = render_sky(self.cfg, None, t_mid, 0.0, 0.5, exp, self.v["gain"], self._rng, cloudy=True, sky_e_s=self.panel_e_s)
         elif pose is None:
             adu = render_sky(self.cfg, None, t_mid, 0.0, 0.5, exp, self.v["gain"], self._rng, cloudy=True)
         else:
             adu = render_sky(self.cfg, self.site, t_mid, pose[0], pose[1], exp, self.v["gain"], self._rng,
-                             cloudy=self.cfg.sim_cloudy)
+                             cloudy=self.cfg.sim_cloudy, sky_e_s=sky)
         if "offset" in self.v:  # the renders' bias is 200 counts: move it to the offset's
             adu = np.clip(adu.astype(np.int32) - 200 + int(round(self.v["offset"] * self.OFFSET_COUNTS)), 0, 4095).astype(np.uint16)
         return self._out(adu), t_mid
@@ -1458,6 +1738,14 @@ class TelemetryHistory:
             while self._q and self._q[0][0] < row[0] - self.seconds * NS:
                 self._q.popleft()
 
+    def latest(self) -> dict | None:
+        """The newest sample: t_ns and the axes' actual and commanded angles and rates (rad)."""
+        with self._lock:
+            if not self._q:
+                return None
+            r = self._q[-1]
+        return {"t_ns": r[0], "act_a": r[1], "act_e": r[2], "cmd_a": r[3], "cmd_e": r[4], "vel_a": r[5], "vel_e": r[6]}
+
     def at(self, t_ns: int, max_gap_s: float = 2.0) -> dict | None:
         """Axis angles (rad) at t_ns: interpolated, or extrapolated up to max_gap_s past the newest sample."""
         with self._lock:
@@ -1488,6 +1776,13 @@ class WidefieldService(CameraService):
         self._pmodel = PointingModel()
         self._pmodel_key = None
         backend.dark_lib = darks.DarkLibrary(data_path(cfg) / "darks")
+        backend.flat_lib = flats.FlatLibrary(data_path(cfg) / "flats")
+        backend.flat_site = settings.site
+        backend.mount_goto, backend.mount_settled = self._goto, self._settled
+        backend.phot_note = self.phot_note
+        self._photometering = False
+        self._phot: list = []        # this session's frames: (frame id, wfphot.Measured, gain)
+        self._phot_msg = ""
 
     def start(self) -> None:
         super().start()
@@ -1500,6 +1795,34 @@ class WidefieldService(CameraService):
         except Exception:  # noqa: BLE001
             return
         self.history.add(m)
+
+    def _goto(self, az: float, el: float, name: str) -> str:
+        """Send the mount to an alt-az point (held for 10 minutes): "" or why it would not go."""
+        cmd = mpb.TargetCommand(goto_altaz=mpb.AltAz(az_deg=math.degrees(az), el_deg=math.degrees(el), hold_s=600, name=name))
+        out = self.client.query("svc/target", cmd.SerializeToString(), timeout=30)
+        if out is None:
+            return "no reply from mount-svc: is 'mount-svc serve' running?"
+        r = mpb.TargetReply()
+        r.ParseFromString(out)
+        return "" if r.accepted else (r.message or "rejected")
+
+    def _settled(self, timeout_s: float) -> bool:
+        """Wait until the mount holds still on its target (both axes within 0.02 deg of the
+        command and not moving, for a second), up to timeout_s."""
+        time.sleep(1.0)  # the new target reaches the axes
+        end, still = time.monotonic() + timeout_s, None
+        while time.monotonic() < end:
+            r = self.history.latest()
+            ok = r is not None and time.time_ns() - r["t_ns"] < 2 * NS and all(
+                abs(r[f"act_{x}"] - r[f"cmd_{x}"]) < 0.02 * DEG and abs(r[f"vel_{x}"]) < 1e-4 for x in "ae")
+            if ok:
+                still = still or time.monotonic()
+                if time.monotonic() - still >= 1.0:
+                    return True
+            else:
+                still = None
+            time.sleep(0.1)
+        return False
 
     def pointing(self, t_ns: int):
         """Encoder (A, E) at t_ns for the simulator, or None."""
@@ -1555,11 +1878,12 @@ class WidefieldService(CameraService):
         cfg = self.cfg
         if arg.frame_t_ns:  # the frame on screen
             try:
-                frame, t_mid, exp_s = self.backend.shown_frame(arg.frame_t_ns)
+                raw, t_mid, exp_s = self.backend.shown_frame(arg.frame_t_ns, calibrated=False)
             except CameraError as e:
                 return mpb.PlateSolution(t_ns=time.time_ns(), ok=False, message=f"no solve: {e}", id=arg.id, solver=cfg.solver)
         else:
-            frame, t_mid, exp_s = self.backend.frame_after(t_req)
+            raw, t_mid, exp_s = self.backend.frame_after(t_req, calibrated=False)
+        frame = self.backend.calibrate(raw)
         sol = mpb.PlateSolution(t_ns=t_mid, id=arg.id, exposure_s=exp_s, solver=cfg.solver)
         if site is not None:
             sol.temperature_c, sol.pressure_hpa = site.temperature_c, site.pressure_hpa
@@ -1612,6 +1936,9 @@ class WidefieldService(CameraService):
             self._overlay(sol, r, t_mid)
         except Exception as e:  # noqa: BLE001 - the solve stands without its overlay
             log.warning("widefield: star overlay: %s", e)
+        if self.backend.v.get("photometry") == "on" and not self._photometering:
+            self._photometering = True
+            threading.Thread(target=self.photometry, args=(raw, r, t_mid, exp_s), daemon=True, name="photometry").start()
         if mount is None:
             sol.message = f"{r.message}; centre az {sol.az_deg:.2f}, el {sol.el_deg:.2f} (no mount telemetry)"
             return sol
@@ -1622,6 +1949,76 @@ class WidefieldService(CameraService):
         if not arg.use_hint:  # a pointing-model point only when the camera is the mount's
             self._log(sol)
         return sol
+
+    # -- photometry against Gaia (wfphot.py) -----------------------------------------------------
+    PHOT_FRAMES = 40       # the session's last frames fitted together (shared colour terms)
+    PHOT_SESSION_S = 6 * 3600
+    PHOT_G_MAX = 15.0      # Gaia stars fetched: to here for the neighbours' light; measured to 13.5
+
+    def photometry(self, raw: np.ndarray, r: platesolve.Solution, t_mid: int, exp_s: float) -> None:
+        """Calibrate a solved frame against Gaia (in the background): measure its stars per
+        channel, fit the colour terms with the session's other frames at this gain, and log
+        the frame's zero points, limit and sky to <data>/widefield/photometry.jsonl (its stars
+        to photometry/<UTC>.npz)."""
+        try:
+            self._phot_msg = "photometry: measuring"
+            self._phot_msg = self._photometry(raw, r, t_mid, exp_s)
+        except Exception as e:  # noqa: BLE001 - reported in the status
+            log.exception("widefield: photometry")
+            self._phot_msg = f"photometry failed: {type(e).__name__}: {e}"
+        finally:
+            self._photometering = False
+
+    def _photometry(self, raw, r, t_mid, exp_s) -> str:
+        be, site = self.backend, self.settings.site
+        sig = be.signal(raw)
+        if sig is None:
+            return "photometry: needs the dark (a master or the dark model)"
+        h, w = raw.shape[:2]
+        half = 0.5 * math.hypot(w, h) * r.arcsec_per_px * ARCSEC
+        from . import astrometry as am
+        gaia = am.gaia_cone(math.degrees(r.ra), math.degrees(r.dec), math.degrees(half) * 1.05, self.PHOT_G_MAX,
+                            cache_dir=self.data_dir / "gaia", colours=True)
+        year = 2000.0 + (t_mid / NS - 946728000) / (365.25 * 86400)
+        ra, dec = gaia.at_epoch(year)
+        el_of = lambda idx: astro.observed_from_icrs(np.int64(t_mid), site, ra[idx], dec[idx])[1]  # noqa: E731
+        bayer = be.bayer if be.bin == 1 else ""  # binned colour frames mix the colours
+        mm = wfphot.calibrate_frame(sig, bayer, r, gaia, year, exp_s, raw=raw, full_scale=be.full_scale(), el_of=el_of)
+        gain = float(be.v["gain"])
+        fid = time.strftime("%Y%m%dT%H%M%S", time.gmtime(t_mid / NS))
+        now = time.time()
+        self._phot = [p for p in self._phot if p[2] == gain and now - p[3] < self.PHOT_SESSION_S][-(self.PHOT_FRAMES - 1):]
+        self._phot.append((fid, mm, gain, now))
+        cal = wfphot.fit_session([p[1] for p in self._phot], [p[0] for p in self._phot])
+        if not cal.channels:
+            return f"photometry: too few Gaia stars measured ({len(mm.g)} in the frame)"
+        lim = wfphot.limits(cal, mm, r.arcsec_per_px, fid)
+        best = "G" if "G" in lim else next(iter(lim), None)
+        row = {"t": fid, "exp_s": exp_s, "gain": gain, "bin": be.bin, "flat": (be.flat() or (None, None, Path("")))[2].name or None,
+               "fwhm_px": round(mm.fwhm_px, 2), "radius_px": round(mm.radius_px, 2), "airmass": round(cal.airmass[fid], 3),
+               "frames": len(self._phot), "channels": {
+                   c: {"zp": round(f.zp[fid], 4), "zp_err": round(f.zp_err[fid], 4), "rms": round(f.rms, 4), "n": f.n,
+                       "colour": [round(v, 4) for v in f.colour], "colour_range": [round(v, 2) for v in f.col_range],
+                       **({k: round(v, 2) for k, v in lim[c].items()} if c in lim else {})}
+                   for c, f in cal.channels.items() if fid in f.zp}}
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            with open(self.data_dir / "photometry.jsonl", "a") as f:
+                f.write(json.dumps(row) + "\n")
+            d = self.data_dir / "photometry"
+            d.mkdir(exist_ok=True)
+            np.savez_compressed(d / f"{fid}.npz", gaia_index=mm.gaia_index, x=mm.x, y=mm.y, g=mm.g, bp_rp=mm.bp_rp,
+                                blend=mm.blend, airmass=mm.airmass, exp_s=exp_s, gain=gain, radius_px=mm.radius_px,
+                                **{f"flux_{c}": v for c, v in mm.flux.items()}, **{f"err_{c}": v for c, v in mm.err.items()},
+                                **{f"sky_{c}": v for c, v in mm.sky.items()})
+        except OSError as e:
+            log.warning("widefield: photometry log: %s", e)
+        tail = (f"; 5σ limit G {lim[best]['limit_g']:.1f}, sky {lim[best]['sky_mag_arcsec2']:.1f} mag/″² ({best})" if best else "")
+        return (f"photometry {fid[9:11]}:{fid[11:13]}:{fid[13:15]} UTC: {cal.summary(fid)}{tail}; FWHM {mm.fwhm_px:.1f} px, "
+                f"aperture {mm.radius_px:.1f} px; colour terms from {len(self._phot)} frame{'s' if len(self._phot) > 1 else ''}")
+
+    def phot_note(self) -> str:
+        return self._phot_msg
 
     OVERLAY_MAG = 8.0   # the catalogue's limit
     LABEL_MAG = 6.5     # unnamed stars brighter than this get their magnitude as a label

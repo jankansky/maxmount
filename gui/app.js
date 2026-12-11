@@ -641,6 +641,11 @@ function WidefieldPanel({ cam, frames, send, hello }) {
     return html`<label>${st.label} <${Select} aria-label=${st.label} value=${st.value} disabled=${off || st.read_only}
       options=${st.choices.map((c) => [c, c])} onChange=${(v) => cmd({ set: { name: n, value: v } })} /></label>`;
   };
+  // The service's dark note carries more lines after newlines ("Flat: ...", "Photometry: ...").
+  const [darkNote, ...moreLines] = String(cam.dark_note || '').split('\n');
+  const flatNote = moreLines.find((l) => l.startsWith('Flat:')) || '';
+  const photNote = moreLines.find((l) => l.startsWith('Photometry:')) || '';
+  const flatRun = /^Flat: flats: (?!not saved)/.test(flatNote);
   const sol = cam.solution;
   const has = sol && sol.t_ns && sol.t_ns !== '0';
   const err = has && sol.ok ? Math.hypot(sol.err_xel_arcsec, sol.err_el_arcsec) : 0;
@@ -659,7 +664,7 @@ function WidefieldPanel({ cam, frames, send, hello }) {
     <div class="toolbar">
       <button class=${'btn' + (cam.liveview ? ' on' : '')} aria-pressed=${!!cam.liveview} disabled=${off}
         onClick=${() => cmd({ liveview: !cam.liveview })}>${cam.liveview ? 'Live view on' : 'Live view'}</button>
-      ${field('exposure_ms')}${field('gain')}${field('offset')}${field('format')}${field('bin')}${field('roi')}${field('dark')}
+      ${field('exposure_ms')}${field('gain')}${field('offset')}${field('format')}${field('bin')}${field('roi')}${field('dark')}${field('flat')}${field('photometry')}
       <button class=${'btn' + (cam.dark_active ? ' on' : '')} disabled=${!cam.connected || (busy && !cam.dark_active)}
         title="Master dark for the current exposure, gain, format, bin and ROI: 20 frames with the lens capped (this camera has no shutter)"
         onClick=${() => {
@@ -671,6 +676,14 @@ function WidefieldPanel({ cam, frames, send, hello }) {
         onClick=${() => {
           if (window.confirm('Cap the lens, then OK: a dark sweep of about 40 minutes for the dark model.')) cmd({ set: { name: 'dark_sweep', value: 'start' } });
         }}>Dark sweep</button>`}
+      ${!cam.dark_active && html`<button class=${'btn' + (flatRun ? ' on' : '')} disabled=${!cam.connected || (busy && !flatRun)}
+        title="Flat field from the twilight sky: the mount goes 13° from the zenith away from the Sun (the flattest patch of twilight) and steps round it, 20 frames with the exposure following the sky, then the flat is saved and frames are divided by it. Waits for the Sun to be 1–12° down. Needs the dark model. Shift-click: here, without moving the mount (a light panel). New flats after changing the lens' f-stop or focus."
+        onClick=${(e) => {
+          if (flatRun) { cmd({ set: { name: 'twilight_flats', value: '0' } }); return; }
+          const here = e.shiftKey;
+          if (window.confirm(here ? 'Lens open, light panel on (or pointed at the sky), then OK: 20 flats here, without moving the mount.'
+            : 'Lens open, then OK: at dusk or dawn the mount goes near the zenith, away from the Sun, for 20 twilight flats (it waits for twilight).')) cmd({ set: { name: 'twilight_flats', value: here ? 'here' : 'start' } });
+        }}>${flatRun ? 'Cancel flats' : 'Twilight flats'}</button>`}
       ${!cam.dark_active && (cam.settings || []).some((x) => x.name === 'offset') && html`<button class="btn" disabled=${!cam.connected || busy}
         title="Offset: the lowest black level at which the bias stays clear of zero at 0 and 30 dB (5 sigma of read noise), from short frames with the lens capped, in under a minute. The camera keeps it; put it in cameras.widefield.offset and run the dark sweep at it."
         onClick=${() => {
@@ -694,7 +707,9 @@ function WidefieldPanel({ cam, frames, send, hello }) {
       ${held && html`<button class="btn" onClick=${() => setHeld(null)} title="Stop holding the solved frame: show the camera's frames again">Back to live</button>`}
     </div>
     <${RecordBar} cam=${cam} cmd=${cmd} disabled=${off} />
-    ${cam.dark_note && html`<div class=${'small mono' + (cam.dark_active ? '' : ' muted')} aria-label="Dark frames">${cam.dark_active ? html`<span class="recdot">●</span> ` : ''}Dark: ${cam.dark_note}</div>`}
+    ${darkNote && html`<div class=${'small mono' + (cam.dark_active ? '' : ' muted')} aria-label="Dark frames">${cam.dark_active ? html`<span class="recdot">●</span> ` : ''}Dark: ${darkNote}</div>`}
+    ${flatNote && html`<div class=${'small mono' + (flatRun ? '' : ' muted')} aria-label="Flat field">${flatRun ? html`<span class="recdot">●</span> ` : ''}${flatNote}</div>`}
+    ${photNote && html`<div class="small mono muted" aria-label="Photometry" title="Photometry on: each solve also measures the field's Gaia stars per colour channel and fits zero points and BP−RP colour terms (shared by the session's frames at this gain). Magnitudes are Gaia G. Needs the dark; uses the flat; fetches Gaia BP/RP for the field from VizieR (cached).">${photNote}</div>`}
     <div class="solution small mono" aria-label="Plate solution">
       ${cam.solving ? 'solving the next frame…'
         : !has ? html`<span class="muted">No solve yet.</span>`

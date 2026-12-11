@@ -176,16 +176,25 @@ def load_frames(paths, focal_mm: float, latency_ms: float = 0.0, default_pixel_u
 # -- Gaia DR3 -------------------------------------------------------------------------------------
 class GaiaStars:
     """Gaia DR3 stars in a cone, in the shape platesolve wants (skycat.Stars): positions at
-    epoch 2016.0, proper motion (rad/yr, RA one times cos dec), G magnitude."""
+    epoch 2016.0, proper motion (rad/yr, RA one times cos dec), G magnitude; BP and RP
+    magnitudes when asked for (NaN where Gaia has none)."""
 
     EPOCH = 2016.0
 
-    def __init__(self, ra, dec, mag, pmra, pmdec):
+    def __init__(self, ra, dec, mag, pmra, pmdec, bp=None, rp=None):
         self.ra, self.dec, self.mag = (np.asarray(v, float) for v in (ra, dec, mag))
         self.pmra, self.pmdec = np.asarray(pmra, float), np.asarray(pmdec, float)
+        nan = np.full(self.mag.shape, np.nan)
+        self.bp = nan if bp is None else np.asarray(bp, float)
+        self.rp = nan.copy() if rp is None else np.asarray(rp, float)
         o = np.argsort(self.mag)  # brightest first (the solver takes the first ones for patterns)
-        self.ra, self.dec, self.mag, self.pmra, self.pmdec = (a[o] for a in (self.ra, self.dec, self.mag, self.pmra, self.pmdec))
+        self.ra, self.dec, self.mag, self.pmra, self.pmdec, self.bp, self.rp = (
+            a[o] for a in (self.ra, self.dec, self.mag, self.pmra, self.pmdec, self.bp, self.rp))
         self.bv = np.zeros_like(self.mag)
+
+    @property
+    def bp_rp(self) -> np.ndarray:
+        return self.bp - self.rp
 
     def at_epoch(self, year: float):
         dt = year - self.EPOCH
@@ -219,26 +228,29 @@ def parse_vizier_tsv(text: str) -> GaiaStars:
             continue
         pmra = float(p[3]) if p[3].strip() else 0.0
         pmdec = float(p[4]) if p[4].strip() else 0.0
-        rows.append((ra, dec, g, pmra, pmdec))
+        num = lambda v: float(v) if v.strip() else math.nan  # noqa: E731
+        bp, rp = (num(p[5]), num(p[6])) if len(p) >= 7 else (math.nan, math.nan)
+        rows.append((ra, dec, g, pmra, pmdec, bp, rp))
     if not rows:
         raise ValueError("no Gaia stars in the reply")
     a = np.array(rows)
     mas = ARCSEC / 1000
-    return GaiaStars(a[:, 0] * DEG, a[:, 1] * DEG, a[:, 2], a[:, 3] * mas, a[:, 4] * mas)
+    return GaiaStars(a[:, 0] * DEG, a[:, 1] * DEG, a[:, 2], a[:, 3] * mas, a[:, 4] * mas, a[:, 5], a[:, 6])
 
 
 def gaia_cone(ra_deg: float, dec_deg: float, radius_deg: float, g_max: float = 19.0, fetch=None,
-              cache_dir: Path | None = None) -> GaiaStars:
-    """Gaia DR3 in a cone (VizieR, the first mirror that answers), cached on disk by position."""
+              cache_dir: Path | None = None, colours: bool = False) -> GaiaStars:
+    """Gaia DR3 in a cone (VizieR, the first mirror that answers), cached on disk by position;
+    colours: with BP and RP magnitudes (photometry)."""
     from .neo import _http
 
     fetch = fetch or _http
-    key = f"{ra_deg:.3f}_{dec_deg:+.3f}_{radius_deg:.3f}_{g_max:.1f}"
+    key = f"{ra_deg:.3f}_{dec_deg:+.3f}_{radius_deg:.3f}_{g_max:.1f}" + ("_c" if colours else "")
     path = Path(cache_dir) / f"gaia_{key}.tsv" if cache_dir else None
     if path and path.exists():
         return parse_vizier_tsv(path.read_text())
     params = {"-source": "I/355/gaiadr3", "-c": f"{ra_deg:.6f} {dec_deg:+.6f}", "-c.rm": f"{radius_deg * 60:.2f}",
-              "-out": "RA_ICRS,DE_ICRS,Gmag,pmRA,pmDE", "-out.max": "50000", "Gmag": f"<{g_max}", "-sort": "Gmag"}
+              "-out": "RA_ICRS,DE_ICRS,Gmag,pmRA,pmDE" + (",BPmag,RPmag" if colours else ""), "-out.max": "50000", "Gmag": f"<{g_max}", "-sort": "Gmag"}
     errors = []
     for base in VIZIER_MIRRORS:
         try:

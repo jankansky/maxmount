@@ -235,6 +235,8 @@ class WidefieldSettings:
     sim_model: dict = field(default_factory=_default_sim_model)
     sim_cloudy: bool = False          # no stars (solves fail)
     sim_hot_pixels: bool = False      # simulator: hot pixels in sky frames too (darks always have them)
+    sim_vignetting: float = 0.0       # simulator: light lost at the corners (0.3: corners at 70 %), and 1 % pixel response
+    sim_twilight: bool = False        # simulator: the sky as bright as twilight makes it (Sun above -18 deg)
     legacy_gvsp: bool = False         # read the stream here (gvsp.py): old firmware Aravis rejects (GS1380 1.42); also switched on by itself
     legacy_stream_rate: float = 115e6  # ... the camera's stream rate then, bytes/s (the GS1380's throttle corrupts frames: keep it at full)
     sim_distortion_k1: float = 0.0    # the simulated lens' radial distortion (platesolve's convention)

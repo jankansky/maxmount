@@ -232,6 +232,63 @@ the offset up from the lowest (doubling, then bisecting), and stops at the lowes
 median bias is 5 sigma of read noise above the floor (the value the lowest offset's frames
 pile up at). The camera keeps that offset; put it in the system config before the sweep.
 
+**Widefield flats** (`flats.py`). Twilight flats, lens open, needs the dark model:
+- The mount goes 13° from the zenith away from the Sun, the flattest patch of the twilight
+  sky, and to a different point on a 0.7° ring around it for every frame. Stars land
+  elsewhere every frame, and they also drift during the alt-az hold. Going round the ring
+  partly averages out the sky's gradient across the field.
+- The run waits up to 2 h for the Sun to be 1–12° down.
+- The exposure follows the sky, extrapolated from the frames so far. The brightest colour
+  channel aims at 35 % of the range above the dark. Only frames at 15–60 % are kept.
+- Each frame, its dark (the model's) subtracted, is divided by each Bayer channel's median
+  in the middle. The flat is per channel; colour balance is left to the photometry.
+- 20 frames are combined per pixel: the mean after clipping at 3σ about the median. Each
+  channel is scaled to a median of 1.
+- At dusk it waits while even the shortest exposure is too bright. It stops when the
+  longest (15 s) is too dark, or at dawn when the shortest is too bright. It keeps what it
+  has if that's 7 frames or more.
+- Shift-click Twilight flats takes them where the camera points, without the mount: a light
+  panel, or the sky pointed by hand.
+- Flats go to `<data_dir>/widefield/flats/flat_<UTC>.fits`, with the frame count, exposures,
+  the Sun's elevations, each channel's corners against the centre, and the pixel noise. The
+  newest is used. It is binned and cropped to the frame's settings.
+- With Flat on and the dark subtracted, previews and solves are (frame − dark) / flat. Saved
+  frames stay raw, with FLATFILE naming the flat.
+- Vignetting changes with the lens' f-stop and focus, and dust moves: the status shows the
+  flat's age. Take new flats after changing either.
+
+**Widefield photometry** (`wfphot.py`; Photometry on). Each solve also calibrates the frame
+against Gaia DR3, in G.
+- **Gaia stars.** G, BP and RP to G 15 for the field come from VizieR (only the field's
+  RA/Dec is sent; cached in `<data_dir>/widefield/gaia/`). They are placed through the plate
+  solution.
+- **Measuring.** Stars of G 5–13.5 are measured on (frame − dark) / flat, channel by channel
+  (R, both greens as G, B). Each channel's pixels in the aperture are summed and scaled to the
+  whole aperture (×4 for R and B, ×2 for G). The sky comes from that channel's pixels in an
+  annulus.
+- **Aperture.** The radius is 2.5 × the stars' FWHM, at least 4 px. The FWHM comes from
+  adaptive moments. The radius is generous because, without an IR-cut filter, the lens leaves
+  a near-infrared halo; light outside the aperture would be lost differently for each colour.
+- **Left out.** Stars touching a saturated pixel (90 % of full scale), and stars with more
+  than 10 % of their aperture's light from Gaia neighbours. Fainter neighbours' light is
+  allowed for.
+- **The fit.** Per channel: m_c − G = Z_c + f_c(BP − RP), where f_c is a cubic about
+  BP − RP = 1. It takes account of the stars' spectral types: what each channel's response,
+  near infrared included, makes of them.
+  - Fitted with 3σ clipping (variables, carbon stars, companions); errors have a 0.02 mag
+    floor.
+  - The colour terms are shared by the session's last 40 frames at the same gain, within 6 h,
+    with a zero point per frame.
+  - When the frames span 0.3 airmasses or more, zero point against airmass gives the
+    extinction.
+- **Logged.** Each frame goes to `photometry.jsonl`: zero points, rms, colour terms, 5σ limit
+  and sky brightness (G for BP − RP 1), FWHM and aperture. Its stars go to
+  `photometry/<UTC>.npz`.
+- **Sources not in Gaia** (satellites): `Calibration.g_of` gives G and BP − RP from a
+  source's channel fluxes. It uses the colour that makes the channels agree.
+- **New calibration needed** after adding the IR-cut filter: the channels' responses change.
+  Take new flats too.
+
 **Pointing runs** (`pointrun.py`, `pointfit.py`; queryable `svc/pointing`, `pointing.proto`;
 GUI: Pointing model). A run plans points evenly over the sky between the horizon mask + 5° and
 80°, away from the Sun and the Moon. Every fourth point is taken past the zenith in full mode,
