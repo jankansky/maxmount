@@ -493,7 +493,7 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
     </div>
     <div class="toolbar" title=${cam.recording ? 'format, bin and ROI are fixed while recording' : ''}>
       ${field('image_type', cam.recording)}${field('bin', cam.recording)}${field('roi', cam.recording)}
-      ${field('bandwidth')}
+      ${field('bandwidth')}${field('dark')}${field('flat')}
       <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} colour=${!!shown?.color} />
       <button class="btn primary" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>${busy ? 'Saving…' : 'Capture frame'}</button>
       <${InspectButton} frame=${frames?.capture} />
@@ -510,6 +510,7 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
     </div>
     ${cam.has_cooler && html`<${CoolerBar} cam=${cam} cmd=${cmd} field=${field} />`}
     <${RecordBar} cam=${cam} cmd=${cmd} disabled=${off} />
+    ${cam.dark_note && String(cam.dark_note).split('\n').map((l, i) => html`<div class="small mono muted" aria-label=${i ? 'Flat field' : 'Dark frames'}>${i ? l : `Dark: ${l}`}</div>`)}
     <div class="dslr-info">
       <canvas ref=${histRef} class="hist" role="img" aria-label="Histogram"></canvas>
       <span class="small mono">${shown ? `median ${Math.round(shown.median)} · 99% ${Math.round(shown.p99)} · saturated ${(shown.saturated_frac * 100).toFixed(2)}%` : ''}

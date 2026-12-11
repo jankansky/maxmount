@@ -338,6 +338,10 @@ def cmd_zwo(args, sys_: SystemSettings) -> int:
         backend.record_buffer_bytes = int(cfg.record_buffer_mb * 1e6)
         backend.record_min_free_bytes = int(cfg.record_min_free_mb * 1e6)
         backend.roi_latency_frames = backend.tracker.latency_frames = int(cfg.roi_latency_frames)
+        from . import darks, flats
+        cal_dir = Path(cfg.data_dir).expanduser() / "zwo"
+        backend.dark_lib = darks.DarkLibrary(cal_dir / "darks")   # calib.py: darks, the dark model, flats per filter
+        backend.flat_lib = flats.FlatLibrary(cal_dir / "flats")
     except CameraError as e:
         print(f"mount-svc: {e}", file=sys.stderr)
         return 1

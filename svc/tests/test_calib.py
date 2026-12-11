@@ -1,0 +1,85 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""The shared calibration (calib.py) on the C8's camera: darks for a moving ROI, flats per filter."""
+import numpy as np
+import pytest
+
+from maxmount_svc import darks, flats
+from maxmount_svc.zwo import ZwoSimBackend
+
+W = H = 3008
+
+
+def _cam(tmp_path):
+    cam = ZwoSimBackend(model="ASI533MM")
+    cam.set("image_type", "RAW16")
+    cam.dark_lib = darks.DarkLibrary(tmp_path / "darks")
+    cam.flat_lib = flats.FlatLibrary(tmp_path / "flats")
+    return cam
+
+
+def _master(cam, roi="full", shape=(H, W), base=1000.0):
+    y, x = np.mgrid[0:shape[0], 0:shape[1]].astype(np.float32)
+    dark = base + 0.01 * x + 0.02 * y  # a gradient: cropping in the wrong place shows
+    key = darks.dark_key("RAW16", 1, roi, cam.v["exposure_ms"], cam.cal_gain_db()) + f"_o{cam.offset}"
+    cam.dark_lib.save(key, dark, [("NCOMBINE", 20), ("DATE-OBS", "2026-12-11T20:00:00"), ("CCD-TEMP", -10.0)])
+    return dark
+
+
+def test_gain_and_keys_follow_the_sdk_units(tmp_path):
+    cam = _cam(tmp_path)
+    cam.set("gain", "100")
+    assert cam.cal_gain_db() == pytest.approx(10.0)
+    assert cam.dark_key() == "RAW16_bin1_640x480_10ms_10.0dB_o8"
+    assert cam.full_dark_key() == "RAW16_bin1_full_10ms_10.0dB_o8"
+    assert cam.bayer == "" and ZwoSimBackend().bayer == "RGGB"
+
+
+def test_a_full_frame_master_follows_a_moved_roi(tmp_path):
+    cam = _cam(tmp_path)
+    dark = _master(cam)
+    origin = (104, 2002)  # the tracker moved the ROI
+    crop = dark[2002:2002 + 480, 104:104 + 640]
+    frame = np.rint(crop + 500).astype(np.uint16)
+    out = cam.calibrate(frame, origin)
+    ped = float(np.median(crop))
+    assert np.abs(out.astype(np.float32) - (500 + ped)).max() <= 1  # flat: the gradient is gone
+    # Centred ROI: an exact master for these settings wins over the full-frame one.
+    exact = _master(cam, roi="640x480", shape=(480, 640), base=3000.0)
+    out = cam.calibrate(np.rint(exact + 500).astype(np.uint16))
+    assert np.abs(out.astype(np.float32) - (500 + np.median(exact))).max() <= 1
+    cam.set("dark", "off")
+    assert cam.calibrate(frame, origin) is frame
+
+
+def test_flats_are_per_filter(tmp_path):
+    cam = _cam(tmp_path)
+    _master(cam, base=0.0)
+    y, x = np.mgrid[0:H, 0:W].astype(np.float32)
+    flat = 1.0 + 0.2 * (x / W - 0.5)
+    cam.flat_lib.save(flat, [("NCOMBINE", 40), ("DATE-OBS", "2026-12-11T20:00:00")], key="r'")
+    cam.flat_lib.save(np.ones((H, W), np.float32), [("NCOMBINE", 10)], key="")  # the camera's unkeyed one
+    assert [p.name.split("_")[1] for p in cam.flat_lib.files("r'")] == ["r"]
+    assert len(cam.flat_lib.files("")) == 1
+    cam.set_filter("L", "filter")
+    assert cam.flat() is None and "none for L yet" in cam.cal_note()
+    cam.set_filter("r'", "filter")
+    assert cam.flat() is not None
+    origin = (1200, 1000)
+    light = 2000 * flat[1000:1480, 1200:1840]
+    dark = 0.01 * x[1000:1480, 1200:1840] + 0.02 * y[1000:1480, 1200:1840]
+    frame = np.rint(light + dark).astype(np.uint16)
+    out = cam.calibrate(frame, origin).astype(np.float32) - float(np.median(dark))
+    assert np.abs(out - 2000).max() <= 2
+    note = cam.cal_note()
+    assert "subtracting a master dark of 20 frames" in note and "\nFlat: dividing by flat_r_" in note
+    hdr = cam.calib_headers()
+    assert hdr["DARKFILE"] == "dark_RAW16_bin1_full_10ms_20.0dB_o8.fits"  # the full-frame master the ROI is cut from
+    assert hdr["FLATFILE"].startswith("flat_r_")
+
+
+def test_status_carries_the_notes(tmp_path):
+    cam = _cam(tmp_path)
+    busy, note = cam.dark_status()
+    assert not busy and note.startswith("no master dark for these settings") and "\nFlat: none yet" in note
+    names = [s["name"] for s in cam.settings()]
+    assert "dark" in names and "flat" in names

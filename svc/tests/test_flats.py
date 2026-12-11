@@ -94,8 +94,8 @@ def _sim(tmp_path, **kw):
     cam.flat_lib = flats.FlatLibrary(tmp_path / "flats")
     dark = np.full((240, 320), 200.0 * 16, np.float32)  # the simulator's bias, MONO16; no dark current
     cam.dark_model = lambda: object()
-    cam._modelled = lambda shape: (dark, 3200.0, 18.0)
-    cam._bad = lambda shape: None
+    cam._modelled = lambda shape, origin=None: (dark, 3200.0, 18.0)
+    cam._bad = lambda shape, origin=None: None
     return cam
 
 

@@ -1055,6 +1055,12 @@ class CameraService:
                                 min=float(d.get("min", 0)), max=float(d.get("max", 0)), step=float(d.get("step", 0)),
                                 unit=str(d.get("unit", "")))
             st.storage.extend(self.storage)
+        ds = getattr(self.backend, "dark_status", None)
+        if ds:
+            try:
+                st.dark_active, st.dark_note = ds()
+            except Exception:  # noqa: BLE001 - status must not fail
+                pass
         extra = getattr(self.backend, "extra_status", None)
         if extra:
             try:

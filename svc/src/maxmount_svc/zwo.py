@@ -50,7 +50,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import focusmetric, slitless, specrec
+from . import calib, darks, focusmetric, slitless, specrec
 from .camera import CameraError, Shot
 from .roitrack import RoiTracker, measure
 from .ser import SerWriter
@@ -314,7 +314,7 @@ def _csv_row(i: int, t_ns: int, meta: tuple) -> str:
 
 
 # -- shared base: settings, ROI, video thread ------------------------------------------------
-class _ZwoBase:
+class _ZwoBase(calib.Calibrated):
     storage = ("pi",)
     bulb_supported = False
     records_video = True
@@ -369,6 +369,11 @@ class _ZwoBase:
         self._spec_rec: specrec.SpecRecorder | None = None  # an integration being recorded
         self._spec_roi: str | None = None        # the ROI to go back to after darks / flats
         self.filter_kind = ""                    # what the wheel has in the beam (the simulator darkens for "dark")
+        self.filter_name = ""                    # ... and its name (flats are per filter)
+        # Calibration (calib.py): the libraries are set by the service; previews and captures'
+        # previews get the dark subtracted (Dark on) and the filter's flat divided (Flat on).
+        self.v["dark"] = "on"
+        self.v["flat"] = "on"
 
     # ROI in binned pixels, centred, with the SDK's alignment (width % 8, height % 2, even origin).
     def roi(self) -> tuple[int, int, int, int]:
@@ -385,6 +390,38 @@ class _ZwoBase:
             y = int(round((self._center[1] / b - (h - 1) / 2) / 2)) * 2
             x, y = min(max(x, 0), (fw - w) // 2 * 2), min(max(y, 0), (fh - h) // 2 * 2)
         return x, y, w, h
+
+    # -- calibration hooks (calib.Calibrated) -----------------------------------------------------
+    @property
+    def bin(self) -> int:
+        return int(self.v["bin"])
+
+    @property
+    def bayer(self) -> str:
+        return "RGGB" if self.color else ""
+
+    @property
+    def offset(self) -> int | None:
+        return int(self.v["offset"])
+
+    def cal_format(self) -> str:
+        return self.v["image_type"]
+
+    def cal_gain_db(self) -> float:
+        return float(self.v["gain"]) / 10  # the SDK's gain counts 0.1 dB
+
+    def frame_size(self) -> tuple[int, int]:
+        return self.roi()[2:]
+
+    def dark_key(self) -> str:
+        return darks.dark_key(self.v["image_type"], self.bin, self.v["roi"], self.v["exposure_ms"], self.cal_gain_db()) + f"_o{self.offset}"
+
+    def flat_key(self) -> str:
+        return self.filter_name
+
+    def dark_status(self) -> tuple[bool, str]:
+        """(taking darks now, the dark's and the flat's lines for the GUI)."""
+        return False, self.cal_note()
 
     def roi_center(self) -> tuple[float, float]:
         """The ROI's centre in unbinned sensor pixels."""
@@ -418,9 +455,17 @@ class _ZwoBase:
             num("target_temp_c", "Target", "°C"),
         ] if self.has_cooler else []) + ([
             {"name": "anti_dew", "label": "Anti-dew", "value": self.v["anti_dew"], "choices": ["off", "on"]},
-        ] if self.has_anti_dew else [])
+        ] if self.has_anti_dew else []) + [
+            {"name": "dark", "label": "Dark", "value": self.v["dark"], "choices": ["on", "off"]},
+            {"name": "flat", "label": "Flat", "value": self.v["flat"], "choices": ["on", "off"]},
+        ]
 
     def set(self, name: str, value: str) -> None:
+        if name in ("dark", "flat"):
+            if value not in ("on", "off"):
+                raise CameraError(f"{name}: '{value}' not offered (on, off)")
+            self.v[name] = value
+            return
         if name in self.limits:
             try:
                 x = float(value)
@@ -554,7 +599,7 @@ class _ZwoBase:
                 pass
 
     def set_filter(self, name: str, kind: str) -> None:
-        self.filter_kind = kind
+        self.filter_kind, self.filter_name = kind, name
 
     def _spectrum_frame(self, frame: np.ndarray, info: dict, t_mid_ns: int) -> None:
         """Video thread, spectrum mode: extract this frame's spectrum and stack it."""
@@ -917,7 +962,12 @@ class _ZwoBase:
             raise CameraError("live view is off")
         frame, _t, _s = self._latest_copy(timeout_s=max(2.0, self.v["exposure_ms"] / 1000 * 2 + 1))
         self.preview_info = self._copied_info
-        return self._display(frame), self.full_scale()
+        return self._display(self.calibrate(frame, self._origin_of(self._copied_info))), self.full_scale()
+
+    def _origin_of(self, info: dict):
+        """A frame's ROI origin (binned px) from its info, or None (centred)."""
+        r = info.get("roi") if info else None
+        return (int(r[0]), int(r[1])) if r and r[0] is not None else None
 
     def capture(self, bulb_s: float, abort: threading.Event, download_raw: bool) -> Shot:
         """One frame at full bit depth, as FITS: the next video frame while streaming, else a
@@ -950,9 +1000,13 @@ class _ZwoBase:
             hdr["CCD-TEMP"] = round(self._temperature, 1)
         if self.color and frame.ndim == 2:
             hdr.update({"BAYERPAT": "RGGB", "XBAYROFF": 0, "YBAYROFF": 0})
+        if self.filter_name:
+            hdr["FILTER"] = self.filter_name
+        hdr.update(self.calib_headers())  # the file stays raw; the dark and flat the preview has applied
         name = f"{self.v['image_type']}_{w}x{h}_{self.v['exposure_ms']:g}ms.fits"
         bits = 8 if frame.dtype == np.uint8 else 16
-        return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self._display(frame), full_scale=self.full_scale(),
+        shown = self.calibrate(frame, (x, y))
+        return Shot(files=[(name, fits_bytes(frame, hdr))], preview_array=self._display(shown), full_scale=self.full_scale(),
                     gain=float(self.v["gain"]), bit_depth=bits, note=note)
 
     # Implemented by the backends.

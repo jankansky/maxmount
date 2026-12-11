@@ -38,7 +38,7 @@ from pathlib import Path
 import erfa
 import numpy as np
 
-from . import astro, boresight, darkmodel, darks, flats, gvsp, kinematics, platesolve, pointfit, skycat, wfphot
+from . import astro, boresight, calib, darkmodel, darks, flats, gvsp, kinematics, platesolve, pointfit, skycat, wfphot
 from .camera import CameraError, CameraService, Shot
 from .zwo import Recorder
 from .closedloop import CameraGeometry
@@ -228,7 +228,7 @@ def render_dark(cfg: WidefieldSettings, exposure_s: float, gain_db: float, rng: 
 
 
 # -- backends -----------------------------------------------------------------------------------
-class _WidefieldBase:
+class _WidefieldBase(calib.Calibrated):
     storage = ("pi",)
     bulb_supported = False
     records_video = True
@@ -421,132 +421,6 @@ class _WidefieldBase:
     def offset(self) -> int | None:
         """The black level (ZWO), part of every dark's key; None for a camera without one."""
         return int(self.v["offset"]) if "offset" in self.v else None
-
-    def _master(self):
-        """The master dark matching the current settings: (dark, median, header) or None."""
-        if self.dark_lib is None:
-            return None
-        m = self.dark_lib.get(self.dark_key())
-        if m is None or m[0].shape != self.frame_size()[::-1]:
-            return None
-        return m
-
-    def dark_model(self) -> darkmodel.DarkModel | None:
-        """The fitted dark model for this offset, or None."""
-        if self.dark_lib is None:
-            return None
-        p = darkmodel.model_path(self.dark_lib.dir, self.offset)
-        try:
-            mt = p.stat().st_mtime
-        except OSError:
-            self._model = (0.0, None)
-            return None
-        if mt != self._model[0]:
-            try:
-                m = darkmodel.DarkModel.read(p)
-            except Exception as e:  # noqa: BLE001 - unreadable: no model
-                log.warning("widefield: dark model %s: %s", p, e)
-                m = None
-            if m is not None and m.a.shape != self.sensor[::-1]:
-                m = None
-            self._model, self._model_cache = (mt, m), None
-        return self._model[1]
-
-    def _modelled(self, shape):
-        """The dark model's dark for the current settings and temperature: (dark, median, T)
-        or None. Kept while the settings hold and the temperature moves less than 0.5 C."""
-        m = self.dark_model()
-        if m is None:
-            return None
-        temp = self._temperature if math.isfinite(self._temperature) else m.t0
-        key = (self.v["format"], self.bin, self.v["roi"], self.v["exposure_ms"], self.v["gain"], shape)
-        c = self._model_cache
-        if c is not None and c[0] == key and abs(c[3] - temp) < 0.5:
-            return c[1], c[2], c[3]
-        h, w = shape[:2]
-        sensor_b = (self.sensor[0] // self.bin, self.sensor[1] // self.bin)
-        roi = None if (w, h) == sensor_b else (*darkmodel.roi_origin(self.sensor, self.bin, w, h), w, h)
-        dark = m.predict(self.v["format"], self.bin, roi, self.v["exposure_ms"] / 1000, self.v["gain"], temp)
-        if dark.shape != tuple(shape[:2]):
-            return None
-        med = float(np.median(dark))
-        self._model_cache = (key, dark, med, temp)
-        return dark, med, temp
-
-    def _bad(self, shape) -> np.ndarray | None:
-        """The dark model's unstable pixels (telegraph hot pixels and ones that fill at once:
-        no dark fits them) in a frame of this shape with the current bin and ROI, or None."""
-        m = self.dark_model()
-        if m is None or m.bad is None:
-            return None
-        h, w = shape[:2]
-        key = (id(m), self.bin, h, w)
-        if getattr(self, "_bad_cache", (None,))[0] != key:
-            sensor_b = (self.sensor[0] // self.bin, self.sensor[1] // self.bin)
-            roi = None if (w, h) == sensor_b else (*darkmodel.roi_origin(self.sensor, self.bin, w, h), w, h)
-            b = m.bad_pixels(self.bin, roi)
-            self._bad_cache = (key, b if b is not None and b.shape == (h, w) else None)
-        return self._bad_cache[1]
-
-    def calibrate(self, frame: np.ndarray) -> np.ndarray:
-        """The frame with its dark subtracted (dark on): the matching master, or else the dark
-        model's prediction for these settings and the sensor's temperature; then the model's
-        unstable pixels filled from their (same-colour) neighbours; then divided by the flat
-        (flat on; only with the dark subtracted: a flat divides the light, not the dark)."""
-        if self.v["dark"] != "on":
-            return frame
-        m = self._master()
-        if m is not None and m[0].shape == frame.shape[:2]:
-            out, ped = darks.subtract(frame, m[0], m[1], self.full_scale()), m[1]
-        else:
-            md = self._modelled(frame.shape)
-            if md is None:
-                return frame
-            out, ped = darks.subtract(frame, md[0], md[1], self.full_scale()), md[1]
-        bad = self._bad(frame.shape)
-        if bad is not None:
-            out = darks.fill_bad(out, bad, 2 if self.bayer and self.bin == 1 else 1)
-        if self.v["flat"] == "on":
-            f = self._flat_for(frame.shape)
-            if f is not None:
-                out = flats.apply(out, f, ped, self.full_scale())
-        return out
-
-    def flat(self):
-        """The newest flat: (flat, header, path) or None."""
-        if self.flat_lib is None:
-            return None
-        got = self.flat_lib.latest()
-        if got is None or got[0].shape != self.sensor[::-1]:
-            return None
-        return got
-
-    def signal(self, raw: np.ndarray) -> np.ndarray | None:
-        """The light in a raw frame (float32): (frame - dark) / flat, unstable pixels filled;
-        the flat only with Flat on. None without a dark (master or model)."""
-        md = self._master() or self._modelled(raw.shape)
-        if md is None or md[0].shape != raw.shape[:2]:
-            return None
-        out = raw.astype(np.float32) - md[0]
-        bad = self._bad(raw.shape)
-        if bad is not None:
-            out = darks.fill_bad(out, bad, 2 if self.bayer and self.bin == 1 else 1)
-        if self.v["flat"] == "on" and (f := self._flat_for(raw.shape)) is not None:
-            out /= np.maximum(f, np.float32(0.05))
-        return out
-
-    def _flat_for(self, shape) -> np.ndarray | None:
-        """The newest flat binned and cropped to a frame of this shape (cached)."""
-        got = self.flat()
-        if got is None:
-            return None
-        flat, _hdr, p = got
-        h, w = shape[:2]
-        key = (p, id(flat), self.bin, h, w)
-        c = self._flat_cache
-        if c is None or c[0] != key:
-            self._flat_cache = c = (key, flats.for_frame(flat, self.sensor, self.bin, w, h))
-        return c[1]
 
     def take_darks(self, value: str, lib: darks.DarkLibrary | None = None) -> darks.DarkJob | None:
         """Start (n >= 3) or cancel (0, also a dark sweep) taking n darks at the current
@@ -964,7 +838,7 @@ class _WidefieldBase:
                     self.set("exposure_ms", f"{exp_ms:.6g}")
                 t_start = time.time()
                 frame, _t, _e = self.frame_after(time.time_ns(), calibrated=False)
-                md = self._master() or self._modelled(frame.shape)
+                md = self._dark(frame.shape)
                 if md is None:
                     why = "no dark for the flats"
                     break
@@ -1214,12 +1088,7 @@ class _WidefieldBase:
             hdr["OFFSET"] = self.offset
         if math.isfinite(self._temperature):
             hdr["CCD-TEMP"] = round(self._temperature, 1)
-        if self._master() is not None:  # raw on disk; this master matches it (the preview has it subtracted)
-            hdr["DARKFILE"] = self.dark_lib.path(self.dark_key()).name
-        elif self.dark_model() is not None:  # or the dark model's prediction does
-            hdr["DARKFILE"] = darkmodel.model_path(self.dark_lib.dir, self.offset).name
-        if (fl := self.flat()) is not None:  # the flat the preview is divided by
-            hdr["FLATFILE"] = fl[2].name
+        hdr.update(self.calib_headers())  # raw on disk; the dark and flat the preview has applied
         if self.bin > 1:
             hdr.update(XBINNING=self.bin, YBINNING=self.bin, XPIXSZ=self.pixel_um * self.bin, YPIXSZ=self.pixel_um * self.bin)
         h, w = frame.shape[:2]

@@ -23,6 +23,7 @@ the flat's age, and a new flat is due after changing either.
 from __future__ import annotations
 
 import math
+import re
 import threading
 import time
 from pathlib import Path
@@ -146,14 +147,15 @@ def combine(frames: list[np.ndarray], bayer: str) -> tuple[np.ndarray, dict]:
     return flat, stats
 
 
-def for_frame(flat: np.ndarray, sensor: tuple[int, int], bin_: int, w: int, h: int) -> np.ndarray | None:
+def for_frame(flat: np.ndarray, sensor: tuple[int, int], bin_: int, w: int, h: int, origin=None) -> np.ndarray | None:
     """The full-frame flat as a frame with bin_ and a w x h ROI sees it (the mean of each
-    bin x bin block; the ROI where darkmodel.roi_origin puts it), or None if it does not fit."""
+    bin x bin block; the ROI at origin (binned px), or where darkmodel.roi_origin centres it),
+    or None if it does not fit."""
     f = flat
     if bin_ > 1:
         H, W = f.shape[0] // bin_ * bin_, f.shape[1] // bin_ * bin_
         f = f[:H, :W].reshape(H // bin_, bin_, W // bin_, bin_).mean(axis=(1, 3))
-    x0, y0 = darkmodel.roi_origin(sensor, bin_, w, h)
+    x0, y0 = darkmodel.roi_origin(sensor, bin_, w, h) if origin is None else (int(origin[0]), int(origin[1]))
     if (w, h) == (f.shape[1], f.shape[0]):
         x0 = y0 = 0
     out = f[y0:y0 + h, x0:x0 + w]
@@ -177,20 +179,36 @@ def summary(stats: dict) -> str:
     return f"{stats['n']} frames; corners at {corner} % of the centre; pixel noise {noise * 100:.2f} %"
 
 
+FLAT_NAME = re.compile(r"^flat_(?:(?P<key>.+)_)?(?P<stamp>\d{8}-\d{6})\.fits$")
+
+
+def safe_key(key: str) -> str:
+    """A flat's key (a filter name) as it goes in a file name."""
+    return re.sub(r"[^A-Za-z0-9.+-]+", "-", key).strip("-")
+
+
 class FlatLibrary:
-    """Flats on disk (flat_<UTC>.fits, newest used), cached once read."""
+    """Flats on disk, flat_<UTC>.fits or, keyed (a filter), flat_<key>_<UTC>.fits; the newest
+    for a key is used. Cached once read."""
 
     def __init__(self, directory: str | Path):
         self.dir = Path(directory).expanduser()
         self._lock = threading.Lock()
-        self._cache: tuple | None = None   # (path, mtime, flat, header)
+        self._cache: dict = {}   # key -> (path, mtime, flat, header)
 
-    def files(self) -> list[Path]:
-        return sorted(self.dir.glob("flat_*.fits"))
+    def files(self, key: str = "") -> list[Path]:
+        """The flats for key, oldest first."""
+        want = safe_key(key)
+        out = []
+        for p in self.dir.glob("flat_*.fits"):
+            m = FLAT_NAME.match(p.name)
+            if m and (m["key"] or "") == want:
+                out.append((m["stamp"], p))
+        return [p for _, p in sorted(out)]
 
-    def latest(self):
-        """(flat float32, header, path) of the newest flat, or None."""
-        fs = self.files()
+    def latest(self, key: str = ""):
+        """(flat float32, header, path) of the newest flat for key, or None."""
+        fs = self.files(key)
         if not fs:
             return None
         p = fs[-1]
@@ -199,7 +217,7 @@ class FlatLibrary:
         except OSError:
             return None
         with self._lock:
-            c = self._cache
+            c = self._cache.get(key)
             if c is not None and c[0] == p and c[1] == mt:
                 return c[2], c[3], p
         try:
@@ -208,13 +226,14 @@ class FlatLibrary:
             return None
         flat = np.asarray(data, np.float32)
         with self._lock:
-            self._cache = (p, mt, flat, hdr)
+            self._cache[key] = (p, mt, flat, hdr)
         return flat, hdr, p
 
-    def save(self, flat: np.ndarray, cards: list, t: float | None = None) -> Path:
+    def save(self, flat: np.ndarray, cards: list, t: float | None = None, key: str = "") -> Path:
         self.dir.mkdir(parents=True, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(time.time() if t is None else t))
-        return fitsio.write(self.dir / f"flat_{stamp}.fits", flat.astype(np.float32), cards)
+        k = safe_key(key)
+        return fitsio.write(self.dir / (f"flat_{k}_{stamp}.fits" if k else f"flat_{stamp}.fits"), flat.astype(np.float32), cards)
 
 
 def age_text(hdr: dict, now: float | None = None) -> str:

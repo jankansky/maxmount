@@ -257,6 +257,22 @@ pile up at). The camera keeps that offset; put it in the system config before th
 - Vignetting changes with the lens' f-stop and focus, and dust moves: the status shows the
   flat's age. Take new flats after changing either.
 
+**Calibration on the C8's camera** (`calib.py`, shared with the widefield camera). The
+`mount-svc zwo` camera has Dark and Flat settings and a Dark / Flat status line too, with
+masters and the dark model in `<data_dir>/zwo/darks/` and flats in `<data_dir>/zwo/flats/`,
+one set per filter.
+- **Which dark:**
+  1. a master for exactly these settings;
+  2. else a full-frame master with the same exposure, gain, format and bin, cut to where the
+     frame is (the ROI moves while it tracks);
+  3. else the dark model's prediction.
+- **Gain:** darks are keyed and modelled in dB (the SDK's gain is 0.1 dB steps).
+- **Which flat:** the newest for the filter in the beam (`flat_<filter>_<UTC>.fits`).
+- **Saved frames** stay raw, with `DARKFILE`, `FLATFILE` and `FILTER` in the header.
+- **Not built yet:** taking the 533's darks through the wheel's blank, panel flats and a dark
+  model for its 14-bit ADC (the model's constants assume 12 bits). See the C8 calibration
+  plan in `docs/design.md`.
+
 **Widefield photometry** (`wfphot.py`; Photometry on). Each solve also calibrates the frame
 against Gaia DR3, in G.
 - **Gaia stars.** G, BP and RP to G 15 for the field come from VizieR (only the field's

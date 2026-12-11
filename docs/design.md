@@ -688,11 +688,15 @@ angle and filter (flats only), and date.
 
 ### C8 + ASI533MM Pro calibration plan
 
-*Plan (2026-12-11); nothing built yet.* The widefield camera already has a dark library, a dark
-model, twilight flats and Gaia photometry (`darks.py`, `darkmodel.py`, `flats.py`, `wfphot.py`),
-but they live in its service. The C8's ZWO service records darks and flats only as spectrum
-sessions, and transit quick-look applies no calibration. Step one is to move the library, the
-dark model and flats into code both camera services share.
+*Plan (2026-12-11).* The widefield camera already had a dark library, a dark model, twilight
+flats and Gaia photometry (`darks.py`, `darkmodel.py`, `flats.py`, `wfphot.py`), but they lived
+in its service.
+- **Built (step one):** `calib.py`, shared by both camera services. It chooses the dark (exact
+  master, else a full-frame master cut to the moving ROI, else the dark model) and the
+  filter's flat, and applies them.
+- **The C8 camera** has Dark and Flat settings, a status line, and `DARKFILE` / `FLATFILE` /
+  `FILTER` in saved headers.
+- **Not yet:** the steps below, and calibration in transit quick-look.
 
 **Darks at a fixed −10 °C.**
 - **Taken through the filter wheel's opaque blank,** so they run unattended with no cap on the C8.
