@@ -99,3 +99,33 @@ def test_refuses_a_clipped_bias_and_other_offsets(tmp_path):
         darkmodel.fit(darkmodel.scan(d), offset=50)
     with pytest.raises(ValueError, match="offset 60"):
         darkmodel.fit(darkmodel.scan(d), offset=60)
+
+
+def test_erratic_hot_pixels_and_the_exposure_step(tmp_path):
+    """As the ASI224MC: real exposures sit a step above the bias frames, and a few of the
+    strongest hot pixels are erratic (3x at 5 dB). The gain curve follows the many steady ones;
+    the step is fitted."""
+    a, s, D = sensor()
+    D.ravel()[np.argsort(D.ravel())[-90:-20]] = np.linspace(200, 900, 70)  # more steady hot pixels
+    erratic = np.argsort(D.ravel())[-6:]
+    step = 8.0  # RAW16 (0.5 counts in 12 bits)
+    rng = np.random.default_rng(5)
+    d = tmp_path / "sweeps/20261210"
+    d.mkdir(parents=True)
+    for g in K_TRUE:
+        for t in (0.000032, 1, 4, 10, 30):
+            n = 20 if t < 0.01 else 8
+            m = master((a, s, D), g, t, T0, n, rng) + (step if t > 0.01 else 0)
+            if g == 5:
+                m.ravel()[erratic] = np.minimum(m.ravel()[erratic] + 2 * K_TRUE[g] * t * D.ravel()[erratic], 60000)
+            key = darks.dark_key("RAW16", 1, "full", t * 1000, g) + "_o50"
+            fitsio.write(d / f"dark_{key}.fits", m.astype(np.float32), [("CCD-TEMP", T0), ("NCOMBINE", n), ("OFFSET", 50)])
+    model = darkmodel.fit(darkmodel.scan(tmp_path / "sweeps"), offset=50)
+    for g, k in K_TRUE.items():
+        assert model.kgain(g) == pytest.approx(k, rel=0.02), g
+    assert model.e is not None and np.median(model.e) == pytest.approx(step, abs=1.0)
+    pred = model.full_frame(7, 10, T0)
+    steady = np.ones(D.size, bool)
+    steady[erratic] = False
+    want = (a + K_TRUE[10] * s + K_TRUE[10] * 7 * D + step).ravel()
+    assert np.median(np.abs(pred.ravel() - want)[steady]) < 15

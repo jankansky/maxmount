@@ -5,13 +5,15 @@ offset, on as many nights (temperatures) as there are.
 
 Each pixel p of the full-resolution RAW16 frame is modelled as
 
-    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t 2^((T - T0) / Td) D(p)
+    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t 2^((T - T0) / Td) D(p) + [t > BIAS_MAX_S] e(p)
 
 - a: the bias pattern added after the amplifier (the same at every gain);
 - s: the bias pattern ahead of it, which the gain scales;
 - D: the dark signal per second at 0 dB and T0 (dark current, hot pixels, amplifier glow);
+- e: a step between the shortest exposures (bias frames) and real ones: the ASI224MC's frames
+  of 1 s and more sit ~0.6 counts (12-bit) above its 32 us ones at 0 dB, ~0 from 10 dB;
 - k(g): the conversion gain relative to 0 dB, measured from the hot pixels at each gain the
-  sweeps cover, log-interpolated between them (the camera's dB, 10^(g/20), beyond them);
+  sweeps cover (the median ratio of their dark slopes: a few hot pixels are erratic), log-interpolated between them (the camera's dB, 10^(g/20), beyond them);
 - Td: the temperature over which the dark signal doubles, fitted when the masters span
   MIN_SPAN_C (DOUBLING_C otherwise).
 
@@ -50,6 +52,8 @@ FLOOR_FRACTION = 0.001    # ... with more pixels than this at its minimum clips 
 KEY = re.compile(r"dark_(?P<fmt>RAW16|RAW8|MONO16|MONO8)_bin(?P<bin>\d)_(?P<roi>\d+x\d+|full)_(?P<ms>[\d.]+)ms_(?P<db>[\d.]+)dB"
                  r"(?:_o(?P<off>\d+))?\.fits$")
 CHUNK = 131072            # pixels per block of the full fit
+BIAS_MAX_S = 0.01         # exposures this short are bias frames (no step e)
+SIGNIFICANT = 20          # a hot pixel measures the gain when its slope is this many sigma clear
 
 
 @dataclass
@@ -146,6 +150,7 @@ class DarkModel:
     fitted_utc: str = ""
     report: str = ""        # validate()'s summary
     extra: dict = field(default_factory=dict)
+    e: np.ndarray | None = None  # the step for exposures over BIAS_MAX_S (None: none)
 
     def kgain(self, g: float) -> float:
         return _kgain(self.gains, self.k, g)
@@ -156,7 +161,8 @@ class DarkModel:
     def full_frame(self, t: float, gain: float, temp: float) -> np.ndarray:
         """The RAW16 full-frame prediction (float32)."""
         k = self.kgain(gain)
-        return self.a + np.float32(k) * self.s + np.float32(k * t * self.temp_factor(temp)) * self.D
+        f = self.a + np.float32(k) * self.s + np.float32(k * t * self.temp_factor(temp)) * self.D
+        return f + self.e if self.e is not None and t > BIAS_MAX_S else f
 
     def predict(self, fmt: str, bin_: int, roi, t: float, gain: float, temp: float) -> np.ndarray:
         """The dark for these settings in the frame's own units (float32); roi as transform()."""
@@ -174,6 +180,7 @@ class DarkModel:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.stem + ".tmp.npz")
         np.savez(tmp, a=self.a, s=self.s, D=self.D, gains=self.gains, k=self.k,
+                 **({} if self.e is None else {"e": self.e}),
                  meta=np.array([self.t0, self.td, float(self.td_fitted), -1 if self.offset is None else self.offset,
                                 self.n_masters, *self.temp_range]),
                  text=np.array([self.bin_mode, self.fitted_utc, self.report]))
@@ -186,7 +193,7 @@ class DarkModel:
             t0, td, fitted, off, n, tlo, thi = (float(x) for x in z["meta"])
             bin_mode, when, report = (str(x) for x in z["text"])
             return cls(z["a"], z["s"], z["D"], z["gains"], z["k"], t0, td, bool(fitted), None if off < 0 else int(off),
-                       bin_mode, int(n), (tlo, thi), when, report)
+                       bin_mode, int(n), (tlo, thi), when, report, e=z["e"] if "e" in z.files else None)
 
 
 def model_path(directory: str | Path, offset: int | None) -> Path:
@@ -211,6 +218,8 @@ class _Sample:
         self.idx = np.unique(np.concatenate([hot, rnd]))
         self.hot = np.isin(self.idx, hot)
         self.y = np.stack([m.data().ravel()[self.idx] for m in ms]).astype(np.float64)  # (masters, pixels)
+        # the step e: only with both bias frames and real exposures (else it is the bias)
+        self.step = any(m.t <= BIAS_MAX_S for m in ms) and any(m.t > BIAS_MAX_S for m in ms)
 
 
 def _x(m: Master, t0: float, td: float) -> float:
@@ -218,14 +227,19 @@ def _x(m: Master, t0: float, td: float) -> float:
 
 
 def _gain_curve(S: _Sample, t0: float, td: float):
-    """k(g) relative to 0 dB: the hot pixels' dark slopes at each gain against those at the
-    lowest gain (a least-squares ratio), each pixel's slope from its unclipped exposures at that
-    gain (two or more)."""
+    """k(g) relative to 0 dB: the median ratio of the hot pixels' dark slopes at each gain to
+    those at the lowest gain, each pixel's slope from its unclipped exposures over BIAS_MAX_S at
+    that gain (all exposures if fewer than two are). Only pixels whose slope at the lowest gain
+    stands SIGNIFICANT times the ordinary pixels' scatter above theirs count, and of many, the
+    stronger half. A median: some hot pixels are erratic (a least-squares ratio followed the
+    strongest few: 3.4 for 1.7 at 5 dB on the ASI224MC)."""
     slopes = {}
     for g in sorted({m.gain for m in S.ms}):
-        rows = [i for i, m in enumerate(S.ms) if m.gain == g]
+        rows = [i for i, m in enumerate(S.ms) if m.gain == g and m.t > BIAS_MAX_S]
+        if len(rows) < 2:
+            rows = [i for i, m in enumerate(S.ms) if m.gain == g]
         x = np.array([_x(S.ms[i], t0, td) for i in rows])[:, None]
-        y = S.y[rows][:, S.hot]
+        y = S.y[rows]
         w = (y < CLIP).astype(np.float64)
         nw = w.sum(0)
         ok = nw >= 2
@@ -235,50 +249,55 @@ def _gain_curve(S: _Sample, t0: float, td: float):
             sxx = (w * (x - xm) ** 2).sum(0)
             ok &= sxx > 1e-12 * np.maximum(xm, 1) ** 2
             slopes[g] = (np.where(ok, (w * (x - xm) * (y - ym)).sum(0) / np.where(ok, sxx, 1), 0.0), ok)
-    gains = np.array([g for g in sorted(slopes) if slopes[g][1].any()])
+    gains = np.array([g for g in sorted(slopes) if (slopes[g][1] & S.hot).any()])
     if gains.size == 0:
         raise ValueError("no gain has unclipped hot pixels at two exposures")
     ref, ok0 = slopes[gains[0]]
+    cold = ok0 & ~S.hot
+    base = float(np.median(ref[cold])) if cold.any() else 0.0
+    spread = 1.4826 * float(np.median(np.abs(ref[cold] - base))) if cold.any() else 0.0
+    strong = S.hot & ok0 & (ref > base + SIGNIFICANT * spread) & (ref > 0)
     k = []
     for g in gains:
         sl, ok = slopes[g]
-        use = ok & ok0 & (ref > 0)
-        # least squares through the origin: the strongest pixels count most, flat ones little
-        den = float((ref[use] ** 2).sum())
-        k.append(float((sl[use] * ref[use]).sum()) / den if use.sum() >= 3 and den > 0 else 10 ** ((g - gains[0]) / 20))
+        use = strong & ok
+        if use.sum() >= 6:
+            use &= ref >= np.median(ref[use])
+        k.append(float(np.median(sl[use] / ref[use])) if use.sum() >= 1 else 10 ** ((g - gains[0]) / 20))
     return gains, np.array(k) * 10 ** (gains[0] / 20)
 
 
 def _solve(rows: list[tuple[np.ndarray, np.ndarray, float]]):
-    """Per-pixel weighted least squares for (a, s, D): rows of (design vector, y, weight)
+    """Per-pixel weighted least squares for (a, s, D[, e]): rows of (design vector, y, weight)
     with y one master's values; weight 0 where y clips."""
-    n = rows[0][1].size
-    A = np.zeros((n, 3, 3))
-    r = np.zeros((n, 3))
+    n, q = rows[0][1].size, len(rows[0][0])
+    A = np.zeros((n, q, q))
+    r = np.zeros((n, q))
     for v, y, w in rows:
         wy = w * (y < CLIP)
         A += wy[:, None, None] * np.outer(v, v)[None]
         r += (wy * y)[:, None] * v[None]
-    A += np.eye(3)[None] * 1e-9 * (A.trace(axis1=1, axis2=2)[:, None, None] + 1)
+    A += np.eye(q)[None] * 1e-9 * (A.trace(axis1=1, axis2=2)[:, None, None] + 1)
     return np.linalg.solve(A, r[..., None])[..., 0]
 
 
-def _design(m: Master, kf, t0: float, td: float):
+def _design(m: Master, kf, t0: float, td: float, step: bool = True):
     k = kf(m.gain)
-    return np.array([1.0, k, k * _x(m, t0, td)]), m.n / k ** 2
+    v = [1.0, k, k * _x(m, t0, td)] + ([1.0 if m.t > BIAS_MAX_S else 0.0] if step else [])
+    return np.array(v), m.n / k ** 2
 
 
 def _sample_fit(S: _Sample, kf, t0, td, use: np.ndarray):
     rows = []
     for i, m in enumerate(S.ms):
         if use[i]:
-            v, w = _design(m, kf, t0, td)
+            v, w = _design(m, kf, t0, td, S.step)
             rows.append((v, S.y[i], w))
     return _solve(rows)
 
 
 def _sample_resid(S: _Sample, kf, t0, td, sol, i):
-    v, _ = _design(S.ms[i], kf, t0, td)
+    v, _ = _design(S.ms[i], kf, t0, td, S.step)
     return S.y[i] - sol @ v
 
 
@@ -330,18 +349,21 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
 
     # The full fit, a block of pixels at a time; each block reads every master once.
     npx = shape[0] * shape[1]
-    a, s, D = (np.empty(npx, np.float32) for _ in range(3))
-    designs = [_design(m, kf, t0, td) for m in ms]
+    q = 4 if S.step else 3
+    cols = [np.zeros(npx, np.float32) for _ in range(q)]
+    designs = [_design(m, kf, t0, td, S.step) for m in ms]
     block = CHUNK * 2  # memory: masters x block x 4 bytes (28 masters: 29 MB)
     for lo in range(0, npx, block):
         hi = min(npx, lo + block)
         ys = [m.data().ravel()[lo:hi].copy() for m in ms]
         for c in range(0, hi - lo, CHUNK):
             sol = _solve([(v, y[c:c + CHUNK], w) for (v, w), y in zip(designs, ys)])
-            a[lo + c:lo + c + len(sol)], s[lo + c:lo + c + len(sol)], D[lo + c:lo + c + len(sol)] = sol.T
-    model = DarkModel(a.reshape(shape), s.reshape(shape), D.reshape(shape), gains, k, t0, td, td_fitted, offset,
+            for col, x in zip(cols, sol.T):
+                col[lo + c:lo + c + len(sol)] = x
+    a, s, D, *e = (c.reshape(shape) for c in cols)
+    model = DarkModel(a, s, D, gains, k, t0, td, td_fitted, offset,
                       n_masters=len(ms), temp_range=(float(temps.min()), float(temps.max())) if temps.size else (t0, t0),
-                      fitted_utc=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()))
+                      fitted_utc=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), e=e[0] if e else None)
     model.bin_mode = _pick_bin_mode(model, [m for m in masters if m.offset == offset and not m.full and m.bin > 1])
     if validate_model:
         model.report, model.extra["validation"] = validate(model, S, kf)
@@ -385,7 +407,7 @@ def validate(model: DarkModel, S: _Sample, kf) -> tuple[str, list[dict]]:
         sol = _sample_fit(S, kf, model.t0, model.td, use)
         r = _sample_resid(S, kf, model.t0, model.td, sol, i)
         ok = S.y[i] < CLIP
-        sig = S.y[i] - sol @ np.array([1.0, kf(m.gain), 0.0])  # the dark signal above bias
+        sig = S.y[i] - sol @ np.array([1.0, kf(m.gain), 0.0] + ([float(m.t > BIAS_MAX_S)] if S.step else []))  # dark signal
         hot = S.hot & ok
         cold = ok & ~S.hot
         r_in = _sample_resid(S, kf, model.t0, model.td, sol_all, i)
