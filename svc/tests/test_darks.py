@@ -138,3 +138,14 @@ def test_widefield_sim_find_offset():
     assert cam.v["exposure_ms"] == 1500.0 and cam.v["gain"] == 4.0 and not cam.capped
     with pytest.raises(widefield.CameraError):
         widefield.WidefieldSimBackend(cfg, None).set("find_offset", "start")  # no offset setting
+
+
+def test_fill_bad_keeps_the_mosaic_colour():
+    f = np.zeros((8, 8), np.uint16)
+    f[0::2, 0::2], f[0::2, 1::2], f[1::2, 0::2], f[1::2, 1::2] = 100, 200, 300, 400  # RGGB-like
+    f[4, 4] = 9000
+    bad = np.zeros_like(f, bool)
+    bad[4, 4] = True
+    out = darks.fill_bad(f, bad, step=2)
+    assert out[4, 4] == 100 and out.dtype == f.dtype and f[4, 4] == 9000
+    assert darks.fill_bad(f, np.zeros_like(bad)) is f

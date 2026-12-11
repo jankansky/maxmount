@@ -194,14 +194,21 @@ the dark. Dark sweep (about 30 minutes) takes full-frame masters over gain (0–
 exposure (shortest to 30 s), plus a bin-2 one, into `<data_dir>/widefield/darks/sweeps/<UTC>/`,
 then fits every sweep at this offset:
 
-    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t 2^((T − T0)/Td) D(p) + [t > 10 ms] e(p)
+    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t (2^((T − T0)/Td(p)) D(p) + G(p)) + [t > 10 ms] e(p)
 
-- per pixel: a bias pattern after the amplifier, one before it (scaled by gain), the dark
-  signal (hot pixels, glow) and a step between bias frames and real exposures (the ASI224MC's
-  1 s+ frames sit ~0.5 counts above its 32 µs ones at 0 dB);
+- per pixel: a bias pattern after the amplifier, one before it (scaled by gain), the thermal
+  dark signal D (dark current, hot pixels), dark signal that does not cool away G (glow,
+  readout: ~40 % of the ASI224MC's typical pixel at 28 °C) and a step e between bias frames
+  and real exposures (~0.5 counts at 0 dB);
 - k(g), the conversion gain, is the median ratio of the hot pixels' dark slopes (some hot
-  pixels are erratic); Td, the doubling temperature, is fitted once the sweeps span 4 °C
-  (6 °C assumed until then);
+  pixels are erratic);
+- Td, the doubling temperature, comes from temperature series (one setting at three or more
+  temperatures, e.g. frames taken while the camera cools), for four classes of pixel by thermal
+  strength (ASI224MC: ~5 °C for ordinary pixels to ~7 °C for the hottest); G needs such series
+  too. Without them Td is fitted from sweeps spanning 4 °C, or assumed 6 °C;
+- pixels that saturate are left out of their fit (also full well below the ADC's top); pixels
+  no dark fits (telegraph hot pixels, ones full within a second) are marked unstable and
+  filled from their same-colour neighbours after the dark is subtracted;
 - bin, ROI and RAW8 are derived from the full frame.
 
 Sweeps on nights of different temperature add up. The fit leaves each master out in turn and

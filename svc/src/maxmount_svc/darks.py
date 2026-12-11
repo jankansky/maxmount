@@ -60,6 +60,29 @@ def subtract(frame: np.ndarray, dark: np.ndarray, pedestal: float, full_scale: f
     return np.clip(np.rint(out), 0, full_scale).astype(frame.dtype)
 
 
+def fill_bad(frame: np.ndarray, bad: np.ndarray, step: int = 1) -> np.ndarray:
+    """frame with its bad pixels (bool mask) replaced by the median of their good neighbours
+    step pixels away (left, right, up, down; step 2 keeps a Bayer mosaic's colour). A pixel
+    with no good neighbour stays as it is."""
+    ys, xs = np.nonzero(bad)
+    if ys.size == 0:
+        return frame
+    h, w = frame.shape[:2]
+    vals = np.full((4, ys.size), np.nan, np.float32)
+    for k, (dy, dx) in enumerate(((0, -step), (0, step), (-step, 0), (step, 0))):
+        y, x = ys + dy, xs + dx
+        inside = (y >= 0) & (y < h) & (x >= 0) & (x < w)
+        yy, xx = np.clip(y, 0, h - 1), np.clip(x, 0, w - 1)
+        good = inside & ~bad[yy, xx]
+        vals[k, good] = frame[yy[good], xx[good]]
+    have = np.isfinite(vals).any(0)
+    out = frame.copy()
+    with np.errstate(all="ignore"):
+        med = np.nanmedian(vals[:, have], axis=0)
+    out[ys[have], xs[have]] = np.rint(med).astype(frame.dtype) if np.issubdtype(frame.dtype, np.integer) else med
+    return out
+
+
 class DarkLibrary:
     """Master darks on disk (directory), cached in memory once read."""
 

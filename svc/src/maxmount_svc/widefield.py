@@ -433,18 +433,39 @@ class _WidefieldBase:
         self._model_cache = (key, dark, med, temp)
         return dark, med, temp
 
+    def _bad(self, shape) -> np.ndarray | None:
+        """The dark model's unstable pixels (telegraph hot pixels and ones that fill at once:
+        no dark fits them) in a frame of this shape with the current bin and ROI, or None."""
+        m = self.dark_model()
+        if m is None or m.bad is None:
+            return None
+        h, w = shape[:2]
+        key = (id(m), self.bin, h, w)
+        if getattr(self, "_bad_cache", (None,))[0] != key:
+            sensor_b = (self.sensor[0] // self.bin, self.sensor[1] // self.bin)
+            roi = None if (w, h) == sensor_b else (*darkmodel.roi_origin(self.sensor, self.bin, w, h), w, h)
+            b = m.bad_pixels(self.bin, roi)
+            self._bad_cache = (key, b if b is not None and b.shape == (h, w) else None)
+        return self._bad_cache[1]
+
     def calibrate(self, frame: np.ndarray) -> np.ndarray:
         """The frame with its dark subtracted (dark on): the matching master, or else the dark
-        model's prediction for these settings and the sensor's temperature."""
+        model's prediction for these settings and the sensor's temperature; then the model's
+        unstable pixels filled from their (same-colour) neighbours."""
         if self.v["dark"] != "on":
             return frame
         m = self._master()
         if m is not None and m[0].shape == frame.shape[:2]:
-            return darks.subtract(frame, m[0], m[1], self.full_scale())
-        md = self._modelled(frame.shape)
-        if md is None:
-            return frame
-        return darks.subtract(frame, md[0], md[1], self.full_scale())
+            out = darks.subtract(frame, m[0], m[1], self.full_scale())
+        else:
+            md = self._modelled(frame.shape)
+            if md is None:
+                return frame
+            out = darks.subtract(frame, md[0], md[1], self.full_scale())
+        bad = self._bad(frame.shape)
+        if bad is not None:
+            out = darks.fill_bad(out, bad, 2 if self.bayer and self.bin == 1 else 1)
+        return out
 
     def take_darks(self, value: str, lib: darks.DarkLibrary | None = None) -> darks.DarkJob | None:
         """Start (n >= 3) or cancel (0, also a dark sweep) taking n darks at the current

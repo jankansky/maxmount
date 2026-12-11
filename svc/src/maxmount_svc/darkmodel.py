@@ -5,17 +5,24 @@ offset, on as many nights (temperatures) as there are.
 
 Each pixel p of the full-resolution RAW16 frame is modelled as
 
-    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t 2^((T - T0) / Td) D(p) + [t > BIAS_MAX_S] e(p)
+    dark(p; g, t, T) = a(p) + k(g) s(p) + k(g) t (2^((T - T0) / Td) D(p) + G(p)) + [t > BIAS_MAX_S] e(p)
 
 - a: the bias pattern added after the amplifier (the same at every gain);
 - s: the bias pattern ahead of it, which the gain scales;
-- D: the dark signal per second at 0 dB and T0 (dark current, hot pixels, amplifier glow);
+- D: the thermal dark signal per second at 0 dB and T0 (dark current, hot pixels);
+- G: the dark signal per second that does not depend on temperature (amplifier glow, the
+  readout electronics): the ASI224MC cooling from 24 to 11 C kept ~4 counts per 10 s at 20 dB
+  in every pixel while the rest halved every ~6.5 C. Fitted (with Td) when the exposures span
+  MIN_SPAN_C at three or more temperatures (cool-down series give many); until then it is
+  part of D;
 - e: a step between the shortest exposures (bias frames) and real ones: the ASI224MC's frames
   of 1 s and more sit ~0.6 counts (12-bit) above its 32 us ones at 0 dB, ~0 from 10 dB;
 - k(g): the conversion gain relative to 0 dB, measured from the hot pixels at each gain the
   sweeps cover (the median ratio of their dark slopes: a few hot pixels are erratic), log-interpolated between them (the camera's dB, 10^(g/20), beyond them);
-- Td: the temperature over which the dark signal doubles, fitted when the masters span
-  MIN_SPAN_C (DOUBLING_C otherwise).
+- Td: the temperature over which the thermal dark signal doubles, fitted when the masters span
+  MIN_SPAN_C (DOUBLING_C otherwise). With temperature series (below) it is fitted for each of
+  TD_CLASSES classes of pixel by thermal strength: on the ASI224MC ordinary pixels double
+  every ~5 C, hot ones every ~7 C.
 
 The per-pixel terms come from one weighted least-squares fit over every master, which averages
 their noise down. A pixel that clips in a master leaves that master out of its own fit. The fit
@@ -54,6 +61,9 @@ KEY = re.compile(r"dark_(?P<fmt>RAW16|RAW8|MONO16|MONO8)_bin(?P<bin>\d)_(?P<roi>
 CHUNK = 131072            # pixels per block of the full fit
 BIAS_MAX_S = 0.01         # exposures this short are bias frames (no step e)
 SIGNIFICANT = 20          # a hot pixel measures the gain when its slope is this many sigma clear
+RIDGE = 1e-3             # the weak pull of e and G toward 0 (relative to their own weight)
+TD_CLASSES = (90.0, 99.0, 99.9)  # percentiles of the thermal signal D: the classes with their own Td
+UNSTABLE = 5.0            # a pixel whose fit residual is this many times the masters' noise (rms) is unstable
 
 
 @dataclass
@@ -151,28 +161,55 @@ class DarkModel:
     report: str = ""        # validate()'s summary
     extra: dict = field(default_factory=dict)
     e: np.ndarray | None = None  # the step for exposures over BIAS_MAX_S (None: none)
+    G: np.ndarray | None = None  # dark signal per second at 0 dB that does not depend on temperature (None: none)
+    td_vals: np.ndarray | None = None  # Td of each class of pixel (None: td for all)
+    td_cls: np.ndarray | None = None   # each pixel's class (uint8), indexing td_vals
+    bad: np.ndarray | None = None      # unstable pixels (bool): telegraph hot pixels, ones that fill at once
 
     def kgain(self, g: float) -> float:
         return _kgain(self.gains, self.k, g)
 
-    def temp_factor(self, temp: float) -> float:
-        return 1.0 if not math.isfinite(temp) else 2 ** ((temp - self.t0) / self.td)
+    def temp_factor(self, temp: float):
+        """2^((T - t0) / Td): a number, or per pixel (float32) with classes of Td."""
+        if not math.isfinite(temp):
+            return 1.0
+        if self.td_cls is None:
+            return 2 ** ((temp - self.t0) / self.td)
+        return (2 ** ((temp - self.t0) / np.asarray(self.td_vals, np.float64))).astype(np.float32)[self.td_cls]
 
     def full_frame(self, t: float, gain: float, temp: float) -> np.ndarray:
         """The RAW16 full-frame prediction (float32)."""
         k = self.kgain(gain)
-        f = self.a + np.float32(k) * self.s + np.float32(k * t * self.temp_factor(temp)) * self.D
-        return f + self.e if self.e is not None and t > BIAS_MAX_S else f
+        fac = self.temp_factor(temp)
+        f = self.a + np.float32(k) * self.s + (np.float32(k * t) * fac if isinstance(fac, np.ndarray) else np.float32(k * t * fac)) * self.D
+        if self.G is not None:
+            f = f + np.float32(k * t) * self.G
+        if self.e is not None and t > BIAS_MAX_S:
+            f = f + self.e
+        return np.minimum(f, np.float32(65535))
 
     def predict(self, fmt: str, bin_: int, roi, t: float, gain: float, temp: float) -> np.ndarray:
         """The dark for these settings in the frame's own units (float32); roi as transform()."""
         return transform(self.full_frame(t, gain, temp), bin_, roi, fmt, self.bin_mode)
 
+    def bad_pixels(self, bin_: int, roi) -> np.ndarray | None:
+        """The unstable pixels in a frame with these settings (a binned pixel is unstable when
+        any of its pixels is), or None."""
+        if self.bad is None:
+            return None
+        return transform(self.bad.astype(np.float32), bin_, roi, "RAW16", "sum") > 0
+
     def describe(self) -> str:
         lo, hi = self.temp_range
         td = f"doubling every {self.td:.1f} °C" + ("" if self.td_fitted else " (assumed: sweeps span too little temperature)")
+        if self.td_vals is not None:
+            td = "doubling every " + " / ".join(f"{x:.1f}" for x in self.td_vals) + " °C (ordinary pixels … the hottest)"
+        if self.G is not None:  # the typical pixel's share of dark signal that stays when it cools
+            tot = float(np.median(self.D + self.G))
+            td += f", {100 * float(np.median(self.G)) / tot:.0f} % of the typical pixel's dark at {self.t0:.0f} °C not thermal" if tot > 0 else ""
+        bad = "" if self.bad is None else f", {int(self.bad.sum())} unstable pixels"
         return (f"dark model from {self.n_masters} masters, {lo:.1f} to {hi:.1f} °C, gains {self.gains.min():g}–{self.gains.max():g} dB, "
-                f"{td}")
+                f"{td}{bad}")
 
     # -- persistence ----------------------------------------------------------------------------
     def save(self, path: str | Path) -> Path:
@@ -180,7 +217,9 @@ class DarkModel:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_name(p.stem + ".tmp.npz")
         np.savez(tmp, a=self.a, s=self.s, D=self.D, gains=self.gains, k=self.k,
-                 **({} if self.e is None else {"e": self.e}),
+                 **({} if self.e is None else {"e": self.e}), **({} if self.G is None else {"G": self.G}),
+                 **({} if self.td_cls is None else {"td_vals": self.td_vals, "td_cls": self.td_cls}),
+                 **({} if self.bad is None else {"bad": self.bad}),
                  meta=np.array([self.t0, self.td, float(self.td_fitted), -1 if self.offset is None else self.offset,
                                 self.n_masters, *self.temp_range]),
                  text=np.array([self.bin_mode, self.fitted_utc, self.report]))
@@ -193,7 +232,9 @@ class DarkModel:
             t0, td, fitted, off, n, tlo, thi = (float(x) for x in z["meta"])
             bin_mode, when, report = (str(x) for x in z["text"])
             return cls(z["a"], z["s"], z["D"], z["gains"], z["k"], t0, td, bool(fitted), None if off < 0 else int(off),
-                       bin_mode, int(n), (tlo, thi), when, report, e=z["e"] if "e" in z.files else None)
+                       bin_mode, int(n), (tlo, thi), when, report, e=z["e"] if "e" in z.files else None,
+                       G=z["G"] if "G" in z.files else None, td_vals=z["td_vals"] if "td_vals" in z.files else None,
+                       td_cls=z["td_cls"] if "td_cls" in z.files else None, bad=z["bad"] if "bad" in z.files else None)
 
 
 def model_path(directory: str | Path, offset: int | None) -> Path:
@@ -201,6 +242,32 @@ def model_path(directory: str | Path, offset: int | None) -> Path:
 
 
 # -- fitting ------------------------------------------------------------------------------------
+def _saturated(ms: list[Master], Y: np.ndarray) -> np.ndarray:
+    """Which values (masters x pixels) are saturated: at the ADC's top (CLIP), or full well
+    below it (the ASI224MC's 0 dB pixels fill at ~3827 of 4095 counts): bright, and no higher
+    in the next longer exposure at that gain (both then are)."""
+    sat = Y >= CLIP
+    for g in {m.gain for m in ms}:
+        ix = sorted((i for i, m in enumerate(ms) if m.gain == g and m.t > BIAS_MAX_S), key=lambda i: ms[i].t)
+        for i, j in zip(ix, ix[1:]):
+            flat = (Y[i] > 0.5 * CLIP) & (Y[j] <= 1.02 * Y[i])
+            sat[i] |= flat
+            sat[j] |= flat
+    return sat
+
+
+def _no_glow(ms: list[Master], series: list[list[int]], ok: np.ndarray) -> np.ndarray:
+    """Pixels without unsaturated values at three temperatures in any series: their G is 0."""
+    good = np.zeros(ok.shape[1], bool)
+    for ix in series:
+        temps = np.array([round(ms[i].temp) for i in ix])
+        cnt = np.zeros(ok.shape[1], int)
+        for T in np.unique(temps):
+            cnt += ok[[i for i, x in zip(ix, temps) if x == T]].any(0)
+        good |= cnt >= 3
+    return ~good
+
+
 class _Sample:
     """Every master's values at a set of pixels (hot ones and a random set), kept in memory for
     the parts of the fit that iterate: the gain curve, Td and validation."""
@@ -220,6 +287,40 @@ class _Sample:
         self.y = np.stack([m.data().ravel()[self.idx] for m in ms]).astype(np.float64)  # (masters, pixels)
         # the step e: only with both bias frames and real exposures (else it is the bias)
         self.step = any(m.t <= BIAS_MAX_S for m in ms) and any(m.t > BIAS_MAX_S for m in ms)
+        # Temperature series: one setting (gain, exposure) at three or more temperatures spanning
+        # MIN_SPAN_C (a cool-down, sweeps on several nights). Td comes from them, and with them
+        # G (temperature-independent dark signal) can be told from D: at two temperatures any Td
+        # fits each pixel exactly with some D and G.
+        groups: dict = {}
+        for i, m in enumerate(ms):
+            if m.t > BIAS_MAX_S and math.isfinite(m.temp):
+                groups.setdefault((m.gain, round(m.t, 4)), []).append(i)
+        self.series = [ix for ix in groups.values()
+                       if len({round(ms[i].temp) for i in ix}) >= 3 and max(ms[i].temp for i in ix) - min(ms[i].temp for i in ix) >= MIN_SPAN_C]
+        self.glow = bool(self.series)
+        self.ok = ~_saturated(ms, self.y)
+        self.kill = _no_glow(ms, self.series, self.ok) if self.glow else None
+
+
+def _td_score(S: _Sample, t0: float, td: float, mask: np.ndarray | None = None) -> float:
+    """How well a doubling temperature td explains the temperature series: each pixel's values
+    in each series fitted as c + A 2^((T - t0) / td) (weighted by frames combined; pixels that
+    clip left out), the residual summed over pixels without the worst 2 % (erratic hot pixels)."""
+    tot = 0.0
+    for ix in S.series:
+        T = np.array([S.ms[i].temp for i in ix])
+        w = np.array([S.ms[i].n for i in ix], np.float64)
+        Y = S.y[ix]
+        keep = S.ok[ix].all(0) & (True if mask is None else mask)
+        Y = Y[:, keep]
+        if Y.shape[1] == 0:
+            continue
+        X = np.stack([np.ones_like(T), 2 ** ((T - t0) / td)], 1)
+        Xw = X * w[:, None]
+        beta = np.linalg.solve(X.T @ Xw, Xw.T @ Y)
+        rss = (w[:, None] * (Y - X @ beta) ** 2).sum(0)
+        tot += float(np.sort(rss)[: max(1, int(0.98 * rss.size))].sum())
+    return tot
 
 
 def _x(m: Master, t0: float, td: float) -> float:
@@ -240,7 +341,7 @@ def _gain_curve(S: _Sample, t0: float, td: float):
             rows = [i for i, m in enumerate(S.ms) if m.gain == g]
         x = np.array([_x(S.ms[i], t0, td) for i in rows])[:, None]
         y = S.y[rows]
-        w = (y < CLIP).astype(np.float64)
+        w = S.ok[rows].astype(np.float64)
         nw = w.sum(0)
         ok = nw >= 2
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -267,38 +368,58 @@ def _gain_curve(S: _Sample, t0: float, td: float):
     return gains, np.array(k) * 10 ** (gains[0] / 20)
 
 
-def _solve(rows: list[tuple[np.ndarray, np.ndarray, float]]):
-    """Per-pixel weighted least squares for (a, s, D[, e]): rows of (design vector, y, weight)
-    with y one master's values; weight 0 where y clips."""
-    n, q = rows[0][1].size, len(rows[0][0])
+def _solve(rows, kill: np.ndarray | None = None, n: int | None = None, q: int | None = None):
+    """Per-pixel weighted least squares for (a, s, D[, e][, G]): rows of (design vector, y,
+    weight) with y one master's values and the weight per pixel (0 where y saturates); kill:
+    pixels whose last term (G) is held at 0. rows may be a generator when n (pixels) and q
+    (terms) are given."""
+    if n is None:
+        n, q = rows[0][1].size, len(rows[0][0])
     A = np.zeros((n, q, q))
     r = np.zeros((n, q))
     for v, y, w in rows:
         wy = w * (y < CLIP)
-        A += wy[:, None, None] * np.outer(v, v)[None]
-        r += (wy * y)[:, None] * v[None]
+        V = (v if v.ndim == 2 else v[:, None]).T  # (pixels or 1, q): a design per pixel or shared
+        A += wy[:, None, None] * (V[:, :, None] * V[:, None, :])
+        r += (wy * y)[:, None] * V
     A += np.eye(q)[None] * 1e-9 * (A.trace(axis1=1, axis2=2)[:, None, None] + 1)
+    # The step e and the temperature-independent G lean (weakly) to 0: a pixel whose data
+    # cannot tell them from the rest (saturated in every cool series) gets them near 0 instead
+    # of large opposite values. Costs a well-measured pixel ~RIDGE of them.
+    for j in range(3, q):
+        A[:, j, j] *= 1 + RIDGE
+    if kill is not None:
+        A[kill, q - 1, q - 1] += 1e9 * (A[kill].trace(axis1=1, axis2=2) + 1)
     return np.linalg.solve(A, r[..., None])[..., 0]
 
 
-def _design(m: Master, kf, t0: float, td: float, step: bool = True):
+def _design(m: Master, kf, t0: float, td, step: bool = True, glow: bool = False):
+    """The design vector (a, s, D[, e][, G]) and weight of a master; with td per pixel (an
+    array) the design is per pixel: (terms, pixels)."""
     k = kf(m.gain)
-    v = [1.0, k, k * _x(m, t0, td)] + ([1.0 if m.t > BIAS_MAX_S else 0.0] if step else [])
+    v = [1.0, k, k * _x(m, t0, td)] + ([1.0 if m.t > BIAS_MAX_S else 0.0] if step else []) + ([k * m.t] if glow else [])
+    if any(np.ndim(x) for x in v):
+        return np.stack(np.broadcast_arrays(*[np.asarray(x, np.float64) for x in v])), m.n / k ** 2
     return np.array(v), m.n / k ** 2
+
+
+def _dot(sol: np.ndarray, v: np.ndarray) -> np.ndarray:
+    """Each pixel's prediction from its solution (pixels, q) and a design (q,) or (q, pixels)."""
+    return sol @ v if v.ndim == 1 else (sol * v.T).sum(1)
 
 
 def _sample_fit(S: _Sample, kf, t0, td, use: np.ndarray):
     rows = []
     for i, m in enumerate(S.ms):
         if use[i]:
-            v, w = _design(m, kf, t0, td, S.step)
-            rows.append((v, S.y[i], w))
-    return _solve(rows)
+            v, w = _design(m, kf, t0, td, S.step, S.glow)
+            rows.append((v, S.y[i], w * S.ok[i]))
+    return _solve(rows, S.kill)
 
 
 def _sample_resid(S: _Sample, kf, t0, td, sol, i):
-    v, _ = _design(S.ms[i], kf, t0, td, S.step)
-    return S.y[i] - sol @ v
+    v, _ = _design(S.ms[i], kf, t0, td, S.step, S.glow)
+    return S.y[i] - _dot(sol, v)
 
 
 def clipped_bias(ms: list[Master]) -> list[Master]:
@@ -334,10 +455,15 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
         tot = 0.0
         for i, m in enumerate(ms):
             r = _sample_resid(S, kf, t0, cand, sol, i)
-            tot += float(((m.n / kf(m.gain) ** 2) * (S.y[i] < CLIP) * r ** 2).sum())
+            tot += float(((m.n / kf(m.gain) ** 2) * S.ok[i] * r ** 2).sum())
         return tot
 
     td_fitted = False
+    if td is None and S.series:  # from the temperature series
+        cands = np.arange(3.0, 20.01, 0.1)
+        scores = [_td_score(S, t0, c) for c in cands]
+        best = int(np.argmin(scores))
+        td, td_fitted = (float(cands[best]), True) if 0 < best < len(cands) - 1 else (None, False)  # at the edge: not measured
     if td is None:
         td = DOUBLING_C
         if temps.size and temps.max() - temps.min() >= MIN_SPAN_C:
@@ -347,23 +473,69 @@ def fit(masters: list[Master], offset: int | None = None, td: float | None = Non
     gains, k = _gain_curve(S, t0, td)
     kf = lambda x: _kgain(gains, k, x)  # noqa: E731
 
-    # The full fit, a block of pixels at a time; each block reads every master once.
+    # Td by class of pixel (thermal strength D from a fit at the one Td), from the series.
+    edges = td_vals = None
+    S.td_px = td
+    if td_fitted and S.series:
+        d_s = _sample_fit(S, kf, t0, td, allm)[:, 2]
+        edges = np.percentile(d_s[~S.hot], TD_CLASSES)
+        cls_s = np.digitize(d_s, edges)
+        cands = np.arange(3.0, 20.01, 0.1)
+        td_vals = []
+        for c in range(len(edges) + 1):
+            mask = cls_s == c
+            best = int(np.argmin([_td_score(S, t0, x, mask) for x in cands])) if mask.sum() >= 30 else -1
+            td_vals.append(float(cands[best]) if 0 < best < len(cands) - 1 else td)
+        td_vals = np.array(td_vals)
+        S.td_px = td_vals[cls_s]
+
+    # Each master's noise (robust, ordinary pixels) for telling unstable pixels.
+    sol_s = _sample_fit(S, kf, t0, S.td_px, allm)
+    noise = []
+    for i in range(len(ms)):
+        r = _sample_resid(S, kf, t0, S.td_px, sol_s, i)[S.ok[i] & ~S.hot]
+        noise.append(max(1.4826 * float(np.median(np.abs(r - np.median(r)))), 1.0) if r.size else 1.0)
+    noise = np.array(noise)
+
+    # The full fit, a block of pixels at a time; each block reads every master once. With Td
+    # classes: a fit at the one Td gives each pixel's class, then the fit at its class' Td.
     npx = shape[0] * shape[1]
-    q = 4 if S.step else 3
+    bad = np.zeros(npx, bool)
+    q = 3 + S.step + S.glow
     cols = [np.zeros(npx, np.float32) for _ in range(q)]
-    designs = [_design(m, kf, t0, td, S.step) for m in ms]
+    cls_map = np.zeros(npx, np.uint8) if td_vals is not None else None
+    designs = [_design(m, kf, t0, td, S.step, S.glow) for m in ms]
     block = CHUNK * 2  # memory: masters x block x 4 bytes (28 masters: 29 MB)
     for lo in range(0, npx, block):
         hi = min(npx, lo + block)
         ys = [m.data().ravel()[lo:hi].copy() for m in ms]
         for c in range(0, hi - lo, CHUNK):
-            sol = _solve([(v, y[c:c + CHUNK], w) for (v, w), y in zip(designs, ys)])
+            Y = np.stack([y[c:c + CHUNK] for y in ys])
+            ok = ~_saturated(ms, Y)
+            kill = _no_glow(ms, S.series, ok) if S.glow else None
+            sol = _solve([(v, Y[i], w * ok[i]) for i, (v, w) in enumerate(designs)], kill)
+            if td_vals is not None:
+                cl = np.digitize(sol[:, 2], edges)
+                cls_map[lo + c:lo + c + len(sol)] = cl
+                tdp = td_vals[cl]
+                per = lambda: (_design(m, kf, t0, tdp, S.step, S.glow) for m in ms)  # noqa: E731 - one at a time (memory)
+                sol = _solve(((v, Y[i], w * ok[i]) for i, (v, w) in enumerate(per())), kill, n=Y.shape[1], q=q)
+            else:
+                per = lambda: iter(designs)  # noqa: E731
+            z2 = np.zeros(Y.shape[1])
+            for i, (v, _w) in enumerate(per()):
+                z2 += np.where(ok[i], ((Y[i] - np.minimum(_dot(sol, v), 65535)) / noise[i]) ** 2, 0.0)
+            rms = np.sqrt(z2 / np.maximum(ok.sum(0), 1))
+            bad[lo + c:lo + c + len(sol)] = (rms > UNSTABLE) | (ok.sum(0) < ok.shape[0] // 3)
             for col, x in zip(cols, sol.T):
                 col[lo + c:lo + c + len(sol)] = x
-    a, s, D, *e = (c.reshape(shape) for c in cols)
+    a, s, D, *rest = (c.reshape(shape) for c in cols)
+    e = rest.pop(0) if S.step else None
+    G = rest.pop(0) if S.glow else None
     model = DarkModel(a, s, D, gains, k, t0, td, td_fitted, offset,
                       n_masters=len(ms), temp_range=(float(temps.min()), float(temps.max())) if temps.size else (t0, t0),
-                      fitted_utc=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), e=e[0] if e else None)
+                      fitted_utc=time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), e=e, G=G,
+                      td_vals=td_vals, td_cls=None if cls_map is None else cls_map.reshape(shape), bad=bad.reshape(shape))
     model.bin_mode = _pick_bin_mode(model, [m for m in masters if m.offset == offset and not m.full and m.bin > 1])
     if validate_model:
         model.report, model.extra["validation"] = validate(model, S, kf)
@@ -397,20 +569,21 @@ def validate(model: DarkModel, S: _Sample, kf) -> tuple[str, list[dict]]:
     the residual with the master's own noise (from the in-sample fit's scatter)."""
     ms = S.ms
     out = []
-    sol_all = _sample_fit(S, kf, model.t0, model.td, np.ones(len(ms), bool))
+    sol_all = _sample_fit(S, kf, model.t0, S.td_px, np.ones(len(ms), bool))
     for i, m in enumerate(ms):
         use = np.ones(len(ms), bool)
         use[i] = False
         # leaving out a gain's only exposure of some length is fine; leaving out its last two is not
         if len({mm.t for j, mm in enumerate(ms) if use[j] and mm.gain == m.gain}) < 1:
             continue
-        sol = _sample_fit(S, kf, model.t0, model.td, use)
-        r = _sample_resid(S, kf, model.t0, model.td, sol, i)
-        ok = S.y[i] < CLIP
-        sig = S.y[i] - sol @ np.array([1.0, kf(m.gain), 0.0] + ([float(m.t > BIAS_MAX_S)] if S.step else []))  # dark signal
+        sol = _sample_fit(S, kf, model.t0, S.td_px, use)
+        r = _sample_resid(S, kf, model.t0, S.td_px, sol, i)
+        ok = S.ok[i]
+        sig = S.y[i] - sol @ np.array([1.0, kf(m.gain), 0.0] + ([float(m.t > BIAS_MAX_S)] if S.step else [])
+                                      + ([0.0] if S.glow else []))  # the dark signal (thermal and not)
         hot = S.hot & ok
         cold = ok & ~S.hot
-        r_in = _sample_resid(S, kf, model.t0, model.td, sol_all, i)
+        r_in = _sample_resid(S, kf, model.t0, S.td_px, sol_all, i)
         out.append({"name": m.path.name, "gain": m.gain, "t": m.t, "temp": m.temp,
                     "rms": float(np.sqrt(np.mean(r[cold] ** 2))) if cold.any() else math.nan,
                     "rms_in": float(np.sqrt(np.mean(r_in[cold] ** 2))) if cold.any() else math.nan,

@@ -61,8 +61,8 @@ def test_recovers_a_known_sensor(tmp_path):
     k15 = math.exp(np.interp(15, [10, 20], np.log([K_TRUE[10], K_TRUE[20]])))
     want = a + k15 * s + k15 * 7 * 2 ** ((30 - T0) / TD) * D
     got = model.full_frame(7, 15, 30)
-    hot = D > 50
-    assert np.median(np.abs(got - want)[~hot]) < 8           # well under one frame's read noise (~40 x k)
+    hot = (D > 50) & (want < 60000)  # what a 16-bit camera can read (predictions stop at 65535)
+    assert np.median(np.abs(got - want)[D <= 50]) < 8         # well under one frame's read noise (~40 x k)
     assert np.median(np.abs(got - want)[hot] / (want - a - k15 * s)[hot]) < 0.03
     assert "left-out masters" in model.report
 
@@ -129,3 +129,37 @@ def test_erratic_hot_pixels_and_the_exposure_step(tmp_path):
     steady[erratic] = False
     want = (a + K_TRUE[10] * s + K_TRUE[10] * 7 * D + step).ravel()
     assert np.median(np.abs(pred.ravel() - want)[steady]) < 15
+
+
+def test_dark_signal_that_does_not_cool(tmp_path):
+    """Part of the dark signal (glow, readout) stays when the sensor cools, as on the
+    ASI224MC: with sweeps at 26, 18 and 10 C the model separates it (G) from the thermal part,
+    finds Td, and predicts a colder night (4 C) for which a purely thermal model is far off."""
+    a, s, D = sensor()
+    G = np.full((H, W), 3.0, np.float32)  # RAW16 / s at 0 dB, every pixel
+    G[:12, -12:] += 25.0                   # a glowing corner
+    rng = np.random.default_rng(9)
+    for night, Tn in enumerate((26.0, 18.0, 10.0)):
+        d = tmp_path / f"sweeps/2026121{night}"
+        d.mkdir(parents=True)
+        for g in K_TRUE:
+            for t in (0.000032, 1, 4, 10, 30):
+                T = Tn + 0.2 * (t > 1)
+                n = 20 if t < 0.01 else 8
+                m = master((a, s, D), g, t, T, n, rng) + K_TRUE[g] * t * G
+                key = darks.dark_key("RAW16", 1, "full", t * 1000, g) + "_o50"
+                fitsio.write(d / f"dark_{key}.fits", m.astype(np.float32), [("CCD-TEMP", T), ("NCOMBINE", n), ("OFFSET", 50)])
+    model = darkmodel.fit(darkmodel.scan(tmp_path / "sweeps"), offset=50)
+    assert model.G is not None and model.td_fitted and model.td == pytest.approx(TD, abs=0.5)
+    assert "not thermal" in model.describe()
+    T, g, t = 4.0, 20, 30
+    want = a + K_TRUE[g] * s + K_TRUE[g] * t * (2 ** ((T - T0) / TD) * D + G)
+    pred = model.full_frame(t, g, T)
+    sig = want - (a + K_TRUE[g] * s)
+    assert np.median(np.abs(pred - want) / sig) < 0.05
+    corner = np.zeros((H, W), bool)
+    corner[:12, -12:] = True
+    assert np.median(np.abs(pred - want)[corner] / sig[corner]) < 0.05
+    # two temperatures leave Td open: no G then
+    two = [m for m in darkmodel.scan(tmp_path / "sweeps") if m.temp > 15]
+    assert darkmodel.fit(two, offset=50, validate_model=False).G is None
