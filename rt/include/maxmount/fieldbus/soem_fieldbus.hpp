@@ -47,6 +47,7 @@ public:
                                           std::size_t bytes) override;
     bool write_sdo(std::size_t drive, std::uint16_t index, std::uint8_t subindex, std::uint32_t value,
                    std::size_t bytes) override;
+    std::string supervise() override;
 
     // Human-readable description of the last start() failure.
     const std::string& last_error() const;

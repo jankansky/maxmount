@@ -29,6 +29,7 @@ public:
     Cia402Outputs& outputs(std::size_t drive) override;
     FieldbusStats stats() const override { return real_->stats(); }
     std::string_view name() const override { return "hybrid"; }
+    std::string supervise() override { return real_->supervise(); }
     nanos cycle_correction_ns() const override { return real_->cycle_correction_ns(); }
     std::optional<std::uint32_t> read_sdo(std::size_t drive, std::uint16_t index, std::uint8_t subindex,
                                           std::size_t bytes) override;

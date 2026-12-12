@@ -600,6 +600,16 @@ private:
         }
     }
 
+    // Brings back a slave that left OP; logs what happened when it changes.
+    void supervise_bus() {
+        const std::string what = bus_->supervise();
+        if (what != last_supervise_) {
+            if (!what.empty()) std::printf("!! bus: %s\n", what.c_str());
+            else std::printf("bus: every slave in OP again\n");
+            last_supervise_ = what;
+        }
+    }
+
     void report(nanos t0) {
         std::printf("t=%6.1fs  max-lat %6.1f us  overruns %llu", ns_to_s(realtime_ns() - t0),
                     ns_to_s(loop_->stats().max_wake_latency_ns.exchange(0)) * 1e6,
@@ -641,6 +651,7 @@ private:
             if (!extra()) break;
             if (realtime_ns() >= next_report) {
                 next_report += kSecond;
+                if (hardware()) supervise_bus();
                 report(t0);
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(mode_ == Mode::Serve ? 5 : 20));
@@ -877,6 +888,7 @@ private:
     TelemetrySample last_{};
     bool have_telemetry_ = false;
     std::uint64_t stale_ = 0;
+    std::string last_supervise_;
     std::array<double, kMaxAxes> prev_cmd_{}, max_err_{};
     std::array<bool, kMaxAxes> fault_reported_{};
     std::array<std::uint16_t, kMaxAxes> fault_code_{};

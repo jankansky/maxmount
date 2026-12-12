@@ -105,6 +105,10 @@ public:
                            std::uint32_t /*value*/, std::size_t /*bytes*/) {
         return false;
     }
+    // Non-RT, about once a second once the bus is up: checks that every slave is still in OP,
+    // and brings back one that has left it (acknowledging an error first). Returns what it
+    // found and did, empty when all is well. Same threading as read_sdo.
+    virtual std::string supervise() { return {}; }
 };
 
 }  // namespace maxmount

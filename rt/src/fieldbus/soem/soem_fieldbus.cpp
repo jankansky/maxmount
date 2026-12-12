@@ -361,4 +361,35 @@ bool SoemFieldbus::write_sdo(std::size_t drive, std::uint16_t index, std::uint8_
 }
 const std::string& SoemFieldbus::last_error() const { return impl_->error; }
 
+// As SOEM's ecatcheck: a slave that left OP (e.g. a drive dropping to SAFE-OP + ERROR with a
+// sync error just after power-up) keeps answering the process-data frame with its inputs but
+// ignores the outputs, so the working counter stays below the expected one.
+std::string SoemFieldbus::supervise() {
+    Impl& m = *impl_;
+    if (!m.opened) return {};
+    std::lock_guard lock(m.sdo_mu);
+    ecx_readstate(&m.ctx);
+    std::string out;
+    for (int i = 1; i <= m.ctx.slavecount; ++i) {
+        ec_slavet& s = m.ctx.slavelist[i];
+        if (s.state == EC_STATE_OPERATIONAL) continue;
+        char msg[200];
+        std::snprintf(msg, sizeof(msg), "slave %d (%s) in state 0x%02X, AL status 0x%04X (%s): ", i, s.name, s.state,
+                      s.ALstatuscode, ec_ALstatuscode2string(s.ALstatuscode));
+        out += msg;
+        if (s.state == EC_STATE_SAFE_OP + EC_STATE_ERROR) {
+            s.state = EC_STATE_SAFE_OP + EC_STATE_ACK;
+            ecx_writestate(&m.ctx, static_cast<uint16>(i));
+            out += "acknowledged the error; ";
+        } else if (s.state == EC_STATE_SAFE_OP) {
+            s.state = EC_STATE_OPERATIONAL;
+            ecx_writestate(&m.ctx, static_cast<uint16>(i));
+            out += "requested OP; ";
+        } else {
+            out += "not recoverable here (restart mount-rt); ";
+        }
+    }
+    return out;
+}
+
 }  // namespace maxmount
