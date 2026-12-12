@@ -322,7 +322,7 @@ axes:
     mechanics: Aerotech ADRT-150-115 direct drive, sin/cos encoder + Halls
     counts_per_rev: 12124160 # 11,840 sin/cos lines x 4 x 256 interpolation (old az setup: No_encoder_lines, SINCOS_FRACT 8); 9 pole pairs
     torque_nm_per_unit: 4.58e-4
-    invert: false
+    invert: true             # the drive counts up CCW seen from above; azimuth increases CW (N through E)
     offset_deg: 0
     limits:
       min_deg: -270

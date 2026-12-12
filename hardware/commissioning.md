@@ -198,14 +198,30 @@ instead (no motion), wire them to J2 and then:
      and 4,845,644 counting down. The 1,227 counts between them (about 1.2 lines) is the
      pulse's width: the positive edge is the other side of it in the other direction, so home
      with a fixed `approach`. Same-direction repeatability not measured yet.
-   - The bus reported a working-counter error every cycle after a power-up (wkc below the
-     expected 3), in two runs; after a restart of mount-rt alone, none (wkc 3/3). Not
-     understood yet: check at the next power-up.
+   - Same direction, 4 crossings each way (hand speed 9–20 °/s): CCW latches within 338 counts
+     (±18″), CW within 391; no trend with speed. The two directions stay ~1,300 counts apart.
+   - Direction: the drive counts up CCW seen from above, while azimuth increases CW (north
+     through east), so az has `invert: true` (mount-rt's angles; the drive is unchanged). With
+     it the mark is at about −143.9° in the power-up frame.
+   - **Sin/cos levels: too large, clipped.** With the power stage off the firmware's sin/cos
+     variables read 0, but the raw ADCs AD3 (0x023F) and AD6 (0x0242) follow the encoder
+     (read through 0x2064/0x2066, ~22 Hz, while turning by hand). With SW3 3–5 as found: 6,900
+     to 64,064, flat at the top. With SW3 3–5 ON (120 Ω): 1,200 to 64,064, pinned at both ends
+     for about half the moving samples; middles 36–37 k against the default offset 0x7FF0.
+     A 1 Vpp signal into 120 Ω should sit well inside the range. To check before the motor:
+     the termination (about 120 Ω at J3-6/5 and J3-4/3, drive off and cable unplugged), the
+     cable's pairs (DB-25 17/18 sin, 14/15 cos), and whether ES17474's encoder is 1 Vpp.
+   - The working-counter error after a drive power-up: the drive leaves OP for SAFE-OP after
+     mount-rt has brought the bus up (wkc 1/3: inputs only; outputs ignored, so the touch
+     probe stays off), and nothing brought it back. mount-rt now checks the slave states
+     once a second, acknowledges an error and requests OP again, and logs the AL status
+     code (`!! bus: ...`). Not yet seen recovering a real drop: check at the next power-up.
 4. ~~Touch probe and brake status~~ (done 2026-12-04): F6CBI has 0x60B8–0x60BD, 0x2102,
    0x60FE / 0x2090 and the homing objects, and the BX-CAT descriptor now maps the touch probe
    and the brake status (the bus reaches OP with them). 0x2103 reads 12,124,160 with the az
    setup: the drive's counts per revolution, as predicted.
-5. Erase the previous owner's TML program (0x4000–0x40AF).
+5. ~~Erase the previous owner's TML program (0x4000–0x40AF).~~ Already blank in the
+   2026-12-12 backup (`bxcat_ZR3466_full_20261212.json`; 167 words as bought).
 6. **Motor connected, reduced limits first** (`--set` on IMAXS / IMAXP): the a/b start, then
    the current loop and small moves; then the tuned limits.
 7. Set `counts_per_rev`, home az (give an approximate az the first time), then inertia
