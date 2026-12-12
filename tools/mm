@@ -16,7 +16,9 @@
 # so stop/status also see ones started by hand in a terminal.
 #
 # Environment: SYS (system file, default config/systems/sim-altaz/system.yaml),
-# MM_RT_CPU (CPU for mount-rt's RT thread, default 3), MM_REAL (components among dslr, optics,
+# MM_RT_CPU (CPU for mount-rt's RT thread, default 3 on Linux; macOS cannot pin threads),
+# MM_RT_BIN (mount-rt to run; default the first build/ or build-*/ configured with Zenoh,
+# which --serve needs, else build/rt/mount-rt), MM_REAL (components among dslr, optics,
 # zwo and widefield to run on real hardware, without --sim: e.g. MM_REAL="zwo optics" with
 # SYS=config/systems/bench-optics/system.yaml; the system file then says which backend each uses).
 set -u
@@ -24,7 +26,29 @@ set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT" || exit 1
 SYS="${SYS:-config/systems/sim-altaz/system.yaml}"
-RT_CPU="${MM_RT_CPU:-3}"
+OS="$(uname -s)"
+# CPU pinning is Linux only: on macOS mount-rt runs unpinned (a development machine).
+if [ -n "${MM_RT_CPU:-}" ]; then RT_CPU_ARG=" --rt-cpu $MM_RT_CPU"
+elif [ "$OS" = Linux ]; then RT_CPU_ARG=" --rt-cpu 3"
+else RT_CPU_ARG=""; fi
+# mount-rt: a build with the Zenoh bridge (--serve needs it), e.g. build-z/ on a Mac.
+rt_bin() {
+  [ -n "${MM_RT_BIN:-}" ] && { echo "$MM_RT_BIN"; return; }
+  local d
+  for d in build build-*; do
+    [ -x "$d/rt/mount-rt" ] && grep -q 'MAXMOUNT_WITH_ZENOH:BOOL=ON' "$d/CMakeCache.txt" 2>/dev/null && { echo "$d/rt/mount-rt"; return; }
+  done
+  echo build/rt/mount-rt
+}
+RT="$(rt_bin)"
+# Detach from the terminal (setsid: Linux) and line-buffer the output (stdbuf: GNU coreutils;
+# gstdbuf from Homebrew's coreutils on macOS). Without them nohup alone keeps the component
+# running after the shell exits, and only mount-rt's log lags (Python runs unbuffered).
+LAUNCH=()
+command -v setsid >/dev/null 2>&1 && LAUNCH+=(setsid)
+LAUNCH+=(nohup)
+if command -v stdbuf >/dev/null 2>&1; then LAUNCH+=(stdbuf -oL -eL)
+elif command -v gstdbuf >/dev/null 2>&1; then LAUNCH+=(gstdbuf -oL -eL); fi
 LOGDIR="${XDG_STATE_HOME:-$HOME/.local/state}/maxmount"
 SVC="svc/.venv/bin/mount-svc"
 REAL=" ${MM_REAL:-} "
@@ -39,7 +63,7 @@ ORDER=(rt serve gui adsb dslr optics zwo widefield)
 # Command line for each component, and a pgrep -f pattern that finds it.
 cmd_of() {
   case "$1" in
-    rt)        echo "build/rt/mount-rt --system $SYS --serve --rt-cpu $RT_CPU" ;;
+    rt)        echo "$RT --system $SYS --serve$RT_CPU_ARG" ;;
     serve)     echo "$SVC --system $SYS serve" ;;
     gui)       echo "$SVC --system $SYS gui" ;;
     adsb)      echo "$SVC --system $SYS adsb-sim" ;;
@@ -67,7 +91,7 @@ check_names() {
 
 prepare() {
   [ -f "$SYS" ] || { echo "mm: no system file $SYS" >&2; exit 1; }
-  [ -x build/rt/mount-rt ] || { echo "mm: build/rt/mount-rt not built (see README.md)" >&2; exit 1; }
+  [ -x "$RT" ] || { echo "mm: $RT not built (see README.md)" >&2; exit 1; }
   [ -x "$SVC" ] || { echo "mm: $SVC missing (see svc/README.md)" >&2; exit 1; }
   mkdir -p "$LOGDIR"
 }
@@ -102,9 +126,9 @@ start_one() {
   local log="$LOGDIR/$n.log"
   [ -f "$log" ] && mv -f "$log" "$log.1"
   # setsid + nohup: keeps running after the ssh session ends.
-  # shellcheck disable=SC2046
   # Unbuffered Python and line-buffered mount-rt, so the logs keep up.
-  PYTHONUNBUFFERED=1 setsid nohup stdbuf -oL -eL $(cmd_of "$n") >"$log" 2>&1 </dev/null &
+  # shellcheck disable=SC2046
+  PYTHONUNBUFFERED=1 "${LAUNCH[@]}" $(cmd_of "$n") >"$log" 2>&1 </dev/null &
   local pid=$!
   sleep "$( [ "$n" = rt ] && echo 2 || echo 1 )"
   if kill -0 "$pid" 2>/dev/null; then
@@ -163,7 +187,7 @@ case "$action" in
       start_one "$n" || rc=1
     done
     if [[ " ${names[*]} " == *" gui "* ]] && [ -n "$(pids_of gui)" ]; then
-      echo "GUI: http://$(hostname).local:8080/"
+      h="$(hostname)"; echo "GUI: http://${h%.local}.local:8080/"
     fi
     exit $rc ;;
   stop)
@@ -182,7 +206,7 @@ case "$action" in
     check_names "$1"
     exec tail -n 50 -F "$LOGDIR/$1.log" ;;
   -h|--help|help)
-    sed -n '3,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//' ;;
   *)
     echo "usage: tools/mm start|stop|restart [NAME...] | status | logs NAME   (tools/mm help)" >&2
     exit 2 ;;

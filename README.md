@@ -333,6 +333,11 @@ tools/mm stop             # everything, in reverse order (Ctrl-C to each)
   passwordless sudo).
 - **After pulling changes to `rt/` or `schemas/`:** rebuild with `cmake --build build`, then
   `tools/mm restart`.
+- **On a Mac (simulated):** the same commands. `mount-rt` is the first `build/` or `build-*/`
+  configured with Zenoh (`MM_RT_BIN` to choose), unpinned (macOS can't pin threads). The ADS-B
+  simulator needs a system file whose `adsb.source` is a writable path (there's no
+  `/run/readsb`). Without GNU `stdbuf` (Homebrew's coreutils provides `gstdbuf`) mount-rt's
+  log may lag.
 
 ### EtherCAT (Linux)
 
