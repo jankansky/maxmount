@@ -444,8 +444,10 @@ class _ZwoBase(calib.Calibrated):
     # under 1 s, as the ASI224MC has.
     SWEEP_EXPOSURES = ((0, 20), (1000, 10), (10000, 8), (30000, 6), (60000, 5))
     SWEEP_SUBSECOND = ((10, 10), (100, 10), (999, 10))
-    COOLER_SETTLE_S = 900        # wait this long for the sensor to reach the cooler's target
+    COOLER_SETTLE_S = 900        # wait this long for the sensor to reach the cooler's target and hold it
     COOLER_TOLERANCE_C = 0.5
+    COOLER_HOLD_S = 300          # ... staying within the tolerance this long (the cooler overshoots, then settles)
+    COOLER_POLL_S = 5.0
     LEAK_COUNTS = 8              # a long master this many ADC counts over its gain's bias: light gets in
 
     def sweep_plan(self, value: str = "start") -> list[tuple[float, float, int]]:
@@ -491,18 +493,27 @@ class _ZwoBase(calib.Calibrated):
     def _wait_cooler(self) -> str:
         if not self.has_cooler:
             return ""
-        end = time.monotonic() + self.COOLER_SETTLE_S
+        start = time.monotonic()
+        end = start + self.COOLER_SETTLE_S
         target = float(self.v["target_temp_c"])
+        held = None  # since when the sensor has stayed within the tolerance
         while not self._sweep_cancel.is_set():
             self._update_cooler()
             t = self._temperature
+            now = time.monotonic()
             if math.isfinite(t) and abs(t - target) <= self.COOLER_TOLERANCE_C:
-                return ""
-            if time.monotonic() > end:
-                return (f"the sensor did not reach {target:g} °C in {self.COOLER_SETTLE_S / 60:.0f} min ({t:.1f} °C, "
+                held = now if held is None else held
+                if now - held >= self.COOLER_HOLD_S:
+                    return ""
+                self._sweep_msg = (f"dark sweep: holding {target:g} °C ({t:.1f} °C) for "
+                                   f"{self.COOLER_HOLD_S - (now - held):.0f} s more")
+            else:
+                held = None
+                self._sweep_msg = f"dark sweep: waiting for the sensor to reach {target:g} °C ({t:.1f} °C)"
+            if now > end + (self.COOLER_HOLD_S if held is not None else 0):
+                return (f"the sensor did not settle at {target:g} °C in {(now - start) / 60:.0f} min ({t:.1f} °C, "
                         f"cooler {self._cooler_power:.0f} %): too warm for this set point?")
-            self._sweep_msg = f"dark sweep: waiting for the sensor to reach {target:g} °C ({t:.1f} °C)"
-            self._sweep_cancel.wait(5)
+            self._sweep_cancel.wait(self.COOLER_POLL_S)
         return "cancelled"
 
     def _sweep_run(self, value: str, plan) -> None:

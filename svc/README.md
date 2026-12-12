@@ -271,8 +271,9 @@ one set per filter.
 - **Saved frames** stay raw, with `DARKFILE`, `FLATFILE` and `FILTER` in the header.
 - **Dark sweep** (C8 panel; shift-click when the C8 is capped and there's no wheel):
   1. the wheel turns to its blank (slot kind `dark`);
-  2. the sweep waits up to 15 minutes for the sensor to reach the cooler's target (the
-     cooler must be on);
+  2. the sweep waits up to 15 minutes for the sensor to reach the cooler's target, then
+     until it has stayed within 0.5 °C of it for 5 minutes (the cooler overshoots on the way
+     down; the cooler must be on);
   3. it takes full-frame RAW16 bin-1 masters at each of `zwo.dark_gains` (SDK units;
      default 0 and 100): bias, 10, 100 and 999 ms, 1, 10, 30 and 60 s;
   4. any master of 10 s or more over 8 ADC counts above its gain's bias is reported as light

@@ -96,6 +96,7 @@ def _sweep_cam(tmp_path, leak=False):
     cam.set("cooler", "on")
     cam.set("target_temp_c", "-10")
     cam.ambient_c, cam._temperature = 15.0, -10.0
+    cam.COOLER_HOLD_S = 0
     cam.set_filter("L", "filter")
     turned = []
 
@@ -173,3 +174,27 @@ def test_model_keeps_its_adc_depth(tmp_path):
     assert m.lsb == 4.0
     p = m.save(tmp_path / "m.npz")
     assert darkmodel.DarkModel.read(p).adc_bits == 14
+
+
+def test_sweep_waits_for_the_cooler_to_hold(tmp_path):
+    """The cooler overshoots and swings back: frames start only after the sensor has stayed
+    within the tolerance for COOLER_HOLD_S, counted again after each excursion."""
+    import time
+    cam, _ = _sweep_cam(tmp_path)
+    cam.COOLER_HOLD_S, cam.COOLER_POLL_S = 0.3, 0.02
+    temps = iter([3.0, -10.7, -10.4, -9.3, -10.1] + [-10.0] * 1000)
+    seen = []
+
+    def update():
+        cam._temperature = next(temps)
+        seen.append(cam._temperature)
+
+    cam._update_cooler = update
+    t0 = time.monotonic()
+    assert cam._wait_cooler() == ""
+    assert time.monotonic() - t0 >= 0.3
+    assert -9.3 in seen and len(seen) >= 5 + 10  # held after the excursion, not from the first -10.7
+    # One that never settles gives up with a reason.
+    cam.COOLER_SETTLE_S = 0.1
+    cam._update_cooler = lambda: setattr(cam, "_temperature", 5.0)
+    assert "did not settle" in cam._wait_cooler()
