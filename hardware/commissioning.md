@@ -188,6 +188,19 @@ instead (no motion), wire them to J2 and then:
    per revolution, the direction, and the reference mark on Z1±; record the raw sin/cos levels
    (CoE 0x208B / 0x208C; list them in the descriptor's `service_sdo` to read them through
    mount-rt) to set this drive's sin/cos offsets and gains.
+   **Done 2026-12-12, except the sin/cos levels** (Halls on J2, encoder on J3, motor phases off):
+   - Encoder: clean, ±1 count at rest; CW seen from above counts down.
+   - Halls: 0x60FD bits 24–27 (24 and 25 always equal); CW sequence (27, 26, 24)
+     010 → 011 → 001 → 101 → 100 → 110, never 000 or 111, exactly reversed CCW; electrical cycle
+     about 1.35 M counts, as 12,124,160 / 9 pole pairs predicts. Unconnected, they read 111.
+   - Reference mark, with `MM_RT_ARGS=--probe-watch` (touch probe 2 kept armed on the zero
+     impulse, drive disabled): over 419° of travel, one latch each way, 4,844,417 counting up
+     and 4,845,644 counting down. The 1,227 counts between them (about 1.2 lines) is the
+     pulse's width: the positive edge is the other side of it in the other direction, so home
+     with a fixed `approach`. Same-direction repeatability not measured yet.
+   - The bus reported a working-counter error every cycle after a power-up (wkc below the
+     expected 3), in two runs; after a restart of mount-rt alone, none (wkc 3/3). Not
+     understood yet: check at the next power-up.
 4. ~~Touch probe and brake status~~ (done 2026-12-04): F6CBI has 0x60B8–0x60BD, 0x2102,
    0x60FE / 0x2090 and the homing objects, and the BX-CAT descriptor now maps the touch probe
    and the brake status (the bus reaches OP with them). 0x2103 reads 12,124,160 with the az
