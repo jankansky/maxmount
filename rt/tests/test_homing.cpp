@@ -307,3 +307,73 @@ TEST_F(MarkOnlyTest, UsesTheSavedHintAndThenItsOwnFrame) {
 }
 
 }  // namespace
+
+namespace {
+
+// Probe watch (commissioning): touch probe 2 stays armed on the reference mark while the axis
+// is not homing, and re-arms after each latch, so every crossing is counted.
+class ProbeWatchTest : public ::testing::Test {
+protected:
+    void make(bool watch) {
+        AxisConfig a;
+        a.name = "az";
+        a.counts_per_rad = kCountsPerRad;
+        a.limits = {-3.0, 3.0, 20 * kDeg, 40 * kDeg};
+        bus = std::make_unique<sim::SimFieldbus>(1, kDt);
+        sim::SimSensorParams s;
+        s.index_period = 360 * kDeg * kCountsPerRad;
+        s.index_phase = kMarkDeg * kDeg * kCountsPerRad;
+        bus->set_sensors(0, s);
+        bus->start();
+        ControllerConfig cc;
+        cc.probe_watch = watch;
+        ctl = std::make_unique<Controller>(*bus, std::vector<AxisConfig>{a}, cc);
+    }
+
+    // Enabled, then 0 -> 50 -> 0 -> 50 deg at 10 deg/s: three crossings of the mark at 35 deg.
+    TelemetrySample run() {
+        const nanos t0 = t + 500'000'000;
+        const double v = 10 * kDeg;
+        for (int k = 0; k <= 300; ++k) {
+            const double ts = k * 0.05;                // 15 s, legs of 5 s
+            const int leg = std::min(2, static_cast<int>(ts / 5.0));
+            const double u = ts - 5.0 * leg;
+            const double pos = leg == 1 ? 50 * kDeg - v * u : v * u;
+            const double vel = leg == 1 ? -v : v;
+            EXPECT_TRUE(ctl->post({CommandType::PushPoint, 0, {t0 + static_cast<nanos>(ts * 1e9), pos, k == 300 ? 0.0 : vel}}));
+        }
+        EXPECT_TRUE(ctl->post({CommandType::PushPoint, 0, {t0 + 30'000'000'000, 50 * kDeg, 0.0}}));  // hold
+        EXPECT_TRUE(ctl->post({CommandType::Enable, 0, {}}));
+        TelemetrySample last{};
+        for (int i = 0; i < 17000; ++i) {
+            ctl->cycle(t, kDt);
+            t += kPeriod;
+            while (auto s = ctl->poll_telemetry()) last = *s;
+        }
+        return last;
+    }
+
+    static constexpr double kMarkDeg = 35.0;
+    nanos t = 1'800'000'000'000'000'000;
+    std::unique_ptr<sim::SimFieldbus> bus;
+    std::unique_ptr<Controller> ctl;
+};
+
+TEST_F(ProbeWatchTest, CountsEveryCrossingOfTheMark) {
+    make(true);
+    const TelemetrySample s = run();
+    EXPECT_FALSE(s.tripped);
+    EXPECT_NEAR(s.axes[0].act_pos, 50 * kDeg, 0.1 * kDeg);
+    EXPECT_EQ(s.axes[0].probe_latches, 3u);
+    EXPECT_NEAR(s.axes[0].probe_last, kMarkDeg * kDeg * kCountsPerRad, 2.0);
+    EXPECT_TRUE(bus->outputs(0).touch_probe_function & touch_probe::kEnable2);  // armed again
+}
+
+TEST_F(ProbeWatchTest, OffByDefault) {
+    make(false);
+    const TelemetrySample s = run();
+    EXPECT_EQ(s.axes[0].probe_latches, 0u);
+    EXPECT_EQ(bus->outputs(0).touch_probe_function, 0);
+}
+
+}  // namespace

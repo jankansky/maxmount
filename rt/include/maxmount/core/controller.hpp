@@ -105,6 +105,9 @@ struct AxisTelemetry {
     bool brake_free = false;           // released by ReleaseBrake: the axis turns freely
     double home_offset = 0.0;          // rad added to the configured frame by homing
     double home_hint = std::numeric_limits<double>::quiet_NaN();  // saved hint (mark-only homing)
+    std::uint16_t probe_status = 0;    // raw 0x60B9, if mapped
+    std::uint32_t probe_latches = 0;   // probe watch: reference marks latched so far
+    std::int32_t probe_last = 0;       // probe watch: raw position of the last one (0x60BC)
     cia402::State state = cia402::State::Unknown;
     std::uint8_t flags = 0;
     std::uint32_t buffered = 0;
@@ -119,12 +122,17 @@ struct TelemetrySample {
     bool inputs_fresh = false;  // fieldbus delivered new inputs this cycle
     std::uint64_t bus_lost_frames = 0;
     std::uint64_t bus_wkc_errors = 0;
+    int bus_wkc_last = 0;       // working counter of the last frame
+    int bus_wkc_expected = 0;   // what a frame with every slave in OP returns
     std::array<AxisTelemetry, kMaxAxes> axes{};
 };
 
 struct ControllerConfig {
     nanos command_lead_ns = 1'000'000;  // commanded position is for t + lead (bus/drive delay)
     std::uint32_t telemetry_decimation = 1;
+    // Keep touch probe 2 armed on the encoder's reference mark while an axis is not homing,
+    // re-arming after each latch (commissioning: check the mark by turning an axis by hand).
+    bool probe_watch = false;
 };
 
 class Controller {
@@ -175,6 +183,8 @@ private:
         int on_cycles = 0;           // cycles in Switched On / Operation Enabled (brake release)
         std::uint16_t probe = 0;     // 0x60B8 probe bits sent this cycle
         bool probe_ready = false;    // the probe was seen switched off, so it can be armed afresh
+        std::uint32_t probe_latches = 0;  // probe watch
+        std::int32_t probe_last = 0;
     };
 
     void apply(const Command& c) noexcept;

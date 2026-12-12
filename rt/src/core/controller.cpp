@@ -410,6 +410,8 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
     const FieldbusStats bs = bus_.stats();
     ts.bus_lost_frames = bs.lost_frames;
     ts.bus_wkc_errors = bs.working_counter_errors;
+    ts.bus_wkc_last = bs.last_working_counter;
+    ts.bus_wkc_expected = bs.expected_working_counter;
 
     for (std::size_t i = 0; i < axes_.size(); ++i) {
         AxisRuntime& ax = axes_[i];
@@ -526,6 +528,21 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         out.target_position = to_counts(ax, o.pos);
         out.velocity_offset = to_velocity_units(ax, o.vel);
         out.torque_offset = 0;
+        if (cfg_.probe_watch && ax.homing == HomingState::Idle) {
+            // Off until the drive reports the probe off, then armed until it stores a position.
+            namespace tp = touch_probe;
+            if (!ax.probe_ready) {
+                ax.probe = 0;
+                ax.probe_ready = (in.touch_probe_status & tp::kEnable2) == 0;
+            } else {
+                ax.probe = tp::kEnable2 | tp::kZeroImpulse2 | tp::kPositiveEdge2;
+                if ((in.touch_probe_status & tp::kEnable2) != 0 && (in.touch_probe_status & tp::kStored2) != 0) {
+                    ++ax.probe_latches;
+                    ax.probe_last = in.touch_probe_2;
+                    ax.probe_ready = false;
+                }
+            }
+        }
         out.touch_probe_function =
             static_cast<std::uint16_t>((ax.cfg.homing.limit_switches_off ? touch_probe::kLimitSwitchesOff : 0) | ax.probe);
         if (ax.homing != HomingState::Idle) flags |= axis_flags::Homing;
@@ -543,6 +560,9 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         at.motor_position = in.motor_position;
         at.velocity_actual = in.velocity_actual;
         at.torque_actual = in.torque_actual;
+        at.probe_status = in.touch_probe_status;
+        at.probe_latches = ax.probe_latches;
+        at.probe_last = ax.probe_last;
         at.homing = ax.homing;
         at.homing_result = ax.homing_result;
         at.home_offset = ax.home_offset;

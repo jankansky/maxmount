@@ -69,6 +69,7 @@ struct Options {
     std::optional<double> jog_by_deg, jog_vel_deg_s, jog_acc_deg_s2;
     bool yes = false;
     bool no_zenoh = false;
+    bool probe_watch = false;
     std::string state_dir;  // homed-axis positions (PositionStore); empty = the default
     // ad-hoc EtherCAT monitor without a system file
     std::string soem_interface, descriptor_path;
@@ -87,6 +88,8 @@ void usage() {
         "      --yes             skip the confirmation prompt\n"
         "  --serve               accept trajectories and commands over Zenoh until Ctrl-C\n"
         "  --no-zenoh            do not start the Zenoh bridge even if configured\n"
+        "  --probe-watch         keep touch probe 2 armed on the reference mark when not homing;\n"
+        "                        the report shows each axis's latches (count, last position)\n"
         "options:\n"
         "  --system FILE         system configuration (default: built-in simulation)\n"
         "  --axes A,B            use only these axes, e.g. a test bench with one drive\n"
@@ -134,6 +137,7 @@ Options parse(int argc, char** argv) {
         else if (a == "--demo") o.mode = Mode::Demo;
         else if (a == "--serve") o.mode = Mode::Serve;
         else if (a == "--no-zenoh") o.no_zenoh = true;
+        else if (a == "--probe-watch") o.probe_watch = true;
         else if (a == "--state-dir") o.state_dir = next();
         else if (a == "--jog") { o.mode = Mode::Jog; o.jog_axis = next(); }
         else if (a == "--by") o.jog_by_deg = num();
@@ -230,6 +234,7 @@ public:
         for (const auto& a : sys_.axes) axes.push_back(a.axis);
         ControllerConfig cc;
         cc.command_lead_ns = sys_.command_lead;
+        cc.probe_watch = opt_.probe_watch;
         controller_ = std::make_unique<Controller>(*bus_, axes, cc);
         // The last position of each homed axis: the hint for homing on a reference mark.
         if (std::any_of(sys_.axes.begin(), sys_.axes.end(), [](const config::AxisEntry& a) {
@@ -600,9 +605,10 @@ private:
                     ns_to_s(loop_->stats().max_wake_latency_ns.exchange(0)) * 1e6,
                     static_cast<unsigned long long>(loop_->stats().overruns.load()));
         if (hardware()) {
-            std::printf("  stale %llu lost %llu wkc-err %llu", static_cast<unsigned long long>(stale_),
+            std::printf("  stale %llu lost %llu wkc-err %llu (wkc %d/%d)", static_cast<unsigned long long>(stale_),
                         static_cast<unsigned long long>(last_.bus_lost_frames),
-                        static_cast<unsigned long long>(last_.bus_wkc_errors));
+                        static_cast<unsigned long long>(last_.bus_wkc_errors), last_.bus_wkc_last,
+                        last_.bus_wkc_expected);
         }
         std::printf(" |");
         for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
@@ -616,6 +622,9 @@ private:
                 std::printf(" pos %11.0f cnt", a.act_pos);
             }
             if (hardware()) std::printf(" ferr %6d di 0x%08x", a.following_error, a.digital_inputs);
+            if (opt_.probe_watch) {
+                std::printf(" tp 0x%04x marks %u last %d", a.probe_status, a.probe_latches, a.probe_last);
+            }
             std::printf(" flags 0x%02x |", a.flags);
             max_err_[i] = 0.0;
         }

@@ -17,8 +17,9 @@
 #
 # Environment: SYS (system file, default config/systems/sim-altaz/system.yaml),
 # MM_RT_CPU (CPU for mount-rt's RT thread, default 3 on Linux; macOS cannot pin threads),
-# MM_RT_BIN (mount-rt to run; default the first build/ or build-*/ configured with Zenoh,
-# which --serve needs, else build/rt/mount-rt), MM_REAL (components among dslr, optics,
+# MM_RT_ARGS (more mount-rt options, e.g. "--probe-watch"), MM_RT_BIN (mount-rt to run;
+# default the first build/ or build-*/ configured with Zenoh, which --serve needs, else
+# build/rt/mount-rt), MM_REAL (components among dslr, optics,
 # zwo and widefield to run on real hardware, without --sim: e.g. MM_REAL="zwo optics" with
 # SYS=config/systems/bench-optics/system.yaml; the system file then says which backend each uses).
 set -u
@@ -63,7 +64,7 @@ ORDER=(rt serve gui adsb dslr optics zwo widefield)
 # Command line for each component, and a pgrep -f pattern that finds it.
 cmd_of() {
   case "$1" in
-    rt)        echo "$RT --system $SYS --serve$RT_CPU_ARG" ;;
+    rt)        echo "$RT --system $SYS --serve$RT_CPU_ARG${MM_RT_ARGS:+ $MM_RT_ARGS}" ;;
     serve)     echo "$SVC --system $SYS serve" ;;
     gui)       echo "$SVC --system $SYS gui" ;;
     adsb)      echo "$SVC --system $SYS adsb-sim" ;;
@@ -206,7 +207,7 @@ case "$action" in
     check_names "$1"
     exec tail -n 50 -F "$LOGDIR/$1.log" ;;
   -h|--help|help)
-    sed -n '3,23p' "$0" | sed 's/^# \{0,1\}//' ;;
+    sed -n '3,24p' "$0" | sed 's/^# \{0,1\}//' ;;
   *)
     echo "usage: tools/mm start|stop|restart [NAME...] | status | logs NAME   (tools/mm help)" >&2
     exit 2 ;;
