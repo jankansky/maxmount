@@ -487,6 +487,8 @@ class CameraService:
                        self._spectrum_pub, s.declare_subscriber(self.client.key("svc/status"), self._on_svc_status)]
         if self.wheel_id:
             self._decls.append(s.declare_subscriber(self.client.key(f"filterwheel/{self.wheel_id}/status"), self._on_wheel))
+            # The focuser on the same optics: flats record its position (their dust donuts move with focus).
+            self._decls.append(s.declare_subscriber(self.client.key(f"focuser/{self.wheel_id}/status"), self._on_focuser))
         for fn in (self._camera_loop, self._status_loop):
             t = threading.Thread(target=fn, daemon=True, name=fn.__name__)
             t.start()
@@ -540,6 +542,19 @@ class CameraService:
                  if slot.kind == "grating" else None)
             self.backend.set_spectro(g, slot.name)
             self._set(message=f"{slot.name} in the beam: spectrum mode" if g else f"{slot.name} in the beam")
+
+    def _on_focuser(self, sample) -> None:
+        st = mpb.FocuserStatus()
+        try:
+            st.ParseFromString(sample.payload.to_bytes())
+        except Exception:  # noqa: BLE001
+            return
+        if hasattr(self.backend, "focus_position"):
+            self.backend.focus_position = int(st.position) if st.connected else None
+
+    def wheel_slots(self) -> list[tuple[str, str]]:
+        """The filter wheel's slots, (name, kind), from its status ([] until it has reported)."""
+        return list(self._wheel_slots)
 
     def wheel_to(self, target: str, timeout_s: float = 60.0) -> tuple[bool, str, str]:
         """Turn the filter wheel to a slot (by kind, e.g. "dark", or by name) and wait until its

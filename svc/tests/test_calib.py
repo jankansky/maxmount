@@ -125,7 +125,7 @@ def test_dark_sweep_through_the_blank_then_the_model(tmp_path):
     cam, turned = _sweep_cam(tmp_path)
     cam.set("gain", "150")
     cam.dark_sweep("start")
-    with pytest.raises(Exception, match="dark sweep"):
+    with pytest.raises(Exception, match="taking darks or flats"):
         cam.set("gain", "50")  # the sweep owns the settings
     busy, note = cam.dark_status()
     assert busy and note.startswith("dark sweep")
@@ -198,3 +198,67 @@ def test_sweep_waits_for_the_cooler_to_hold(tmp_path):
     cam.COOLER_SETTLE_S = 0.1
     cam._update_cooler = lambda: setattr(cam, "_temperature", 5.0)
     assert "did not settle" in cam._wait_cooler()
+
+
+def _flats_cam(tmp_path):
+    """The sweep camera with a dark model fitted (through the blank), a flat library and a wheel."""
+    cam, turned = _sweep_cam(tmp_path)
+    cam.set("gain", "150")
+    cam.flat_lib = flats.FlatLibrary(tmp_path / "flats")
+    cam.dark_sweep("start")
+    _wait_sweep(cam)
+    assert cam.dark_model() is not None, cam._sweep_msg
+    cam.wheel_slots = lambda: [("L", "filter"), ("r'", "filter"), ("SA200", "grating"), ("Blank", "dark")]
+    turned.clear()
+    cam.PANEL_FLAT_FRAMES = 16
+    return cam, turned
+
+
+def _blocks(a, k=16):
+    h, w = (a.shape[0] // k) * k, (a.shape[1] // k) * k
+    return a[:h, :w].reshape(h // k, k, w // k, k).mean(axis=(1, 3))
+
+
+def test_panel_flats_per_filter_recover_the_response(tmp_path):
+    cam, turned = _flats_cam(tmp_path)
+    full = 4095 * 3.6 * 10 ** (-150 / 200)  # e- at full scale, gain 150 (the simulator's 12 bits)
+    cam.panel_e_ms = 0.40 * full / 2500     # 40 % in 2.5 s
+    cam.focus_position = 1234
+    cam.set("roi", "320x240")
+    cam.panel_flats("start")
+    _wait_sweep(cam)
+    msg = cam._sweep_msg
+    assert msg.startswith("panel flats done: L (16 × ") and "r' (16 × " in msg and "failed" not in msg, msg
+    assert turned == ["L", "r'", "L"] and cam.filter_name == "L"  # every filter, then back
+    assert cam.v["roi"] == "320x240" and cam.v["exposure_ms"] == 10 and cam.v["flat"] == "on"  # put back
+    resp = cam.panel_response()
+    for f in ("L", "r'"):
+        flat, hdr, p = cam.flat_lib.latest(f)
+        assert hdr["FLATSRC"] == "panel" and hdr["FILTER"] == f and hdr["FOCUSPOS"] == 1234 and hdr["NCOMBINE"] == 16
+        assert 1000 <= hdr["EXPTIME"] * 1000 <= 6000 and 0.25 <= hdr["FLATLEV"] <= 0.6
+        ratio = _blocks(flat) / _blocks(resp / np.median(resp[60:180, 80:240]))
+        assert np.abs(ratio - 1).max() < 0.01, np.abs(ratio - 1).max()  # vignetting and the donut, to 1 %
+    # The flat calibrates the panel's light flat; moving the focus is flagged.
+    cam.set_filter("r'", "filter")
+    assert "dividing by flat_r_" in cam.cal_note() and "focuser" not in cam.cal_note()
+    cam.focus_position = 2000
+    assert "taken at focuser 1234, now 2000" in cam.cal_note()
+
+
+def test_panel_flats_refusals_and_a_too_bright_panel(tmp_path):
+    cam, _ = _flats_cam(tmp_path)
+    with pytest.raises(Exception, match="no slot V"):
+        cam.panel_flats("V")
+    cam.set_filter("Blank", "dark")
+    with pytest.raises(Exception, match="not a filter"):
+        cam.panel_flats("here")
+    cam.set_filter("L", "filter")
+    cam.panel_e_ms = 10.0  # saturated even at 1 s
+    cam.panel_flats("here")
+    _wait_sweep(cam)
+    assert "failed: L:" in cam._sweep_msg and "dim the panel" in cam._sweep_msg, cam._sweep_msg
+    cam.panel_e_ms = 0.0   # the panel is off
+    cam.panel_flats("L")
+    _wait_sweep(cam)
+    assert "is the panel on?" in cam._sweep_msg, cam._sweep_msg
+    assert cam.flat_lib.latest("L") is None

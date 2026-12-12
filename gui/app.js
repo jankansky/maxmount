@@ -501,7 +501,15 @@ function ZwoPanel({ cam, frames, send, profile, dslrRunning }) {
           const capped = e.shiftKey;
           if (window.confirm(capped ? 'C8 capped, cooler on, then OK: a dark sweep (about 20 minutes), then the dark model.'
             : 'Cooler on, then OK: the wheel turns to the blank for a dark sweep (about 20 minutes), then the dark model.')) cmd({ set: { name: 'dark_sweep', value: capped ? 'capped' : 'start' } });
-        }}>${cam.dark_active ? 'Cancel darks' : 'Dark sweep'}</button>
+        }}>${cam.dark_active ? 'Cancel' : 'Dark sweep'}</button>
+      <button class="btn" disabled=${!cam.connected || cam.recording}
+        title="Panel flats: with a flat panel on the C8 (dimmed by DC or ND layers, not PWM), the wheel turns to each filter in turn; for each, an exposure of at least 1 s for about 40 % of full scale, 40 frames, each minus its dark (take a dark sweep first), combined and saved for that filter with the focuser position. Full frames at the current gain. Shift-click: the filter in the beam only (no wheel)."
+        onClick=${(e) => {
+          if (cam.dark_active) { cmd({ set: { name: 'panel_flats', value: '0' } }); return; }
+          const here = e.shiftKey;
+          if (window.confirm(here ? `Panel on the C8, cooler on, then OK: flats for ${cam.filter || 'the filter in the beam'}.`
+            : 'Panel on the C8, cooler on, then OK: flats for every filter in the wheel (a few minutes each).')) cmd({ set: { name: 'panel_flats', value: here ? 'here' : 'start' } });
+        }}>${cam.dark_active ? 'Cancel' : 'Panel flats'}</button>
       <${ViewControls} cam=${cam} cmd=${cmd} cv=${cv} colour=${!!shown?.color} />
       <button class="btn primary" disabled=${off} onClick=${() => cmd({ capture: { bulb_s: 0 } })}>${busy ? 'Saving…' : 'Capture frame'}</button>
       <${InspectButton} frame=${frames?.capture} />

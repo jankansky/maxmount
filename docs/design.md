@@ -698,8 +698,10 @@ in its service.
   `FILTER` in saved headers.
 - **Built:** the dark sweep through the blank. It waits for the cooler's target, checks for light
   leaks, and the model reports in the camera's own ADC bits.
-- **Not yet:** panel flats, the photon transfer ramp, the nightly quick check on a schedule, and
-  calibration in transit quick-look.
+- **Built:** panel flats per filter (one action), with the focuser position in each flat and a
+  warning when the focus has moved since.
+- **Not yet:** the flat checks below, the photon transfer ramp, the nightly quick check on a
+  schedule, and calibration in transit quick-look.
 
 **Darks at a fixed −10 °C.**
 - **Taken through the filter wheel's opaque blank,** so they run unattended with no cap on the C8.

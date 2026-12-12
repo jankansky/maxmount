@@ -469,6 +469,8 @@ def _serve_camera(sys_: SystemSettings, backend, camera_id: str, data_dir: str, 
         svc = CameraService(client, backend, camera_id, data_dir, fps, wheel_id=wheel_id, vsx_lookup=sys_.spectra.vsx_lookup)
         if wheel_id and hasattr(backend, "wheel_to"):
             backend.wheel_to = svc.wheel_to  # dark sweeps through the wheel's blank
+            if hasattr(backend, "wheel_slots"):
+                backend.wheel_slots = svc.wheel_slots  # panel flats for every filter
         if save_to in svc.storage:
             svc._save_to = save_to
         cleanup = setup(client) if setup else None

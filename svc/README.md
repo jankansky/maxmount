@@ -283,7 +283,25 @@ one set per filter.
 
   Filter, settings and video come back afterwards. About 20 minutes for two gains. "quick"
   takes the bias and 1 s only, as a nightly check.
-- **Not built yet:** panel flats. See the C8 calibration plan in `docs/design.md`.
+- **Panel flats** (C8 panel, after a dark sweep; shift-click: the filter in the beam only):
+  1. with a flat panel on the C8, the sensor settles at the cooler's target as for darks;
+  2. the wheel turns to each filter slot (kinds `filter` and `empty`), or the filters named
+     (`panel_flats` = `L,r'`);
+  3. test frames find the exposure for about 40 % of full scale, never under 1 s: a panel
+     dimmed by PWM bands a rolling shutter's shorter frames. Too bright at 1 s or too faint
+     at 60 s is reported, with what to do;
+  4. 40 frames (`PANEL_FLAT_FRAMES`), each minus its dark (master or the dark model) and
+     normalised; frames outside 25–60 % of full scale are dropped (the panel drifting);
+  5. combined (the mean without each pixel's extremes), normalised to the centre, and saved
+     as `flat_<filter>_<UTC>.fits` with the exposure, level, the per-pixel noise of the flat
+     and the focuser position (`FOCUSPOS`).
+
+  Full frames, RAW16, bin 1, at the current gain; settings, filter and video come back
+  afterwards. The status reports each filter's frames, level, noise and corner level. The
+  Flat line warns when the focuser has moved more than 300 steps since the flat: defocus for
+  transits changes the dust donuts.
+- **Not built yet:** the photon transfer and linearity ramp, and the flat checks (panel turned
+  90°, twilight against panel, star flat). See the C8 calibration plan in `docs/design.md`.
 
 **Widefield photometry** (`wfphot.py`; Photometry on). Each solve also calibrates the frame
 against Gaia DR3, in G.

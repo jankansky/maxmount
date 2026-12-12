@@ -200,9 +200,10 @@ class Calibrated:
                 out = flats.apply(out, f, d[1], self.full_scale())
         return out
 
-    def signal(self, raw: np.ndarray, origin=None) -> np.ndarray | None:
+    def signal(self, raw: np.ndarray, origin=None, flat: bool | None = None) -> np.ndarray | None:
         """The light in a raw frame (float32): (frame - dark) / flat, unstable pixels filled;
-        the flat only with Flat on. None without a dark (master or model)."""
+        the flat only with Flat on (flat=False: never, as for taking flats). None without a
+        dark (master or model)."""
         d = self._dark(raw.shape, origin)
         if d is None:
             return None
@@ -210,7 +211,8 @@ class Calibrated:
         bad = self._bad(raw.shape, origin)
         if bad is not None:
             out = darks.fill_bad(out, bad, self._fill_step())
-        if self.v.get("flat") == "on" and (f := self._flat_for(raw.shape, origin)) is not None:
+        use = self.v.get("flat") == "on" if flat is None else flat
+        if use and (f := self._flat_for(raw.shape, origin)) is not None:
             out /= np.maximum(f, np.float32(0.05))
         return out
 
@@ -241,6 +243,9 @@ class Calibrated:
             flat = (("dividing by" if self.v.get("flat") == "on" and on else
                      "not dividing (flat off)" if self.v.get("flat") != "on" else "not dividing (needs the dark on)")
                     + f" {p.name}, {hdr.get('NCOMBINE', '?')} frames, {flats.age_text(hdr)}")
+            fp, now = hdr.get("FOCUSPOS"), getattr(self, "focus_position", None)
+            if fp is not None and now is not None and abs(int(now) - int(fp)) > getattr(self, "FLAT_FOCUS_TOL", 300):
+                flat += f"; taken at focuser {int(fp)}, now {int(now)}: its dust donuts no longer match"
         return dark + "\nFlat: " + flat
 
     def calib_headers(self) -> dict:

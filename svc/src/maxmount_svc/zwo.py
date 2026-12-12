@@ -380,6 +380,8 @@ class _ZwoBase(calib.Calibrated):
         self.adc_bits = 12                       # the ADC (the SDK's BitDepth): the dark model reports in its counts
         # Dark sweeps (dark_sweep): through the wheel's blank (wheel_to, set by the service) or capped.
         self.wheel_to = None                     # (kind or name) -> (ok, message, the slot that was in the beam)
+        self.wheel_slots = None                  # () -> [(name, kind)] of the wheel (set by the service)
+        self.focus_position: int | None = None   # the C8's focuser, from its status (flats record it)
         self.sweep_gains = (0, 100)              # SDK gain units (0.1 dB); config: zwo.dark_gains
         self._sweep: threading.Thread | None = None
         self._sweep_cancel = threading.Event()
@@ -490,7 +492,7 @@ class _ZwoBase(calib.Calibrated):
         self._sweep_msg = f"dark sweep: {len(plan)} masters, about {mins:.0f} min"
         self._sweep.start()
 
-    def _wait_cooler(self) -> str:
+    def _wait_cooler(self, label: str = "dark sweep") -> str:
         if not self.has_cooler:
             return ""
         start = time.monotonic()
@@ -505,11 +507,11 @@ class _ZwoBase(calib.Calibrated):
                 held = now if held is None else held
                 if now - held >= self.COOLER_HOLD_S:
                     return ""
-                self._sweep_msg = (f"dark sweep: holding {target:g} °C ({t:.1f} °C) for "
+                self._sweep_msg = (f"{label}: holding {target:g} °C ({t:.1f} °C) for "
                                    f"{self.COOLER_HOLD_S - (now - held):.0f} s more")
             else:
                 held = None
-                self._sweep_msg = f"dark sweep: waiting for the sensor to reach {target:g} °C ({t:.1f} °C)"
+                self._sweep_msg = f"{label}: waiting for the sensor to reach {target:g} °C ({t:.1f} °C)"
             if now > end + (self.COOLER_HOLD_S if held is not None else 0):
                 return (f"the sensor did not settle at {target:g} °C in {(now - start) / 60:.0f} min ({t:.1f} °C, "
                         f"cooler {self._cooler_power:.0f} %): too warm for this set point?")
@@ -594,6 +596,196 @@ class _ZwoBase(calib.Calibrated):
         if value != "quick":
             self._fit()
 
+    # -- panel flats ------------------------------------------------------------------------------
+    PANEL_FLAT_FRAMES = 40
+    PANEL_FLAT_LEVEL = 0.40          # of full scale: ~20k e- at gain 0, well inside the linear range
+    PANEL_FLAT_OK = (0.25, 0.60)     # a frame outside this is not used (the panel drifted)
+    PANEL_FLAT_MIN_MS = 1000.0       # a PWM-dimmed panel bands a rolling shutter's shorter frames
+    PANEL_FLAT_MAX_MS = 60000.0
+    FLAT_FOCUS_TOL = 300             # focuser steps: beyond this the flat's dust donuts no longer match
+
+    def panel_flats(self, value: str) -> None:
+        """Flats from a panel on the C8, or cancel ("0"). "start": every filter slot of the wheel
+        (kind filter), turning back to the one in the beam afterwards; "here": the filter in the
+        beam only; or the filters by name, comma-separated. Per filter: the exposure for about
+        40 % of full scale (at least 1 s), PANEL_FLAT_FRAMES frames, each minus its dark (master
+        or model: take darks first) and normalised, combined (mean without each pixel's extremes)
+        and saved as flat_<filter>_<UTC>.fits with the focuser position (FOCUSPOS). Full frames,
+        RAW16, bin 1, at the current gain and the cooler's target."""
+        if value in ("0", "cancel", "stop"):
+            self._sweep_cancel.set()
+            return
+        if self.flat_lib is None:
+            raise CameraError("no flat library (data directory)")
+        if self._sweep is not None and self._sweep.is_alive():
+            raise CameraError("already taking darks or flats")
+        if self.recording or (self._spec_rec is not None and self._spec_rec.active):
+            raise CameraError("stop recording before taking flats")
+        if self.has_cooler and self.v.get("cooler") != "on":
+            raise CameraError("turn the cooler on: the flats' darks are for the temperature the camera works at")
+        if "RAW16" not in self.types:
+            raise CameraError("this camera has no RAW16")
+        slots = list(self.wheel_slots()) if self.wheel_slots is not None else []
+        here = self.filter_name
+        if value == "here":
+            if self.filter_kind in ("dark", "grating"):
+                raise CameraError(f"{here} is in the beam: not a filter for flats")
+            filters = [here]
+        elif value == "start":
+            if self.wheel_to is None or not slots:
+                raise CameraError("no filter wheel: put the filter in and use 'here'")
+            filters = [n for n, k in slots if k in ("filter", "empty")]
+        else:
+            filters = [f.strip() for f in value.split(",") if f.strip()]
+            unknown = [f for f in filters if f not in {n for n, _k in slots}]
+            if unknown:
+                raise CameraError(f"panel_flats: no slot {', '.join(unknown)} (start, here, a list of filters, or cancel)")
+            if self.wheel_to is None:
+                raise CameraError("no filter wheel to turn")
+        if not filters:
+            raise CameraError("the wheel has no filter slots")
+        self._sweep_cancel.clear()
+        self._sweep = threading.Thread(target=self._panel_run, args=(filters, value != "here"), daemon=True, name="panel-flats")
+        self._sweep_msg = f"panel flats: {', '.join(filters)}"
+        self._sweep.start()
+
+    def _panel_level(self, raw) -> float | None:
+        """A frame's light as a fraction of full scale (dark subtracted), or None without a dark."""
+        sig = self.signal(raw, flat=False)
+        if sig is None:
+            return None
+        h, w = sig.shape
+        return float(np.median(sig[h // 4:3 * h // 4, w // 4:3 * w // 4])) / self.full_scale()
+
+    def _panel_exposure(self, name: str) -> float:
+        """The exposure (ms) giving PANEL_FLAT_LEVEL, from test frames; raises CameraError."""
+        ms = max(self.PANEL_FLAT_MIN_MS, min(float(self.v["exposure_ms"]), self.PANEL_FLAT_MAX_MS))
+        lo, hi = self.PANEL_FLAT_OK
+        for _ in range(8):
+            if self._sweep_cancel.is_set():
+                raise CameraError("cancelled")
+            self.set("exposure_ms", f"{ms:g}")
+            self._sweep_msg = f"panel flats, {name}: finding the exposure ({ms / 1000:g} s)"
+            level = self._panel_level(self._snapshot(self._sweep_cancel))
+            if level is None:
+                raise CameraError(f"no dark for {ms / 1000:g} s at this gain: take a dark sweep first")
+            if lo <= level <= hi:
+                return ms
+            if level <= 0.002:
+                new = ms * 10
+            elif level >= 0.95:
+                new = ms / 4  # saturated: the level says little
+            else:
+                new = ms * self.PANEL_FLAT_LEVEL / level
+            if new < self.PANEL_FLAT_MIN_MS and ms <= self.PANEL_FLAT_MIN_MS:
+                raise CameraError(f"{level:.0%} of full scale at {ms / 1000:g} s: dim the panel (DC or ND layers; "
+                                  f"PWM bands frames shorter than {self.PANEL_FLAT_MIN_MS / 1000:g} s)")
+            if new > self.PANEL_FLAT_MAX_MS and ms >= self.PANEL_FLAT_MAX_MS:
+                raise CameraError(f"only {level:.1%} of full scale at {ms / 1000:g} s: is the panel on?")
+            ms = min(max(new, self.PANEL_FLAT_MIN_MS), self.PANEL_FLAT_MAX_MS)
+        raise CameraError("the level did not settle (is the panel flickering?)")
+
+    def _panel_one(self, name: str) -> str:
+        """Take, combine and save one filter's flat; returns its summary."""
+        ms = self._panel_exposure(name)
+        n_want = self.PANEL_FLAT_FRAMES
+        stack, halves, levels, temps, skipped = darks.Stack(), [None, None], [], [], 0
+        lo, hi = self.PANEL_FLAT_OK
+        while stack.n < n_want and skipped <= n_want // 4:
+            if self._sweep_cancel.is_set():
+                raise CameraError("cancelled")
+            self._sweep_msg = f"panel flats, {name}: frame {stack.n + 1}/{n_want}, {ms / 1000:g} s"
+            sig = self.signal(self._snapshot(self._sweep_cancel), flat=False)
+            if sig is None:
+                raise CameraError("the dark went away")
+            h, w = sig.shape
+            level = float(np.median(sig[h // 4:3 * h // 4, w // 4:3 * w // 4])) / self.full_scale()
+            if not lo <= level <= hi:
+                skipped += 1
+                continue
+            norm = (sig / np.float32(level * self.full_scale())).astype(np.float32)
+            stack.add(norm)
+            k = stack.n % 2
+            halves[k] = norm.copy() if halves[k] is None else halves[k] + norm
+            levels.append(level)
+            self._update_cooler()
+            if math.isfinite(self._temperature):
+                temps.append(self._temperature)
+        if stack.n < max(4, n_want // 2):
+            raise CameraError(f"only {stack.n} frames in range ({skipped} out of {lo:.0%}–{hi:.0%}): the panel drifts?")
+        flat = stack.master()
+        h, w = flat.shape
+        flat /= np.float32(np.median(flat[h // 4:3 * h // 4, w // 4:3 * w // 4]))
+        # Noise per pixel of the flat: the two halves of the frames against each other.
+        na, nb = (stack.n + 1) // 2, stack.n // 2
+        d = halves[1] / na - halves[0] / nb
+        c = d[h // 4:3 * h // 4, w // 4:3 * w // 4]
+        noise = 1.4826 * float(np.median(np.abs(c - np.median(c)))) / 2
+        k = max(4, min(h, w) // 10)
+        corners = float(np.median(np.concatenate([flat[:k, :k].ravel(), flat[:k, -k:].ravel(), flat[-k:, :k].ravel(), flat[-k:, -k:].ravel()])))
+        level = float(np.median(levels))
+        cards = [("IMAGETYP", "Master Flat"), ("FILTER", name), ("FLATSRC", "panel"), ("EXPTIME", ms / 1000),
+                 ("GAIN", self.cal_gain_db(), "dB (SDK gain / 10)"), ("NCOMBINE", stack.n, "frames: mean without each pixel's min and max"),
+                 ("FLATLEV", round(level, 3), "frames' level, fraction of full scale"), ("FLATNOIS", round(noise, 5), "per-pixel noise"),
+                 ("DATE-OBS", time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime())), ("INSTRUME", self.model)]
+        if self.focus_position is not None:
+            cards.append(("FOCUSPOS", int(self.focus_position), "focuser steps"))
+        if temps:
+            cards.append(("CCD-TEMP", round(sum(temps) / len(temps), 2), "sensor temperature, C"))
+        p = self.flat_lib.save(flat, cards, key=name)
+        log.info("zwo: panel flat %s: %d x %g s, level %.2f, noise %.4f, corners %.3f", p.name, stack.n, ms / 1000, level, noise, corners)
+        return (f"{name} ({stack.n} × {ms / 1000:g} s at {level:.0%}, noise {noise:.2%}, corners {corners:.0%}"
+                + (f", {skipped} frames out of range" if skipped else "") + ")")
+
+    def _panel_run(self, filters: list[str], turn: bool) -> None:
+        saved = {k: self.v[k] for k in ("image_type", "bin", "roi", "exposure_ms")}
+        was_video, back, done, failed = self._video, None, [], []
+        try:
+            why = self._wait_cooler("panel flats")
+            if why:
+                self._sweep_msg = f"panel flats: {why}"
+                return
+            if self._video:
+                self._stop_video()
+            for k, v in (("image_type", "RAW16"), ("bin", "1"), ("roi", "full")):
+                if self.v[k] != v:
+                    self.set(k, v)
+            for name in filters:
+                if self._sweep_cancel.is_set():
+                    break
+                if turn:
+                    self._sweep_msg = f"panel flats: turning the wheel to {name}"
+                    ok, msg, before = self.wheel_to(name)
+                    back = back or before
+                    if not ok:
+                        failed.append(f"{name}: the wheel: {msg}")
+                        continue
+                try:
+                    done.append(self._panel_one(name))
+                except CameraError as e:
+                    if self._sweep_cancel.is_set():
+                        break
+                    failed.append(f"{name}: {e}")
+        except Exception as e:  # noqa: BLE001 - reported in the status
+            failed.append(f"{type(e).__name__}: {e}")
+        finally:
+            for k, v in saved.items():
+                try:
+                    if self.v[k] != v:
+                        self.set(k, str(v))
+                except Exception as e:  # noqa: BLE001
+                    log.warning("zwo: restoring %s after the panel flats: %s", k, e)
+            if back:
+                try:
+                    self.wheel_to(back)
+                except Exception as e:  # noqa: BLE001
+                    log.warning("zwo: turning the wheel back to %s: %s", back, e)
+            if was_video and not self._video:
+                self._start_video()
+        head = "panel flats cancelled" if self._sweep_cancel.is_set() else "panel flats done" if not failed else "panel flats"
+        self._sweep_msg = (head + (": " + "; ".join(done) if done else ": none taken")
+                           + ("; failed: " + "; ".join(failed) if failed else ""))
+
     def fit_dark_model(self) -> None:
         if self.dark_lib is None:
             raise CameraError("no dark library (data directory)")
@@ -657,12 +849,15 @@ class _ZwoBase(calib.Calibrated):
         if name == "dark_sweep":  # an action: masters through the blank (or capped) for the dark model
             self.dark_sweep(value)
             return
+        if name == "panel_flats":  # an action: flats from a panel, per filter
+            self.panel_flats(value)
+            return
         if name == "dark_model":  # an action: fit the dark model to the sweeps
             self.fit_dark_model()
             return
         if (self._sweep is not None and self._sweep.is_alive() and threading.current_thread() is not self._sweep
                 and name not in ("dark", "flat", "anti_dew")):
-            raise CameraError("taking a dark sweep: wait for it to finish (or cancel it)")
+            raise CameraError("taking darks or flats: wait for them to finish (or cancel)")
         if name in ("dark", "flat"):
             if value not in ("on", "off"):
                 raise CameraError(f"{name}: '{value}' not offered (on, off)")
@@ -1249,6 +1444,7 @@ class ZwoSimBackend(_ZwoBase):
         self._temperature = 24.5
         self.ambient_c = 24.5
         self.time_scale = 1.0  # tests: single exposures take this fraction of their time
+        self.panel_e_ms: float | None = None  # a panel on the aperture: its light, e-/ms per pixel (0: switched off)
         self._cool_t = time.monotonic()
         rng = np.random.default_rng(seed)
         w, h = self.sensor
@@ -1407,6 +1603,9 @@ class ZwoSimBackend(_ZwoBase):
         g = self.spectro
         dark = self.filter_kind == "dark"
         e = np.full((h, w), 0.0 if dark else 2.0 * b * b, np.float32)  # sky, e-/ms per (binned) px
+        panel = self.panel_e_ms is not None and not dark
+        if panel:  # a flat panel on the aperture: even light through the optics' response, no stars
+            e = self.panel_response(sx, sy, sw, sh, b) * np.float32(self.panel_e_ms * b * b)
         hx, hy = self._hot[:, 0], self._hot[:, 1]
         hin = (hx >= sx) & (hx < sx + sw) & (hy >= sy) & (hy < sy + sh)
         np.add.at(e, ((hy[hin] - sy) // b, (hx[hin] - sx) // b), self._hot_rate[hin] / 1000.0)
@@ -1417,7 +1616,7 @@ class ZwoSimBackend(_ZwoBase):
         py = (self._stars[:, 1] + fy + shy) % H
         flux = self._stars[:, 2] * 2 * math.pi * self.SEEING_PX ** 2
         reach = 40 * b + (float(g.s_of(g.wl_max_nm)) if g is not None else 0)
-        near = (px > sx - reach) & (px < sx + sw + reach) & (py > sy - reach) & (py < sy + sh + reach) & (not dark)
+        near = (px > sx - reach) & (px < sx + sw + reach) & (py > sy - reach) & (py < sy + sh + reach) & (not dark) & (not panel)
         idx = np.nonzero(near)[0]
         bright = set(idx[np.argsort(flux[idx])[::-1][:6]].tolist()) if g is not None else set()
         for i in idx:
@@ -1430,7 +1629,7 @@ class ZwoSimBackend(_ZwoBase):
                 if i in bright:
                     self._spectrum(e, cx, cy, float(flux[i]), "star", defocus, g, b, sx, sy)
         cx, cy = (tx + shx - sx) / b, (ty + shy - sy) / b
-        if dark:
+        if dark or panel:
             pass
         elif self._kind() == "star":
             if g is None:
@@ -1469,6 +1668,23 @@ class ZwoSimBackend(_ZwoBase):
         if t_ == "RGB24":
             return superpixel_rgb(a8).repeat(2, 0).repeat(2, 1)[:h, :w] if self.color else np.repeat(a8[..., None], 3, -1)
         return a8
+
+    def panel_response(self, sx=0, sy=0, sw=None, sh=None, b=1) -> np.ndarray:
+        """What a flat of the simulated C8 should measure (unbinned window, binned by b): light
+        falling to 85 % at the corners, a dust donut (a ring 3 % deep, 16 % of the sensor across) and 0.5 % rms pixel
+        to pixel. Fixed: tests compare flats with it."""
+        W, H = self.sensor
+        if getattr(self, "_resp", None) is None or self._resp.shape != (H, W):
+            rng = np.random.default_rng(1533)
+            y, x = np.mgrid[0:H, 0:W].astype(np.float32)
+            r2 = ((x - 0.51 * W) ** 2 + (y - 0.49 * H) ** 2) / ((0.5 * W) ** 2 + (0.5 * H) ** 2)
+            dr = np.hypot(x - 0.3 * W, y - 0.62 * H)
+            donut = 0.03 * np.exp(-(((dr - 0.08 * min(W, H)) / (0.02 * min(W, H))) ** 2))
+            self._resp = ((1 - 0.15 * r2 - donut) * (1 + 0.005 * rng.standard_normal((H, W)))).astype(np.float32)
+        sw = W if sw is None else sw
+        sh = H if sh is None else sh
+        m = self._resp[sy:sy + sh, sx:sx + sw]
+        return m if b == 1 else m.reshape(sh // b, b, sw // b, b).mean(axis=(1, 3))
 
     def _bayer_bin(self, sx, sy, sw, sh, b):
         m = self._bayer[sy:sy + sh, sx:sx + sw]
