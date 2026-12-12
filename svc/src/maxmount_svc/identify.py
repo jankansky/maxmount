@@ -125,7 +125,9 @@ def scout_orbit_fit(des: str, points: list[am.Point], site: Site, fetch) -> dict
         raise RuntimeError(f"Scout: {doc.get('error') or 'no ephemeris'}")
     fields = doc["data-fields"]
     ix = {k: fields.index(k) for k in ("ra", "dec", "re")}
-    i_orb = len(fields)
+    # The sampled orbit's index: Scout lists it among data-fields ("idx"); older replies had it
+    # as an extra column after them (as neo.py reads it).
+    i_orb = fields.index("idx") if "idx" in fields else len(fields)
     times, tabs = [], []
     for e in doc["eph"]:
         import calendar
