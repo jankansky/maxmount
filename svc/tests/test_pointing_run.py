@@ -43,6 +43,10 @@ def _solve(ctl, sid, wf, timeout=30):
 def stack(served, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
     client, settings = served
+    # The run and the goto below happen at the real time of day: with the 30 deg Sun limit a
+    # winter midday Sun (az ~180, el ~32 here) blocks az 200 / el 50. Sun avoidance has its own
+    # tests; this one is about the model.
+    settings.tracking.sun_min_sep_deg = 0.0
     settings.pointing_run.settle_s = 0.3
     settings.widefield.exposure_ms = 200
     settings.widefield.data_dir = str(tmp_path / "data")
