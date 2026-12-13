@@ -988,7 +988,7 @@ instead align the frame with the direction of motion.
 
 | Layer | Mechanism |
 | --- | --- |
-| Hardware | E-stop wired to iPOS STO inputs; hardware limit switches; brake if the tube is unbalanced |
+| Hardware | E-stop opens the drives' hardware enable inputs (J9 ENA1/ENA2 on the plain BX-CAT, which has no STO) and the az brake supply; hardware limit switches; az holding brake |
 | Drive | EtherCAT sync-manager watchdog triggers quick stop on lost communication |
 | `mount-rt` | Soft limits, cable wrap, rate clamps, trajectory-starvation stop, heartbeat timeout |
 | `mount-rt` (planned) | Sun keep-out zone enforced on every motion (slews, camera-loop corrections, hand offsets), required before any daytime imaging |

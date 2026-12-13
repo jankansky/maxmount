@@ -468,6 +468,31 @@ Enabled before moving.
   connector (Table 3-3), not the motor connector. Fit flyback diodes across the relay coil and
   the brake coil. The brake must be released with the coil energised (fail-safe), so the brake holds when
   the drive or its 24 V is off.
+- **Until the relay is fitted:** a hand switch putting 24 V (≥ 1 A supply) across pins 25 (+) and
+  13 (−) releases the brake; fit the flyback diode (1N4007, cathode to Brake +) across the coil,
+  since the switch otherwise sends the coil's spike into the 24 V line. The drive then has no
+  control of the brake: release it **before** enabling and engage it only **after** disabling, or
+  the motor works against it until a following-error or i²t trip. OUT0 still switches with nothing
+  on it, and 0x2102 reports what the drive commands, not the real brake.
+
+**Enable inputs and e-stop.** The az drive is the plain BX-CAT (P027.214.E221; el is the same model, not read yet), not the
+BX-CAT-STO (P027.314.…): there are **no STO inputs**. Instead **J9 "Enable"** (Micro-Fit 2×2,
+housing 43025-0400) has two inputs, **ENA1 on J9-2 and ENA2 on J9-1**; both must be pulled to
++Vlog (18–36 V) for the power stage to run (manual Fig. 3.3, §3.4.8.2). **SW2 DIP switches 1 and 2
+ON bypass them**: that is how the drive must be set while nothing is wired to J9.
+- **Wiring:** set SW2 1 and 2 OFF, and feed +24 V (the logic supply, same ground) through the
+  e-stop's **normally closed** contacts to J9-2 and J9-1, one NC contact block per input if the
+  button has two, so a welded contact cannot defeat it. Pressing it, or a broken wire, removes
+  the enable.
+- **What a press does:** the power stage turns off and the motor has no torque; there is no
+  dynamic braking, so az coasts on friction. With the relay fitted the drive should apply the
+  brake when its power stage drops; with the hand switch it does not, so a spare NC contact in
+  series with the brake supply makes the e-stop brake az as well. The ADRT brake is a holding
+  brake: an occasional emergency stop on it is acceptable, routine stops are not.
+- **Not a safety rating:** ENA is a hardware power-stage cut, without the SIL3/PLe certification
+  of the -STO drive's inputs.
+- **To check:** what the drive reports in mount-rt when the enable is removed (statusword,
+  error register / 0x2000 bits), so the GUI can show an e-stop rather than a generic fault.
 - **Check on the drive first:** BRAKECFG's bits and the delays' units are not documented (the
   values are EasyMotion's for the CAN setup, and the delays are assumed in ms). With the motor
   disconnected, use Drives → Brake → Release / Engage and listen for the brake. Then time the
