@@ -203,19 +203,41 @@ instead (no motion), wire them to J2 and then:
    - Direction: the drive counts up CCW seen from above, while azimuth increases CW (north
      through east), so az has `invert: true` (mount-rt's angles; the drive is unchanged). With
      it the mark is at about −143.9° in the power-up frame.
-   - **Sin/cos levels: too large, clipped.** With the power stage off the firmware's sin/cos
-     variables read 0, but the raw ADCs AD3 (0x023F) and AD6 (0x0242) follow the encoder
-     (read through 0x2064/0x2066, ~22 Hz, while turning by hand). With SW3 3–5 as found: 6,900
-     to 64,064, flat at the top. With SW3 3–5 ON (120 Ω): 1,200 to 64,064, pinned at both ends
-     for about half the moving samples; middles 36–37 k against the default offset 0x7FF0.
-     A 1 Vpp signal into 120 Ω should sit well inside the range. To check before the motor:
-     the termination (about 120 Ω at J3-6/5 and J3-4/3, drive off and cable unplugged), the
-     cable's pairs (DB-25 17/18 sin, 14/15 cos), and whether ES17474's encoder is 1 Vpp.
+   - **Sin/cos levels** (`tools/sincos_log.py` while turning by hand, then
+     `tools/sincos_plot.py`; plots in `vendor/az_sincos_*.png`). With the power stage off the
+     firmware's corrected sin/cos variables (SIN_CORRECTED, SINRES ...) read 0; the raw ADCs
+     AD3 (sin, 0x023F) and AD6 (cos, 0x0242) follow the encoder. They are 12-bit, stored << 4
+     (full scale 65,520), but the input stage saturates first, at 64,064 (code 4,004) and
+     about 640 (code 40).
+     - SW3 3–5 as found: 6,800 to 64,064, flat at the top for about 10 % of the time.
+       Switched the other way: about twice the swing, pinned at both ends: so as found is the
+       terminated (120 Ω) setting, which Renishaw specifies; it stays as found.
+     - The encoder is a Renishaw SiGNUM Si-NN-0000 (analogue: 0.7–1.35 Vpp green LED,
+       0.95–1.05 blue, into 120 Ω, centred on 1.65 V; datasheets in `vendor/renishaw/`). Its
+       calibration (opt LED blue, sig LED green) left the levels as they were: equal
+       amplitudes (0.1 %), 90.2° apart, clean sines.
+     - So the signal fills about 90 % of the input range and sits 3,000–4,000 counts above the
+       drive's centre (SINOFF/COSOFF 32,752): centre about 35,000–36,600, amplitude about
+       ±28,500–29,300, the top ~6 % clipped. The BX-CAT asks for 1 (max 1.25) Vpp around
+       2.5 V. Simulated angle error within a line (109.5″): ±10.7° electrical = ±3.3″ with
+       the factory offsets, ±0.15″ with the offsets at the true centre despite the clip.
+     - SINOFF/COSOFF (0xAF12/0xAF13) and the gains are digital, after the ADC. Set in RAM to
+       35,500 they did not change the position the drive reports while disabled (fit residual
+       5.5°/5.2° against 5.8°/4.8° rms), so that path does not use them: **set them with the
+       motor connected**, from SIN_CORRECTED/COS_CORRECTED, then into the setup table.
+     - **Drive-memory access is not safe across processes:** drivemem's lock is per process,
+       and 0x2064 (address) then 0x2065/0x2066 (value) are separate SDOs. A logger running
+       during a RAM write scrambled reads and could have redirected the write (a logic power
+       cycle restored RAM from EEPROM). Before any tool writes drive memory for real, mount-rt
+       should do the address and value SDOs as one request.
    - The working-counter error after a drive power-up: the drive leaves OP for SAFE-OP after
      mount-rt has brought the bus up (wkc 1/3: inputs only; outputs ignored, so the touch
      probe stays off), and nothing brought it back. mount-rt now checks the slave states
      once a second, acknowledges an error and requests OP again, and logs the AL status
-     code (`!! bus: ...`). Not yet seen recovering a real drop: check at the next power-up.
+     code (`!! bus: ...`). A drive power cycle with mount-rt running shows as INIT ("not
+     recoverable here"): restart mount-rt. After a logic power cycle, a restart a minute later
+     came up clean, so the drop looks like mount-rt starting while the drive still boots (both
+     bad runs started within seconds of power-up); not yet caught by the supervisor.
 4. ~~Touch probe and brake status~~ (done 2026-12-04): F6CBI has 0x60B8–0x60BD, 0x2102,
    0x60FE / 0x2090 and the homing objects, and the BX-CAT descriptor now maps the touch probe
    and the brake status (the bus reaches OP with them). 0x2103 reads 12,124,160 with the az
