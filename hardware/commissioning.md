@@ -211,7 +211,14 @@ instead (no motion), wire them to J2 and then:
      about 640 (code 40).
      - SW3 3–5 as found: 6,800 to 64,064, flat at the top for about 10 % of the time.
        Switched the other way: about twice the swing, pinned at both ends: so as found is the
-       terminated (120 Ω) setting, which Renishaw specifies; it stays as found.
+       terminated setting, which Renishaw specifies; it stays as found.
+     - **The terminator is 150 Ω, not the manual's 120 Ω** (label next to SW3; measured
+       across Sin+/Sin−, drive and encoder unplugged: 143 Ω terminated, 3.3 kΩ with SW3 3–5
+       the other way, and 150 ∥ 3.3 k = 143.5 Ω). The SiGNUM's 1 Vpp is specified into 120 Ω,
+       so the lighter load likely adds to the swing and the top clipping below. Signal
+       integrity is unaffected (short cable, tens of kHz at most). To reach 120 Ω, add 680 Ω
+       across Sin+/Sin− and Cos+/Cos− at the drive (143.5 ∥ 680 ≈ 118 Ω), keep SW3 as is, and
+       re-log the levels.
      - The encoder is a Renishaw SiGNUM Si-NN-0000 (analogue: 0.7–1.35 Vpp green LED,
        0.95–1.05 blue, into 120 Ω, centred on 1.65 V; datasheets in `vendor/renishaw/`). Its
        calibration (opt LED blue, sig LED green) left the levels as they were: equal
