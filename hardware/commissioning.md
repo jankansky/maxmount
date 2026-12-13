@@ -12,7 +12,7 @@ own RS-232 tools, which speak the drive's binary protocol as EasyMotion does (de
 captured session) and read and write the drive's EEPROM setup table directly. See *Setting up
 without EasyMotion* below. The old CAN setups (`easymotion/can-f514i/`, iPOS4808 MY-CAN,
 F514I) are the source of the motor, loop and protection values.
-
+  
 **Sources:**
 - archived setups: `maxmount_az_notched`, `maxmount_el_celestron`;
 - Aerotech ADRT hardware manual (`vendor/aerotech/`, not in git): Table 3-4 and the motor
@@ -219,6 +219,12 @@ instead (no motion), wire them to J2 and then:
        integrity is unaffected (short cable, tens of kHz at most). To reach 120 Ω, add 680 Ω
        across Sin+/Sin− and Cos+/Cos− at the drive (143.5 ∥ 680 ≈ 118 Ω), keep SW3 as is, and
        re-log the levels.
+     - **Done 2026-12-13: 680 Ω fitted, the clipping is gone** (`vendor/az_sincos_680ohm_20261213.png`).
+       sin 8,976 to 63,536, cos 9,264 to 63,760, 0 % at either limit (was 10–11 % at the
+       top); amplitude 26,700 / 26,350 (7–8 % smaller), centre 34,300 / 34,700, sine-fit
+       residual unchanged at ~5° rms (read timing, not the signal). 300–500 counts of margin
+       below 64,064; the centre still sits 1,500–2,000 above the factory SINOFF/COSOFF, for
+       the powered offset calibration.
      - The encoder is a Renishaw SiGNUM Si-NN-0000 (analogue: 0.7–1.35 Vpp green LED,
        0.95–1.05 blue, into 120 Ω, centred on 1.65 V; datasheets in `vendor/renishaw/`). Its
        calibration (opt LED blue, sig LED green) left the levels as they were: equal
