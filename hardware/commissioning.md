@@ -174,14 +174,33 @@ PMSMST 001; MAX_CURRENT 3.8 A, REF_INC 0.61 A/s, TIME_LIMIT 3.5 s from the CAN s
 first enable after power-up it **moves az up to about 20°** (half an electrical turn) to find
 the rotor angle. Keep the axis clear then.
 
-**The a/b start has a dead spot (2026-12-13): Hall state 110.** Started there, the search
-barely moves the rotor (0.01° instead of 6–30°) and ends with a wrong angle: once 90° off (near
-full current, no torque, no motion), once more than 90° off with the dummy payload (full
-torque the wrong way, az to 250°/s and 257° of travel before both following-error trips cut
-it). Every start outside 110 worked. Until the Hall start works: **check the Hall state
-before the first enable after a drive reset, and turn az out of 110 first.** The phasing then
-holds until the drive's logic resets (disable/enable keeps it), so a payload can go on after
-phasing without it.
+**The a/b start can fail where the rotor does not move (2026-12-13/14).** Twice the search
+barely moved the rotor (0.01° instead of 6–30°) and ended with a wrong angle: once 90° off with
+no payload (near full current, no torque, no motion; start in Hall state 110), once more than
+90° off with the dummy payload (full torque the wrong way, az to 250°/s and 257° of travel
+before both following-error trips cut it; start in state **101**). State 101 also worked
+without the payload, and 011 and 001 worked, so **the bad zone is not a Hall sector**: the
+search pulls the rotor toward fixed current vectors with a torque ∝ sin δ (δ rotor to field),
+and where δ is near 180° the torque is too small to beat friction, the rotor stays put and the
+drive's inferred angle is wrong. Friction (the payload) widens that band of rotor angles (it
+repeats every electrical turn, 40° of az). The phasing holds until the drive's logic resets
+(disable/enable keeps it), so a payload can go on after phasing without it.
+
+Safeguards and fixes (to do):
+- **Check every search before trusting it:** right after the loops close, compare THETA
+  (0x0224) with the Hall sector (the table below); outside it, disable at once. Independent of
+  friction and load.
+- **Watch the search itself:** mount-rt sees the encoder during the search (the drive is
+  enabled but not yet OperationEnabled). A step that moves the rotor less than a few tenths of a
+  degree, or that is still moving at its end, means the result is suspect; disable as soon as
+  the loops close (the runaway takes 0.15–0.5 s to build).
+- **Make the search stronger:** more start current (MAX_CURRENT 3.8 A now, up to the motor's
+  rating) narrows the band; longer steps (TIME_LIMIT; UPGRADE bit 9 IPOS = up to 635 s per
+  step instead of 1 s) let the rotor finish moving; FINAL_POS (0x0808, EasyMotion's "final
+  position", 2.52° in its template, 2 counts here) may be the settle tolerance the search
+  waits for. Test with the payload on.
+- **Fallback:** if a search fails the check, the PMSM Hall start (no motion, approximate) for
+  that power-up, or an alert.
 
 **The Halls against the drive's commutation angle** (THETA, 0x0224, 65,536 per electrical
 turn; it is live, and keeps tracking the encoder while disabled once phased; SINTH/COSTH at
@@ -265,13 +284,15 @@ there is room). Tried 2026-12-13:
     and 0x2081 (set motor position: moves 6064h, not THETA) do not shift it.
   - With UPGRADE 0x7FBB and gains ×0.5 the hold showed a 302 Hz oscillation (±400 units),
     the 293 Hz mode again; ×0.4 was quiet. Set UPGRADE back to 0x3FBB unless needed.
-  - **Plan: hybrid start chosen by mount-rt** at the first enable after a drive reset: a/b
-    (precise) unless the Hall state is 110, then the PMSM Hall start via RAM OSR (no motion,
-    approximate until the next reset); THETA checked against the Hall table after an a/b
-    search; az parked in a sector other than 110; no quick stops on this drive.
+  - **Plan: hybrid start chosen by mount-rt** at the first enable after a drive reset: the a/b
+    search (precise), checked against the Hall table as soon as the loops close (and watched
+    for too little motion), and, if it fails, the PMSM Hall start via RAM OSR (no motion,
+    approximate until the next reset) or an alert; no quick stops on this drive. (A "park
+    outside Hall state 110" rule is not enough: the bad zone is not a sector, see the a/b note
+    above.)
 - **To do: low-gain BLDC Hall start test** (why does six-step push the wrong way?). EEPROM:
   OSR 0x608A, **ACR 0x0700** (bit 15 = 0), HALLCASE 8, HALL30 0. For each of three start
-  sectors (well inside a sector, not 110 first): power cycle; KPS/KIS ×0.1 in RAM; cross an
+  sectors (well inside a sector): power cycle; KPS/KIS ×0.1 in RAM; cross an
   edge by hand for the true angle; enable with mount-rt's 1° following-error trip; record the
   torque sign against the direction of motion before the first edge.
   - Wrong in every sector → a sign/phase-order convention: then try swapping two motor phases
@@ -279,6 +300,12 @@ there is room). Tried 2026-12-13:
     sinusoidal commutation), redo the Hall table, HALLCASE by EasyMotion's rule, and repeat.
     (Rewiring Halls only is pointless: any Hall order is just another HALLCASE.)
   - Wrong in some sectors only → a lead-angle offset: try HALL30 = 30.
+  - **Run 1 (2026-12-14):** start in state 011 (drive Hall code 5, true ≈ 350°), KPS/KIS ×0.1:
+    the speed loop built negative torque to hold, the axis crept the other way (count rising),
+    then ran away within ~0.15 s (torque to −12,158, ~28°/s); mount-rt's 1° trip, drive fault,
+    az coasted ~14°. With trial 8 (state 010, code 1) that is **two sectors, both reversed**:
+    looks like a consistent sign inversion, not a lead offset. Low gains only delay it (the
+    feedback is positive), and every run costs ~15° of coasting. The a/b table is back in EEPROM.
 
 **Order of work on the bench (az):**
 1. Write the az setup, power-cycle, `verify`.
