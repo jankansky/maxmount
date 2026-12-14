@@ -241,6 +241,44 @@ there is room). Tried 2026-12-13:
   - EasyMotion applies setup values only by **reset → write all parameters to RAM → ENDINIT**,
     never into a running drive: the firmware probably takes them at ENDINIT, so RAM writes
     after boot may be ignored. Try values through the EEPROM setup and a power cycle.
+- **2026-12-14, start methods on the bench** (each trial: power cycle, cross a Hall edge by hand
+  for the true angle, enable; recordings from the Mac):
+  - **HALLCASE / HALL30 must come from EEPROM** (loaded before initialisation). With HALLCASE 8
+    from EEPROM the BLDC Hall start's first-edge sync was right (−7°); written into RAM after
+    boot it was not (trials above). OSR is taken from RAM at each enable.
+  - **ACR bit 15 picks the Hall start** (EasyMotion: "HALLST"): 0 = BLDC (six-step until the
+    first Hall edge, then sinusoidal, synced there), 1 = PMSM (sinusoidal from the start).
+  - **PMSM Hall start** (OSR 0x608A, ACR 0x8700, HALLCASE 8, HALL30 0 from EEPROM): no motion
+    at any start position; THETA is set from the Hall sector at enable (state 011 → 0°), but
+    **never corrected at an edge** (HALL updates once, then freezes), so the error is that of
+    the sector: +1.6°, +20°, +47° seen, up to ~56° possible. Unchanged with UPGRADE 0x7FBB
+    (bit 14, Hall filtering) and 0x0808 = 84,869 (high word 0x0809 = 1), i.e. every value
+    EasyMotion would write. HALL30 = 30 (sector centre, ±35°?) not yet tried.
+  - **BLDC Hall start** (ACR bit 15 = 0): the first-edge sync is right, but before it the
+    six-step stage pushes **the wrong way** (trial 8: full torque, az +16.5°). The drive asked
+    for positive torque and the axis moved toward lower counts: a sign inversion. Unexplained.
+  - **Motionless start** (OSR 0x6096): supported; estimates within −9°…+21° of the truth with
+    ~0.2–1.3° of movement, but always ends in fault 0x8611 at TIME_LIMIT (the start never
+    accepts its result; START_POS changes the procedure, ERRMAXL and ABSTART_MINMOVE do not).
+  - **Direct start** (OSR 0x609E): enables with no motion, but takes THETA as 0 at the power-up
+    position; THETA cannot be written (recomputed), and THETAOFF, INITANGLE, Pos_Hall_Offset
+    and 0x2081 (set motor position: moves 6064h, not THETA) do not shift it.
+  - With UPGRADE 0x7FBB and gains ×0.5 the hold showed a 302 Hz oscillation (±400 units),
+    the 293 Hz mode again; ×0.4 was quiet. Set UPGRADE back to 0x3FBB unless needed.
+  - **Plan: hybrid start chosen by mount-rt** at the first enable after a drive reset: a/b
+    (precise) unless the Hall state is 110, then the PMSM Hall start via RAM OSR (no motion,
+    approximate until the next reset); THETA checked against the Hall table after an a/b
+    search; az parked in a sector other than 110; no quick stops on this drive.
+- **To do: low-gain BLDC Hall start test** (why does six-step push the wrong way?). EEPROM:
+  OSR 0x608A, **ACR 0x0700** (bit 15 = 0), HALLCASE 8, HALL30 0. For each of three start
+  sectors (well inside a sector, not 110 first): power cycle; KPS/KIS ×0.1 in RAM; cross an
+  edge by hand for the true angle; enable with mount-rt's 1° following-error trip; record the
+  torque sign against the direction of motion before the first edge.
+  - Wrong in every sector → a sign/phase-order convention: then try swapping two motor phases
+    **and** reversing the encoder (Sin+/Sin−) together (a phase swap alone breaks the
+    sinusoidal commutation), redo the Hall table, HALLCASE by EasyMotion's rule, and repeat.
+    (Rewiring Halls only is pointless: any Hall order is just another HALLCASE.)
+  - Wrong in some sectors only → a lead-angle offset: try HALL30 = 30.
 
 **Order of work on the bench (az):**
 1. Write the az setup, power-cycle, `verify`.
