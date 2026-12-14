@@ -371,6 +371,39 @@ there is room). Tried 2026-12-13:
 and use Design. In the simulator it reached a 41–52 Hz speed loop. It keeps the 422 Hz notch,
 whose mode hides under it.
 
+**The notches are not on the drive (2026-12-13).** The CAN setup the az gains come from ran
+four current-reference notches (`IQREF_BQ_INI` 4: 211, 369, 422, 499 Hz); the BX-CAT table has
+no BiQuad entries, so the drive runs those gains without them. With no payload as well, that
+fits the 293 Hz oscillation at full gains and the good hold at KPS/KIS ×0.5. Next for tuning:
+find out whether F6CBI has the BiQuads (open question above), and put the notches back.
+
+**EasyMotion's tuning against maxmount's** (from EasyMotion Studio II's installer: decrypted
+test programs and .NET code; the BiQuad coefficient code is in a native DLL, not read):
+
+| | EasyMotion | maxmount |
+|---|---|---|
+| Identification | open-loop: R and L from voltage tests, J from a speed ramp, J/F/K from random or swept torque (MODE TES), least-squares / chirp fits | closed loop: a multisine on the position command, inertia + modes + delay fitted (`ident.py`) |
+| Design | PI/PID for a bandwidth, phase or gain margin (az archive: speed 72.7 Hz, PM 68°; position PM 43°); pole placement in drive units | the largest ω meeting PM 45°, GM 8 dB, Ms 6 dB, crossover ≤ fs/8 and a quantisation-noise limit (`tuning.py`) |
+| Gain encoding | every gain a mantissa with its own shift: G = K · 2^SFT / 32767 (G ≤ 1: SFT 0; else SFT = ceil(log2 G)); FFs share a shift (SFTAFFW ≤ 11, SFTKFF the rest) | mantissas only (`drivemem.py`); **no conversion from a design to drive integers: Design only loads the simulator** |
+| Position loop | PID (KPP, KIP, KDP; the az archive has KIP) | P only |
+| Feedforward | KFFA (acceleration) on in the az archive; KFFS (speed) 0 in every archive | the model assumes speed FF 1 plus acceleration FF |
+| Filters | BiQuads on the speed reference (SPDREF_BQ_INI), current reference (IQREF_BQ_INI) and speed feedback (ASPD_BQ_INI), BQ_MASK, a speed-estimator filter; RBJ at fs = 1 kHz, A1 A2 B0 B1 B2 (the factory BQ1 checks out) | current-reference notches only in the model; the speed-reference low-pass and speed-feedback filters left out |
+| Current loop | PI from identified R and L | the drive's, never checked |
+| Loop rates | 100 µs current, 1 ms speed/position (or both in the fast loop) | 1 kHz, one sample of delay |
+
+**Motionless start** (OSR PMSMST 101, OSR 0x6096; "on select firmware versions only"): a test
+current is ramped in and held, and an electric-angle controller (KPTHT/SFTKPTHT, KITHT/SFTKITHT,
+0x0892–0x0895) estimates the rotor angle from a very small movement into `Electric_Angle`
+(0x0891). The az table carries values tuned on the old MY-CAN-STO (KPTHT 17,278 / shift 4,
+KITHT 53; factory 32,767 / 1, 164), where it was tried and did not work, so the a/b start was
+used. `InitialPositioning` is not a start method: it finds the voltage that drives a set
+current at angle 0, for the a/b start's level.
+
+To do, in order: the BiQuads on F6CBI and the notches back; a design-to-drive conversion
+(physical gains → mantissa and shift, with the drive's units); the model brought in line with
+the drive (KIP, KFFS 0, KFFA, the speed-reference and speed-feedback filters); then the current
+loop against the ADRT's R and L.
+
 ## el: Teknic Hudson M-2321P-LN-16D + Bell-Everman ServoBelt 5:1 + Renishaw RGH41
 
 | Setting | Value | Source |
