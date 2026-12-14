@@ -172,14 +172,75 @@ the next power cycle.
 **Commutation: a/b start for now, Halls later.** The setup starts with the a/b method (OSR
 PMSMST 001; MAX_CURRENT 3.8 A, REF_INC 0.61 A/s, TIME_LIMIT 3.5 s from the CAN setup): at the
 first enable after power-up it **moves az up to about 20°** (half an electrical turn) to find
-the rotor angle. Keep the axis clear then. The Halls are not wired yet. To start on them
-instead (no motion), wire them to J2 and then:
-- set OSR to 0x608A (PMSMST 010);
-- find HALLCASE (0x0259): turn az by hand with the brake released and log the Hall state
-  (HALL, 0x0227) against the encoder; try candidates in RAM until the drive's Hall angle
-  (POS_HALL, 0xB929) tracks the encoder the right way;
-- measure Pos_Hall_Offset (0xAF2E) once with a low, fixed current that aligns the rotor;
-- add both to the table (they are not in the F515E format; there is room).
+the rotor angle. Keep the axis clear then.
+
+**The a/b start has a dead spot (2026-12-13): Hall state 110.** Started there, the search
+barely moves the rotor (0.01° instead of 6–30°) and ends with a wrong angle: once 90° off (near
+full current, no torque, no motion), once more than 90° off with the dummy payload (full
+torque the wrong way, az to 250°/s and 257° of travel before both following-error trips cut
+it). Every start outside 110 worked. Until the Hall start works: **check the Hall state
+before the first enable after a drive reset, and turn az out of 110 first.** The phasing then
+holds until the drive's logic resets (disable/enable keeps it), so a payload can go on after
+phasing without it.
+
+**The Halls against the drive's commutation angle** (THETA, 0x0224, 65,536 per electrical
+turn; it is live, and keeps tracking the encoder while disabled once phased; SINTH/COSTH at
+0x0225/0x0226 are its sine and cosine; 1° of az = 1,638.4). Logged by hand-turning across
+every edge both ways, edges within 1–3° electrical, THETA increasing as az decreases:
+
+| Hall state (0x60FD bits 27, 26, 24) | THETA (° electrical) |
+|---|---|
+| 010 | 7 → 72 |
+| 110 | 72 → 123 |
+| 100 | 123 → 186 |
+| 101 | 186 → 252 |
+| 001 | 252 → 304 |
+| 011 | 304 → 7 |
+
+**Hall start: not working yet.** To start on the Halls (no motion): OSR 0x608A (PMSMST 010),
+HALLCASE (0x0259) and Pos_Hall_Offset (0xAF2E), added to the table (not in the F515E format;
+there is room). Tried 2026-12-13:
+- F6CBI decodes the Halls only in its motor start at enable: with OSR 0x608A and a valid
+  HALLCASE, in RAM or loaded from EEPROM at boot, HALL (0x0227) and POS_HALL (0xB929) stay 0
+  at rest and while turning by hand. After a Hall start HALL follows the Hall state (it read
+  5 in state 101); POS_HALL stayed 0 (wrong address on F6CBI, or unused).
+- **HALLCASE 8 is wrong:** at enable, full torque the wrong way (az +16.5° before the 1°
+  following-error trip, ~40°/s).
+- **SATS (0x026B) does not limit the current in the start:** set to one-fifth in RAM, the
+  torque still reached full scale. Find a current limit proven at standstill before the next
+  trial (CiA 0x6072 / 0x6073 through `service_sdo`, another variable, or a lower bus voltage).
+- Procedure that works: `~/commission/hall_table.py OSR HALLCASE OFFSET out.json` builds a
+  trial table, `tml_eeprom_write.py write-setup --table` writes it, power cycle; for each
+  trial cross one Hall edge by hand first (the table above then gives the true angle), enable,
+  read THETA. The a/b table (`az_setup_ZR3466.json`) is back in EEPROM.
+- **Zero-torque trials** (later the same night): OSR **is** taken from RAM at enable (no a/b
+  search with 0x608A written after boot), so trials need no EEPROM writes. With KPS = KIS = 0
+  the axis enables without torque and can be turned by hand (raise mount-rt's
+  `max_following_error_deg` and the drive's ERRMAXL, 0x09E0, 32-bit counts, for that).
+  - The Hall start runs **once per power-up**: a later disable/enable does not repeat it.
+  - At enable THETA does not change. At the **first Hall edge** crossed while enabled THETA is
+    set once, then follows the encoder only (HALL freezes, later edges change nothing).
+  - With HALLCASE 8 THETA was set to **≈ 0° at the first edge both times**, at the 252° edge
+    (Pos_Hall_Offset 0) and at the 186° edge (Pos_Hall_Offset −20,025): the edges are not told
+    apart and 0xAF2E has no effect. Unexplained. Next: a RAM scan just before and after the
+    first-edge sync (a variable holding the edge angle, with THETA reset to 0?), HALL30 = 30,
+    and HALLCASE / HALL30 from EEPROM.
+  - The drive's HALL variable = 0x60FD bit 24 × 4 + bit 27 × 2 + bit 26; as the true angle
+    increases it runs 1 → 3 → 2 → 6 → 4 → 5, the standard forward sequence.
+- **What EasyMotion Studio II does** (its installer's decrypted test programs and .NET code,
+  studied 2026-12-13; nothing for F6CBI in it):
+  - Hall detection (`DetectHallConfiguration`): voltage test mode, THTST at +30° then −90°
+    (65,536 per electrical turn), Hall code read at each (IN9 + 2·IN10 + 4·IN11); the pair of
+    codes gives HALLCASE 2–13 (6 orders × 2 polarities; e.g. 8 = code 4 at −90°, 1 at +30°).
+    Then THTST ramps from −90° to −45°: Halls unchanged → **HALL30 (0x0877) = 30**, else 0.
+    HALLCASE goes in through HallCaseUser (0xC0DF). **The Hall offset is HALL30;
+    Pos_Hall_Offset is never used** (no test or GUI code touches it).
+  - Applied to the table above: code 1 at +30°, code 4 at 270° → **HALLCASE 8**, and the 304°
+    edge lies in the 270°–315° ramp → **HALL30 = 0**: what every archived setup has. So
+    HALLCASE 8 is right by EasyMotion's rule, and the failures above are not a wrong case.
+  - EasyMotion applies setup values only by **reset → write all parameters to RAM → ENDINIT**,
+    never into a running drive: the firmware probably takes them at ENDINIT, so RAM writes
+    after boot may be ignored. Try values through the EEPROM setup and a power cycle.
 
 **Order of work on the bench (az):**
 1. Write the az setup, power-cycle, `verify`.
@@ -236,8 +297,8 @@ instead (no motion), wire them to J2 and then:
        the factory offsets, ±0.15″ with the offsets at the true centre despite the clip.
      - SINOFF/COSOFF (0xAF12/0xAF13) and the gains are digital, after the ADC. Set in RAM to
        35,500 they did not change the position the drive reports while disabled (fit residual
-       5.5°/5.2° against 5.8°/4.8° rms), so that path does not use them: **set them with the
-       motor connected**, from SIN_CORRECTED/COS_CORRECTED, then into the setup table.
+       5.5°/5.2° against 5.8°/4.8° rms), so that path does not use them. With the motor
+       running they made no difference either (step 6 below): F6CBI does not read them there.
      - **Drive-memory access is not safe across processes:** drivemem's lock is per process,
        and 0x2064 (address) then 0x2065/0x2066 (value) are separate SDOs. A logger running
        during a RAM write scrambled reads and could have redirected the write (a logic power
@@ -259,6 +320,42 @@ instead (no motion), wire them to J2 and then:
    2026-12-12 backup (`bxcat_ZR3466_full_20261212.json`; 167 words as bought).
 6. **Motor connected, reduced limits first** (`--set` on IMAXS / IMAXP): the a/b start, then
    the current loop and small moves; then the tuned limits.
+   **First enables, 2026-12-13** (no telescope; recordings from the Mac with the raw
+   telemetry, which local subscribers on the Pi do not receive):
+   - All four gains scaled together (×0.25, ×0.1) made it worse: in the cascade the outer
+     loop's gain goes as the square. At ×0.1 a growing stick-slip oscillation (0.3–0.6 Hz)
+     reached mount-rt's 1° following-error limit.
+   - Original EEPROM gains, no payload: **293 Hz at full current** (±14,500 torque units,
+     ±50″). Disable did not take effect: the drive never finished its disable-operation ramp,
+     then stayed in Quick Stop Active. mount-rt now sends Disable Voltage when a drive still has
+     torque on 2 s after being told to stop (847805a).
+   - In the same runs mount-rt saw the brake as still releasing (0x2102 nonzero) and copied
+     the actual position into the target every cycle, so the drive had no fixed position to
+     hold; it now holds the enable-time position (847805a). Why 0x2102 stayed nonzero is open.
+   - **KPS and KIS ×0.5 (14,258 / 10,797), KPP and KIP as set: a good hold** with no payload:
+     ±0.5″, torque ripple ±60 units, a faint buzz (broadband, a small peak at 150 Hz). Jogs of
+     ±1° and ±5° at 1°/s land exactly; following error 23–29″ while moving (≈11″ of it the
+     3 ms command lead), ±3–5″ settling at 0.5 s. RAM only (`~/commission/azgain.py speed 0.5`).
+   - **Sin/cos offset error, measured:** while moving, a once-per-line (109.5″) ripple of
+     ±4″ in the following error and ±115 in torque, twice-per-line ±0.6″ (so the gains match).
+     **SINOFF/COSOFF at 0xAF12/0xAF13 had no effect when written in RAM:** set to the measured
+     centres (34,300 / 34,700) the ripple stayed the same. A RAM scan found no other 0x7FF0
+     pair.
+   - **EasyMotion's sin/cos calibration** (`DetectEncoderGainAndOffset`): the motor turns
+     open loop at a set speed while AD6 (sin) and AD3 (cos) are logged (2,000 points); the PC
+     fits an ellipse and writes **SINOFF/COSOFF = the raw ADC centres** (32,752 = none; ours
+     34,300 / 34,700), **SINGAIN/COSGAIN = gain × 65,535** (0xFFFF = 1.0; only the larger
+     signal is reduced, limits 0.85–1.01), **SINEPS/COSEPS = 32,767 × sin / cos of the phase
+     error** (0 / 32,767 = none; limit ±10°). F514/F515 addresses are the ones above. It
+     applies them by reset → RAM → ENDINIT, so **next: SINOFF/COSOFF through the EEPROM setup
+     (`--set 0xAF12=34300 --set 0xAF13=34700`), power cycle, repeat the ±5° jogs.**
+   - **Drive resets** (back to INIT, RAM from EEPROM, encoder count zeroed): three, **each at
+     a quick stop** (a following-error trip, the manual quick stop during the 293 Hz
+     oscillation, and a 10° trip in a zero-torque trial with **no current flowing**). So the
+     quick stop itself, not supply sag, is the likely trigger; avoid quick stops on this drive
+     until understood (check its quick-stop option code, 0x605A). The J1 bulk capacitor
+     (≥ 330 µF; 1000 µF, 100 V, low ESR; none fitted, and the logic's 24 V comes from the same
+     48 V through a DC-DC) is still wanted.
 7. Set `counts_per_rev`, home az (give an approximate az the first time), then inertia
    identification with the C8 mounted and **Frequency response → Design**, which also tests
    the BiQuad notches.
