@@ -213,10 +213,12 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
       <div class="col">
         <h3>Power</h3>
         <div class="grid2">
-          <button class="btn primary" disabled=${!a || enabled || !cfg.commissioned} onClick=${() => send('enable', { axis: cfg.name })} title=${!cfg.commissioned ? 'not commissioned' : ''}>Enable</button>
+          <button class="btn primary" disabled=${!a || enabled || !cfg.commissioned || a.commutation === 'fault'} onClick=${() => send('enable', { axis: cfg.name })} title=${!cfg.commissioned ? 'not commissioned' : ''}>Enable</button>
           <button class="btn" disabled=${!a} onClick=${() => send('disable', { axis: cfg.name })}>Disable</button>
         </div>
         <span class="small">Enable holds the current position. Disable decelerates to rest first${cfg.brake ? ', then the drive applies the brake' : ''}.</span>
+        ${a?.commutation === 'searching' && html`<span class="small warn">The drive is finding the rotor angle: ${cfg.name} moves by itself for a while.</span>`}
+        ${a?.commutation === 'fault' && html`<span class="small warn">Commutation check failed: ${a.commutation_fault}. The power stage stays off: engage the brake, power-cycle the drive, then restart mount-rt.</span>`}
         ${cfg.brake && html`
           <h3>Brake <span class=${`badge ${a?.brake === 'released' ? 'warn' : ''}`}>${a?.brake || '—'}${a?.brake_free ? ' · free' : ''}</span></h3>
           <div class="grid2">

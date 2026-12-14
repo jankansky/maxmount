@@ -2,6 +2,7 @@
 // Axis configuration, unit conversion, encoder unwrapping and the safety motion limiter.
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <string>
@@ -59,6 +60,51 @@ struct BrakeConfig {
     bool status_mapped = false;  // the drive reports it (0x2102 in the PDOs); else from the state
 };
 
+// Checks on the drive's motor-start phasing (system.yaml axes[].commutation). A drive that finds
+// the rotor angle by moving it (Technosoft a/b start) can end with a wrong angle when friction
+// keeps the rotor from moving, and a wrong angle turns the speed loop's correction into a push
+// the wrong way (a runaway). mount-rt then turns the power stage off (Disable Voltage, not a
+// quick stop) and keeps the axis off until the drive is reset and mount-rt restarted.
+struct CommutationCheck {
+    bool configured = false;
+    // A search: more than search_min_s from the enable request to Operation Enabled. It must move
+    // the axis at least search_min_move (rad, max - min) or its result is not trusted.
+    double search_min_s = 1.0;
+    double search_min_move = 0.0;
+    // Runaway: torque (0x6077, drive units) of at least runaway_torque while the axis accelerates
+    // at runaway_acc (rad/s^2) or more the other way, for runaway_s. With correct commutation
+    // torque and acceleration share their sign; 0 disables the check.
+    int runaway_torque = 0;
+    double runaway_acc = 0.0;
+    double runaway_s = 0.02;
+    // Hall sector check (mount-rt's non-RT side, after each search): the drive's commutation
+    // angle (drive memory word theta_address, 65536 per electrical turn) must lie in the sector
+    // the Hall state (0x60FD bits hall_bits, most significant first) gives, within margin.
+    bool hall = false;
+    int hall_bits[3] = {0, 0, 0};
+    std::uint16_t theta_address = 0;
+    double margin_rad = 0.0;           // electrical
+    bool sector_set[8] = {};
+    double sector_lo[8] = {};          // electrical rad, by Hall state 0..7
+    double sector_hi[8] = {};          // (hi may exceed 2 pi for a sector that wraps)
+};
+
+// The Hall state (0..7) from 0x60FD and the configured bits, most significant first.
+inline int hall_state(std::uint32_t digital_inputs, const int (&bits)[3]) noexcept {
+    int s = 0;
+    for (int b : bits) s = (s << 1) | static_cast<int>((digital_inputs >> b) & 1u);
+    return s;
+}
+
+// True if electrical angle theta (rad, any turn) lies in [lo - margin, hi + margin], modulo a
+// turn.
+inline bool angle_in_sector(double theta, double lo, double hi, double margin) noexcept {
+    constexpr double kTurn = 6.283185307179586;
+    double d = std::fmod(theta - (lo - margin), kTurn);
+    if (d < 0) d += kTurn;
+    return d <= (hi - lo) + 2 * margin;
+}
+
 struct AxisConfig {
     std::string name;
     double counts_per_rad = 1.0;       // drive position units per axis radian (sign = direction)
@@ -67,6 +113,7 @@ struct AxisConfig {
     AxisLimits limits{};
     HomingConfig homing{};
     BrakeConfig brake{};
+    CommutationCheck commutation{};
 };
 
 // Extends the drive's 32-bit position to 64 bits across wrap-arounds.

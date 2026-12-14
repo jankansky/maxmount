@@ -36,6 +36,22 @@ enum class CommandType : std::uint8_t {
     SetHomeHint,      // axis = index: the axis position before homing, e.g. saved at the last run
     ReleaseBrake,     // axis = index, not enabled: Switched On, brake released, no torque
     EngageBrake,      // axis = index or kAllAxes: end ReleaseBrake (the drive applies the brake)
+    CommutationFault, // axis = index: the non-RT Hall sector check failed (power stage off)
+};
+
+// The drive's motor-start phasing as mount-rt sees it (axes[].commutation).
+enum class CommutationState : std::uint8_t {
+    Unknown,    // no search seen since mount-rt started (or no checks configured)
+    Searching,  // enabled, the drive is still finding the rotor angle
+    Searched,   // a search ended and its motion was enough; the Hall check follows (if set up)
+    Fault,      // a check failed: power stage off until the drive is reset and mount-rt restarted
+};
+
+enum class CommutationFault : std::uint8_t {
+    None,
+    SearchNoMove,  // the search hardly moved the axis: its angle is not trustworthy
+    Runaway,       // torque and acceleration of opposite sign: the angle is wrong
+    HallSector,    // the drive's angle is outside the Hall sector
 };
 
 enum class BrakeState : std::uint8_t {
@@ -108,6 +124,10 @@ struct AxisTelemetry {
     std::uint16_t probe_status = 0;    // raw 0x60B9, if mapped
     std::uint32_t probe_latches = 0;   // probe watch: reference marks latched so far
     std::int32_t probe_last = 0;       // probe watch: raw position of the last one (0x60BC)
+    CommutationState commutation = CommutationState::Unknown;
+    CommutationFault commutation_fault = CommutationFault::None;
+    std::uint32_t searches = 0;        // motor-start searches seen since mount-rt started
+    double search_move = 0.0;          // rad: how far the last search moved the axis (max - min)
     cia402::State state = cia402::State::Unknown;
     std::uint8_t flags = 0;
     std::uint32_t buffered = 0;
@@ -118,7 +138,8 @@ struct TelemetrySample {
     std::uint64_t cycle = 0;
     std::uint8_t n_axes = 0;
     bool enabled = false;       // any axis enabled
-    bool tripped = false;       // following-error trip latched; needs FaultReset to re-enable
+    bool tripped = false;       // following-error or commutation trip latched; needs FaultReset
+                                // to re-enable (an axis with a failed commutation check stays off)
     bool inputs_fresh = false;  // fieldbus delivered new inputs this cycle
     std::uint64_t bus_lost_frames = 0;
     std::uint64_t bus_wkc_errors = 0;
@@ -186,6 +207,18 @@ private:
         bool probe_ready = false;    // the probe was seen switched off, so it can be armed afresh
         std::uint32_t probe_latches = 0;  // probe watch
         std::int32_t probe_last = 0;
+        // Commutation checks (axes[].commutation).
+        CommutationState commutation = CommutationState::Unknown;
+        CommutationFault commutation_fault = CommutationFault::None;
+        bool search_tracking = false;     // enabled, not yet Operation Enabled
+        int search_cycles = 0;
+        std::int64_t search_min = 0, search_max = 0;
+        std::uint32_t searches = 0;
+        double search_move = 0.0;
+        static constexpr int kHist = 64;  // recent positions (counts) for the acceleration
+        std::int64_t hist[kHist] = {};
+        int hist_n = 0, hist_i = 0;
+        int runaway_cycles = 0;
     };
 
     void apply(const Command& c) noexcept;
@@ -193,6 +226,11 @@ private:
     LimiterOutput home_cycle(AxisRuntime& ax, const Cia402Inputs& in, std::int64_t counts, double act,
                              double dt) noexcept;
     void abort_homing(AxisRuntime& ax) noexcept;
+    // Turns the axis's power stage off for good (this mount-rt run) and disables every axis.
+    void commutation_trip(AxisRuntime& ax, CommutationFault why) noexcept;
+    // Search watch and runaway detection for one axis, once per cycle.
+    void check_commutation(AxisRuntime& ax, const Cia402Inputs& in, std::int64_t counts, cia402::State st,
+                           double dt) noexcept;
     LimiterOutput start_mark_only(AxisRuntime& ax, double act, double dt) noexcept;
     static BrakeState brake_state(const AxisRuntime& ax, const Cia402Inputs& in, double dt) noexcept;
     static double to_axis(const AxisRuntime& ax, std::int64_t counts) noexcept;

@@ -411,6 +411,23 @@ private:
     // Drains telemetry into last_, tracks per-axis max |actual - previous command| and reads
     // the error code (by SDO) of any drive that has entered Fault.
     // Why an axis may not be enabled from Zenoh (empty = allowed).
+    // Why an axis may not be powered after a failed commutation check (empty = it may).
+    std::string commutation_refusal(std::size_t i, const TelemetrySample& last) const {
+        if (i >= last.n_axes || last.axes[i].commutation != CommutationState::Fault) return {};
+        return "axis '" + sys_.axes[i].axis.name + "': " + commutation_fault_text(last.axes[i].commutation_fault) +
+               "; the power stage stays off: power-cycle the drive, then restart mount-rt";
+    }
+
+    static const char* commutation_fault_text(CommutationFault f) {
+        switch (f) {
+            case CommutationFault::SearchNoMove: return "the motor-start search hardly moved the axis";
+            case CommutationFault::Runaway: return "runaway (torque against the acceleration: wrong commutation angle)";
+            case CommutationFault::HallSector: return "the drive's commutation angle is outside the Hall sector";
+            case CommutationFault::None: break;
+        }
+        return "commutation check failed";
+    }
+
     std::string enable_refusal(std::size_t i) const {
         const config::AxisEntry& a = sys_.axes[i];
         if (!a.scaled) return "axis '" + a.axis.name + "' has no counts_per_rev (not commissioned)";
@@ -438,6 +455,7 @@ private:
                     return "axis '" + sys_.axes[c.axis].axis.name + "' has no homing section";
                 }
                 if (last.axes[c.axis].homing != HomingState::Idle) return "already homing";
+                if (std::string why = commutation_refusal(c.axis, last); !why.empty()) return why;
                 if (!h.flag && std::isnan(c.hint_rad) && !(last.axes[c.axis].flags & axis_flags::Homed) &&
                     std::isnan(last.axes[c.axis].home_hint)) {
                     return "axis '" + sys_.axes[c.axis].axis.name +
@@ -448,7 +466,8 @@ private:
                 if (c.axis >= sys_.axes.size()) return "ReleaseBrake: no such axis";
                 const std::string& nm = sys_.axes[c.axis].axis.name;
                 if (!sys_.axes[c.axis].axis.brake.configured) return "axis '" + nm + "' has no brake section";
-                if (last.tripped) return "following-error trip latched; send FaultReset first";
+                if (std::string why = commutation_refusal(c.axis, last); !why.empty()) return why;
+                if (last.tripped) return "trip latched; send FaultReset first";
                 const cia402::State st = last.axes[c.axis].state;
                 if (st == cia402::State::OperationEnabled || (last.axes[c.axis].flags & axis_flags::Homing)) {
                     return "axis '" + nm + "' is enabled: disable it first";
@@ -460,7 +479,11 @@ private:
             } else if (c.type != CommandType::Enable) {
                 return {};
             }
-            if (last.tripped) return "following-error trip latched; send FaultReset first";
+            for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
+                if (c.axis != kAllAxes && c.axis != i) continue;
+                if (std::string why = commutation_refusal(i, last); !why.empty()) return why;
+            }
+            if (last.tripped) return "trip latched; send FaultReset first";
             for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
                 if (c.axis != kAllAxes && c.axis != i) continue;
                 if (std::string why = enable_refusal(i); !why.empty()) return why;
@@ -589,6 +612,7 @@ private:
                 fault_vendor_[i] = 0;
             }
         }
+        for (std::size_t i = 0; i < last_.n_axes; ++i) check_commutation(i);
         if (last_.tripped && !trip_reported_) {
             trip_reported_ = true;
             for (std::size_t i = 0; i < last_.n_axes; ++i) {
@@ -598,6 +622,75 @@ private:
                 }
             }
         }
+    }
+
+    // Commutation checks, non-RT side: logs the controller's search watch, and after each search
+    // compares the drive's commutation angle with the Hall sector (axes[].commutation.hall).
+    void check_commutation(std::size_t i) {
+        const AxisTelemetry& a = last_.axes[i];
+        const char* nm = sys_.axes[i].axis.name.c_str();
+        if (a.commutation != commutation_seen_[i]) {
+            commutation_seen_[i] = a.commutation;
+            switch (a.commutation) {
+                case CommutationState::Searching:
+                    std::printf("%s: the drive is searching for the rotor angle\n", nm);
+                    break;
+                case CommutationState::Searched:
+                    std::printf("%s: the search moved the axis %.2f deg\n", nm, a.search_move / kDeg);
+                    break;
+                case CommutationState::Fault:
+                    std::printf("!! %s: %s (search moved %.2f deg): power stage off; power-cycle the drive, then "
+                                "restart mount-rt\n",
+                                nm, commutation_fault_text(a.commutation_fault), a.search_move / kDeg);
+                    break;
+                case CommutationState::Unknown:
+                    break;
+            }
+        }
+        const CommutationCheck& cc = sys_.axes[i].axis.commutation;
+        if (!cc.hall || !hardware() || sys_.axes[i].simulated) return;
+        if (a.searches == hall_checked_[i] || a.commutation != CommutationState::Searched ||
+            a.state != cia402::State::OperationEnabled) {
+            return;
+        }
+        hall_checked_[i] = a.searches;
+        const int hs = hall_state(a.digital_inputs, cc.hall_bits);
+        const auto fail = [&](const std::string& why) {
+            std::printf("!! %s: Hall check: %s\n", nm, why.c_str());
+            controller_->post({CommandType::CommutationFault, static_cast<std::uint8_t>(i), {}});
+        };
+        const std::string hall = std::to_string((hs >> 2) & 1) + std::to_string((hs >> 1) & 1) + std::to_string(hs & 1);
+        if (!cc.sector_set[hs]) {
+            fail("Hall state " + hall + " is not in the sector table (000 or 111: check the Hall wiring)");
+            return;
+        }
+        // Technosoft drive memory: the address (and 16-bit, data memory, no auto-increment) to
+        // 0x2064, then the word from 0x2066, as svc/drivemem.py does it. A tool doing the same
+        // through mount-rt's service SDO at this moment could interleave; it is one read per search.
+        constexpr std::uint32_t kCfgData = 0x04, kCfgNoInc = 0x80;
+        const std::uint32_t cfg = (static_cast<std::uint32_t>(cc.theta_address) << 16) | kCfgNoInc | kCfgData;
+        std::optional<std::uint32_t> v;
+        if (bus_->write_sdo(i, 0x2064, 0, cfg, 4)) v = bus_->read_sdo(i, 0x2066, 0, 4);
+        if (!v) {
+            fail("cannot read the commutation angle (drive memory 0x" + hex4(cc.theta_address) + ")");
+            return;
+        }
+        const double theta = static_cast<double>(*v & 0xFFFF) / 65536.0 * 2 * kPi;
+        const double lo = cc.sector_lo[hs], hi = cc.sector_hi[hs];
+        char msg[200];
+        std::snprintf(msg, sizeof msg, "angle %.1f deg, Hall %s (%.0f..%.0f deg, margin %.0f)", theta / kDeg, hall.c_str(),
+                      lo / kDeg, hi / kDeg, cc.margin_rad / kDeg);
+        if (angle_in_sector(theta, lo, hi, cc.margin_rad)) {
+            std::printf("%s: Hall check OK: %s\n", nm, msg);
+        } else {
+            fail(std::string("outside the sector: ") + msg);
+        }
+    }
+
+    static std::string hex4(unsigned v) {
+        char b[8];
+        std::snprintf(b, sizeof b, "%04X", v);
+        return b;
     }
 
     // Brings back a slave that left OP; logs what happened when it changes.
@@ -891,6 +984,8 @@ private:
     std::string last_supervise_;
     std::array<double, kMaxAxes> prev_cmd_{}, max_err_{};
     std::array<bool, kMaxAxes> fault_reported_{};
+    std::array<CommutationState, kMaxAxes> commutation_seen_{};
+    std::array<std::uint32_t, kMaxAxes> hall_checked_{};  // search count last Hall-checked
     std::array<std::uint16_t, kMaxAxes> fault_code_{};
     std::array<std::uint32_t, kMaxAxes> fault_vendor_{};
     bool trip_reported_ = false;

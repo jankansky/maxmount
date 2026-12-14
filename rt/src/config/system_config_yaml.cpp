@@ -137,6 +137,57 @@ HomingConfig parse_homing(const YAML::Node& n, const std::string& axis) {
 }
 
 // axes[].sim: simulated mechanics and drive servo (load-side units). See sim_plant.hpp.
+// axes[].commutation: checks on the drive's motor-start phasing (see CommutationCheck).
+CommutationCheck parse_commutation(const YAML::Node& n, const std::string& axis) {
+    const std::string p = "axis '" + axis + "' commutation.";
+    if (!n.IsMap()) fail("axis '" + axis + "' commutation must be a mapping");
+    CommutationCheck c;
+    c.configured = true;
+    if (n["search_min_s"]) c.search_min_s = to_double(n["search_min_s"], p + "search_min_s");
+    if (n["search_min_move_deg"]) c.search_min_move = to_double(n["search_min_move_deg"], p + "search_min_move_deg") * kDeg;
+    if (n["runaway_torque"]) c.runaway_torque = static_cast<int>(to_int(n["runaway_torque"], p + "runaway_torque"));
+    if (n["runaway_acc_deg_s2"]) c.runaway_acc = to_double(n["runaway_acc_deg_s2"], p + "runaway_acc_deg_s2") * kDeg;
+    if (n["runaway_ms"]) c.runaway_s = to_double(n["runaway_ms"], p + "runaway_ms") / 1000.0;
+    if (!(c.search_min_s > 0) || !(c.search_min_move >= 0) || c.runaway_torque < 0 || !(c.runaway_acc >= 0) ||
+        !(c.runaway_s > 0)) {
+        fail(p + "search_min_s and runaway_ms must be > 0, the other values >= 0");
+    }
+    if (c.runaway_torque > 0 && !(c.runaway_acc > 0)) fail(p + "runaway_torque needs runaway_acc_deg_s2 > 0");
+    if (const YAML::Node h = n["hall"]; h && !h.IsNull()) {
+        const std::string q = p + "hall.";
+        if (!h.IsMap()) fail(p + "hall must be a mapping (bits, theta_address, margin_deg, sectors)");
+        const YAML::Node b = h["bits"];
+        if (!b || !b.IsSequence() || b.size() != 3) fail(q + "bits must list three 0x60FD bits, most significant first");
+        for (std::size_t k = 0; k < 3; ++k) {
+            c.hall_bits[k] = static_cast<int>(to_int(b[k], q + "bits"));
+            if (c.hall_bits[k] < 0 || c.hall_bits[k] > 31) fail(q + "bits must be 0..31");
+        }
+        const long long addr = to_int(h["theta_address"], q + "theta_address");
+        if (addr <= 0 || addr > 0xFFFF) fail(q + "theta_address must be a 16-bit drive memory address");
+        c.theta_address = static_cast<std::uint16_t>(addr);
+        c.margin_rad = to_double(h["margin_deg"], q + "margin_deg") * kDeg;
+        if (!(c.margin_rad >= 0) || c.margin_rad > kPi / 2) fail(q + "margin_deg must be 0..90");
+        const YAML::Node s = h["sectors"];
+        if (!s || !s.IsMap()) fail(q + "sectors must map Hall states (\"010\") to [from_deg, to_deg]");
+        for (const auto& kv : s) {
+            const std::string key = kv.first.Scalar();
+            if (key.size() != 3 || key.find_first_not_of("01") != std::string::npos) {
+                fail(q + "sectors: '" + key + "' is not a 3-bit Hall state such as \"010\"");
+            }
+            const int st = std::stoi(key, nullptr, 2);
+            const YAML::Node r = kv.second;
+            if (!r.IsSequence() || r.size() != 2) fail(q + "sectors." + key + " must be [from_deg, to_deg]");
+            const double lo = to_double(r[0], q + "sectors." + key), hi = to_double(r[1], q + "sectors." + key);
+            if (!(hi > lo) || hi - lo > 180) fail(q + "sectors." + key + ": need from < to, at most 180 deg apart");
+            c.sector_set[st] = true;
+            c.sector_lo[st] = lo * kDeg;
+            c.sector_hi[st] = hi * kDeg;
+        }
+        c.hall = true;
+    }
+    return c;
+}
+
 sim::SimPlantParams parse_sim(const YAML::Node& n, const std::string& axis, const AxisEntry& e, nanos cycle) {
     const std::string p = "axis '" + axis + "' sim.";
     if (!n.IsMap()) fail(p.substr(0, p.size() - 1) + " must be a mapping");
@@ -312,6 +363,9 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
             if (!(e.axis.brake.release_s >= 0) || e.axis.brake.release_s > 5.0) {
                 fail("axis '" + nm + "' brake.release_ms must be 0..5000");
             }
+        }
+        if (const YAML::Node c = n["commutation"]; c && !c.IsNull()) {
+            e.axis.commutation = parse_commutation(c, nm);
         }
         if (const YAML::Node s = n["sim"]; s && !s.IsNull()) {
             e.sim = parse_sim(s, nm, e, sys.cycle);

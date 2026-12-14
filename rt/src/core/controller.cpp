@@ -64,6 +64,7 @@ void Controller::apply(const Command& c) noexcept {
             if (trip_latched_) break;  // a following-error trip must be acknowledged first
             quick_stop_ = false;
             for (std::size_t i = 0; i < axes_.size(); ++i) {
+                if (axes_[i].commutation == CommutationState::Fault) continue;  // off until restart
                 if (c.axis == kAllAxes || c.axis == i) {
                     axes_[i].enabled = true;
                     axes_[i].stopping = false;
@@ -132,7 +133,7 @@ void Controller::apply(const Command& c) noexcept {
                 ax.homing_result = HomingResult::NotConfigured;
                 break;
             }
-            if (trip_latched_ || ax.homing != HomingState::Idle) break;
+            if (trip_latched_ || ax.homing != HomingState::Idle || ax.commutation == CommutationState::Fault) break;
             quick_stop_ = false;
             ax.enabled = true;
             ax.stopping = false;
@@ -152,7 +153,7 @@ void Controller::apply(const Command& c) noexcept {
         case CommandType::ReleaseBrake:
             // Only a disabled axis with a brake, and not after a trip or quick stop.
             if (c.axis < axes_.size() && axes_[c.axis].cfg.brake.configured && !axes_[c.axis].enabled &&
-                !trip_latched_ && !quick_stop_) {
+                !trip_latched_ && !quick_stop_ && axes_[c.axis].commutation != CommutationState::Fault) {
                 axes_[c.axis].free = true;
             }
             break;
@@ -161,7 +162,87 @@ void Controller::apply(const Command& c) noexcept {
                 if (c.axis == kAllAxes || c.axis == i) axes_[i].free = false;
             }
             break;
+        case CommandType::CommutationFault:
+            if (c.axis < axes_.size()) commutation_trip(axes_[c.axis], CommutationFault::HallSector);
+            break;
     }
+}
+
+void Controller::commutation_trip(AxisRuntime& ax, CommutationFault why) noexcept {
+    if (ax.commutation == CommutationState::Fault) return;
+    ax.commutation = CommutationState::Fault;
+    ax.commutation_fault = why;
+    ax.free = false;
+    // Latch like a following-error trip, but no quick stop: with a wrong angle the drive's own
+    // deceleration pushes the wrong way too. This axis's power stage goes off at once (cycle());
+    // the others decelerate and disable.
+    trip_latched_ = true;
+    for (auto& other : axes_) {
+        if (&other != &ax && other.enabled) {
+            other.stopping = true;
+            continue;
+        }
+        other.enabled = false;
+        other.stopping = false;
+    }
+}
+
+void Controller::check_commutation(AxisRuntime& ax, const Cia402Inputs& in, std::int64_t counts, cia402::State st,
+                                   double dt) noexcept {
+    const CommutationCheck& c = ax.cfg.commutation;
+    if (!c.configured || ax.commutation == CommutationState::Fault) return;
+    const double per_rad = std::abs(ax.cfg.counts_per_rad);
+
+    // Search watch: enable requested, not yet Operation Enabled. A long wait is a search; when it
+    // ends, the axis must have moved at least search_min_move during it.
+    const bool waiting = ax.enabled && st != cia402::State::OperationEnabled && st != cia402::State::Fault &&
+                         st != cia402::State::FaultReactionActive;
+    if (waiting) {
+        if (!ax.search_tracking) {
+            ax.search_tracking = true;
+            ax.search_cycles = 0;
+            ax.search_min = ax.search_max = counts;
+        }
+        ++ax.search_cycles;
+        ax.search_min = std::min(ax.search_min, counts);
+        ax.search_max = std::max(ax.search_max, counts);
+        if (ax.search_cycles * dt > c.search_min_s) ax.commutation = CommutationState::Searching;
+    } else if (ax.search_tracking) {
+        ax.search_tracking = false;
+        const bool searched = ax.search_cycles * dt > c.search_min_s;
+        if (searched && st == cia402::State::OperationEnabled) {
+            ++ax.searches;
+            ax.search_move = static_cast<double>(ax.search_max - ax.search_min) / per_rad;
+            ax.commutation = CommutationState::Searched;
+            if (ax.search_move < c.search_min_move) {
+                commutation_trip(ax, CommutationFault::SearchNoMove);
+                return;
+            }
+        } else if (ax.commutation == CommutationState::Searching) {
+            ax.commutation = CommutationState::Unknown;  // abandoned (disabled, fault)
+        }
+    }
+
+    // Runaway: torque and acceleration (second difference of the position over ~10 ms windows)
+    // of opposite sign, both large, for runaway_s.
+    ax.hist[ax.hist_i] = counts;
+    ax.hist_i = (ax.hist_i + 1) % AxisRuntime::kHist;
+    ax.hist_n = std::min(ax.hist_n + 1, AxisRuntime::kHist);
+    const bool torque_on = st == cia402::State::OperationEnabled || st == cia402::State::QuickStopActive;
+    if (c.runaway_torque <= 0 || !torque_on) {
+        ax.runaway_cycles = 0;
+        return;
+    }
+    const int w = std::clamp(static_cast<int>(std::lround(0.01 / dt)), 1, (AxisRuntime::kHist - 1) / 2);
+    if (ax.hist_n <= 2 * w) return;
+    const auto at = [&](int back) { return ax.hist[(ax.hist_i - 1 - back + 2 * AxisRuntime::kHist) % AxisRuntime::kHist]; };
+    const double span = w * dt;
+    const double acc = static_cast<double>(at(0) - 2 * at(w) + at(2 * w)) / (span * span);  // counts/s^2
+    const double acc_lim = c.runaway_acc * per_rad;
+    const int tq = in.torque_actual;
+    const bool against = (tq >= c.runaway_torque && acc <= -acc_lim) || (tq <= -c.runaway_torque && acc >= acc_lim);
+    ax.runaway_cycles = against ? ax.runaway_cycles + 1 : 0;
+    if (ax.runaway_cycles * dt >= c.runaway_s) commutation_trip(ax, CommutationFault::Runaway);
 }
 
 // The brake as the drive operates it: its own report if mapped, else from the state (released
@@ -457,6 +538,9 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         const bool torque_on = st_now == cia402::State::OperationEnabled || st_now == cia402::State::QuickStopActive;
         ax.off_cycles = target == cia402::Master::Target::Off && torque_on ? std::min(ax.off_cycles + 1, 1 << 30) : 0;
         if (ax.off_cycles * dt > kForceOffAfterS) controlword = cia402::cw::DisableVoltage;
+        // Commutation checks; after a failed one the power stage stays off.
+        check_commutation(ax, in, counts, st_now, dt);
+        if (ax.commutation == CommutationState::Fault) controlword = cia402::cw::DisableVoltage;
         ax.on_cycles = (st_now == cia402::State::SwitchedOn || st_now == cia402::State::OperationEnabled)
                            ? std::min(ax.on_cycles + 1, 1 << 30)
                            : 0;
@@ -585,6 +669,10 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         at.home_hint = ax.hint_saved;
         at.brake = brake;
         at.brake_free = ax.free;
+        at.commutation = ax.commutation;
+        at.commutation_fault = ax.commutation_fault;
+        at.searches = ax.searches;
+        at.search_move = ax.search_move;
         at.state = ax.master.state();
         at.flags = flags;
         at.buffered = static_cast<std::uint32_t>(ax.traj.size());

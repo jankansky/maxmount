@@ -204,6 +204,11 @@ def _merge_docked(rows: list[dict]) -> list[dict]:
 
 # AxisTelemetry.homing_state / homing_result (schemas/maxmount/v1/mount.proto).
 BRAKE_STATES = ("", "applied", "releasing", "released")
+# Motor-start phasing checks (mount.proto AxisTelemetry.commutation_state / commutation_fault).
+COMMUTATION_STATES = ("", "searching", "searched", "fault")
+COMMUTATION_FAULTS = ("", "the motor-start search hardly moved the axis",
+                      "runaway: torque against the acceleration (wrong commutation angle)",
+                      "the drive's commutation angle is outside the Hall sector")
 HOMING_STATES = ("idle", "starting", "seek", "back off", "approach", "seek reference mark", "stopping")
 HOMING_RESULTS = ("", "homed", "aborted", "flag not found", "reference mark not found", "no homing section",
                   "no position hint", "reference mark not where expected (axis moved?)")
@@ -747,6 +752,12 @@ class Gateway:
                 "home_hint_deg": math.degrees(a.home_hint_rad) if a.has_home_hint else None,
                 "brake": BRAKE_STATES[a.brake_state] if a.brake_state < len(BRAKE_STATES) else str(a.brake_state),
                 "brake_free": a.brake_free,
+                "commutation": (COMMUTATION_STATES[a.commutation_state] if a.commutation_state < len(COMMUTATION_STATES)
+                                else str(a.commutation_state)),
+                "commutation_fault": (COMMUTATION_FAULTS[a.commutation_fault]
+                                      if a.commutation_fault < len(COMMUTATION_FAULTS) else str(a.commutation_fault)),
+                "searches": a.searches,
+                "search_move_deg": math.degrees(a.search_move_rad),
             })
         msg = {
             "type": "telemetry",

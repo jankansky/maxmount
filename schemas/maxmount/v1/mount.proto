@@ -200,6 +200,15 @@ message AxisTelemetry {
   // brake_free: released by a Brake command, axis without torque.
   uint32 brake_state = 22;
   bool brake_free = 23;
+  // Motor-start phasing checks (system.yaml axes[].commutation): state 0 unknown (no search
+  // seen), 1 searching, 2 searched (its motion was enough), 3 fault (power stage off until the
+  // drive is reset and mount-rt restarted); fault 0 none, 1 the search hardly moved the axis,
+  // 2 runaway (torque against the acceleration), 3 the drive's angle outside the Hall sector.
+  // searches: searches seen since mount-rt started; search_move_rad: the last one's travel.
+  uint32 commutation_state = 24;
+  uint32 commutation_fault = 25;
+  uint32 searches = 26;
+  double search_move_rad = 27;
 }
 
 message LoopStats {

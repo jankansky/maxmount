@@ -63,9 +63,25 @@ void SimCia402Drive::step(const Cia402Outputs& out, double dt_s) noexcept {
             else if (c == Command::SwitchOn || c == Command::EnableOperation) enter(State::SwitchedOn);
             break;
         case State::SwitchedOn:
-            if (c == Command::DisableVoltage || c == Command::QuickStop) enter(State::SwitchOnDisabled);
-            else if (c == Command::Shutdown) enter(State::ReadyToSwitchOn);
-            else if (c == Command::EnableOperation) enter(State::OperationEnabled);
+            if (c == Command::DisableVoltage || c == Command::QuickStop) {
+                enter(State::SwitchOnDisabled);
+            } else if (c == Command::Shutdown) {
+                enter(State::ReadyToSwitchOn);
+            } else if (c == Command::EnableOperation) {
+                if (p_.search_s > 0 && !searched_) {
+                    // The motor-start search: out by search_move and back (a triangle), then on.
+                    if (search_t_ == 0.0) search_origin_ = pos_;
+                    search_t_ += dt_s;
+                    const double f = std::min(1.0, search_t_ / p_.search_s);
+                    pos_ = search_origin_ + p_.search_move * (1.0 - std::abs(2.0 * f - 1.0));
+                    if (f >= 1.0) {
+                        searched_ = true;
+                        enter(State::OperationEnabled);
+                    }
+                } else {
+                    enter(State::OperationEnabled);
+                }
+            }
             break;
         case State::OperationEnabled:
             if (c == Command::DisableVoltage) enter(State::SwitchOnDisabled);
@@ -128,7 +144,14 @@ void SimCia402Drive::step(const Cia402Outputs& out, double dt_s) noexcept {
         for (int k = 1; k <= n; ++k) {
             const double setpoint = prev_target_ + (target - prev_target_) * k / n;
             const double v_cmd = ff + p_.kp_per_s * (setpoint - pos_);
-            vel_ += (v_cmd - vel_) * alpha;
+            torque_ = (v_cmd - vel_) * p_.torque_per_count_s;
+            // A wrong commutation angle turns the servo's push around; the runaway then grows
+            // over ~0.1 s, as on the bench (a reversed 2 ms loop would explode in milliseconds).
+            if (p_.reversed_commutation) {
+                vel_ -= (v_cmd - vel_) * std::min(1.0, h / (50 * p_.velocity_tau_s));
+            } else {
+                vel_ += (v_cmd - vel_) * alpha;
+            }
             pos_ += vel_ * h;
         }
         prev_target_ = target;
@@ -207,7 +230,9 @@ void SimCia402Drive::publish(std::int8_t mode) noexcept {
     in_.mode_display = mode;
     in_.position_actual = static_cast<std::int32_t>(std::llround(pos_));
     in_.velocity_actual = static_cast<std::int32_t>(std::llround(vel_));
-    in_.torque_actual = 0;
+    in_.torque_actual = state_ == State::OperationEnabled
+                            ? static_cast<std::int16_t>(std::clamp(std::lround(torque_), -32767L, 32767L))
+                            : 0;
     in_.motor_position = in_.position_actual;
     if (plant_) {
         in_.torque_actual = static_cast<std::int16_t>(std::clamp(std::lround(plant_->torque_permille()), -32768L, 32767L));

@@ -239,3 +239,37 @@ TEST(SystemConfig, Brake) {
         "    limits: {min_deg: -1, max_deg: 1, max_vel_deg_s: 1, max_acc_deg_s2: 1}\n    brake: {release_ms: -5}\n";
     EXPECT_THROW(parse_system_config(bad, kDrives), std::runtime_error);
 }
+
+TEST(SystemConfig, CommutationChecks) {
+    constexpr double kDeg = 3.14159265358979323846 / 180.0;
+    const SystemConfig bench = load_system_config(MAXMOUNT_CONFIG_DIR "/systems/bench-az/system.yaml");
+    const CommutationCheck& c = bench.find_axis("az")->axis.commutation;
+    EXPECT_TRUE(c.configured);
+    EXPECT_NEAR(c.search_min_move, 1.0 * kDeg, 1e-12);
+    EXPECT_EQ(c.runaway_torque, 2000);
+    EXPECT_NEAR(c.runaway_acc, 50 * kDeg, 1e-12);
+    EXPECT_NEAR(c.runaway_s, 0.02, 1e-12);
+    EXPECT_TRUE(c.hall);
+    EXPECT_EQ(c.hall_bits[0], 27);
+    EXPECT_EQ(c.hall_bits[2], 24);
+    EXPECT_EQ(c.theta_address, 0x0224);
+    EXPECT_NEAR(c.margin_rad, 15 * kDeg, 1e-12);
+    EXPECT_TRUE(c.sector_set[0b011]);
+    EXPECT_NEAR(c.sector_hi[0b011], 367 * kDeg, 1e-12);
+    EXPECT_FALSE(c.sector_set[0b000]);
+    EXPECT_FALSE(bench.find_axis("el")->axis.commutation.configured);
+
+    const std::string head =
+        "fieldbus: {backend: sim}\naxes:\n  - name: az\n    drive: sim_cia402\n    bus_position: 0\n"
+        "    limits: {min_deg: -1, max_deg: 1, max_vel_deg_s: 1, max_acc_deg_s2: 1}\n";
+    EXPECT_THROW(parse_system_config(head + "    commutation: {runaway_torque: 100}\n", kDrives), std::runtime_error);
+    EXPECT_THROW(parse_system_config(head + "    commutation: {hall: {bits: [1, 2], theta_address: 1, margin_deg: 5, "
+                                            "sectors: {\"010\": [0, 60]}}}\n",
+                                     kDrives),
+                 std::runtime_error);
+    EXPECT_THROW(parse_system_config(head + "    commutation: {hall: {bits: [1, 2, 3], theta_address: 1, margin_deg: 5, "
+                                            "sectors: {\"012\": [0, 60]}}}\n",
+                                     kDrives),
+                 std::runtime_error);
+    EXPECT_NO_THROW(parse_system_config(head + "    commutation: {search_min_move_deg: 1}\n", kDrives));
+}

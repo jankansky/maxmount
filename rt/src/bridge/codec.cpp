@@ -70,6 +70,10 @@ void fill(pb::MountTelemetry& m, const TelemetrySample& s, const std::vector<std
         p->set_home_offset_rad(a.home_offset);
         p->set_brake_state(static_cast<std::uint32_t>(a.brake));
         p->set_brake_free(a.brake_free);
+        p->set_commutation_state(static_cast<std::uint32_t>(a.commutation));
+        p->set_commutation_fault(static_cast<std::uint32_t>(a.commutation_fault));
+        p->set_searches(a.searches);
+        p->set_search_move_rad(a.search_move);
         p->set_has_home_hint(std::isfinite(a.home_hint));
         if (std::isfinite(a.home_hint)) p->set_home_hint_rad(a.home_hint);
     }

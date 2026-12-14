@@ -334,6 +334,26 @@ axes:
     # from Switch On, applied when the power stage turns off. mount-rt waits release_ms after
     # Operation Enabled before moving; Drives -> Brake releases it with the motor unpowered.
     brake: {release_ms: 100}
+    # Checks on the drive's a/b motor-start search (hardware/commissioning.md): friction can
+    # leave the rotor unmoved and the angle wrong, and a wrong angle runs away. A failed check
+    # turns the power stage off until the drive is power-cycled and mount-rt restarted.
+    commutation:
+      search_min_s: 1.0          # enable to Operation Enabled longer than this = a search ran
+      search_min_move_deg: 1.0   # good searches moved 6-30 deg, the failed ones 0.01 deg
+      runaway_torque: 2000       # 0x6077 units (jogs stay below ~1500; the runaways reached 12000+)
+      runaway_acc_deg_s2: 50     # against the torque (jogs: 20 deg/s^2; runaways: several hundred)
+      runaway_ms: 20
+      hall:                      # the drive's angle (THETA) must lie in the Hall state's sector
+        bits: [27, 26, 24]       # 0x60FD, most significant first
+        theta_address: 0x0224    # THETA, 65536 per electrical turn
+        margin_deg: 15           # electrical; a search is good to ~2 deg, the table to ~3 deg
+        sectors:                 # electrical degrees, hand-turned against THETA (2026-12-13)
+          "010": [7, 72]
+          "110": [72, 123]
+          "100": [123, 186]
+          "101": [186, 252]
+          "001": [252, 304]
+          "011": [304, 367]
 
   - name: el
     drive: sim_cia402

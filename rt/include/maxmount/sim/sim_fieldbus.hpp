@@ -22,6 +22,16 @@ struct SimDriveParams {
     double following_error_limit = 2.0e5;  // [counts]
     int boot_cycles = 5;                   // cycles spent in Not Ready To Switch On
     int fault_reaction_cycles = 10;        // minimum cycles in Fault Reaction Active
+    // Motor-start search (like a Technosoft a/b start): at the first Enable Operation after
+    // boot the drive stays in Switched On for search_s while it moves the axis by search_move
+    // counts and back. 0 = no search.
+    double search_s = 0.0;
+    double search_move = 0.0;
+    // A wrong commutation angle: the simple servo pushes the other way (a runaway). Either way
+    // the simple model reports a torque, (velocity command - velocity) x torque_per_count_s,
+    // with the sign the servo asked for.
+    bool reversed_commutation = false;
+    double torque_per_count_s = 0.05;
 };
 
 // Simulated homing sensors, in drive counts (load position): a flag input active on one side
@@ -90,6 +100,10 @@ private:
     bool has_brake_ = false;
     double brake_release_s_ = 0.0;
     double on_s_ = 0.0;  // time in Switched On / Operation Enabled
+    bool searched_ = false;      // the motor-start search ran since boot
+    double search_t_ = 0.0;      // time into it
+    double search_origin_ = 0.0;
+    double torque_ = 0.0;        // simple model: the servo's torque command
 };
 
 class SimFieldbus final : public Fieldbus {
