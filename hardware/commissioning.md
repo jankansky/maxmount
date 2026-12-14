@@ -186,21 +186,49 @@ drive's inferred angle is wrong. Friction (the payload) widens that band of roto
 repeats every electrical turn, 40° of az). The phasing holds until the drive's logic resets
 (disable/enable keeps it), so a payload can go on after phasing without it.
 
-Safeguards and fixes (to do):
-- **Check every search before trusting it:** right after the loops close, compare THETA
-  (0x0224) with the Hall sector (the table below); outside it, disable at once. Independent of
-  friction and load.
-- **Watch the search itself:** mount-rt sees the encoder during the search (the drive is
-  enabled but not yet OperationEnabled). A step that moves the rotor less than a few tenths of a
-  degree, or that is still moving at its end, means the result is suspect; disable as soon as
-  the loops close (the runaway takes 0.15–0.5 s to build).
-- **Make the search stronger:** more start current (MAX_CURRENT 3.8 A now, up to the motor's
-  rating) narrows the band; longer steps (TIME_LIMIT; UPGRADE bit 9 IPOS = up to 635 s per
-  step instead of 1 s) let the rotor finish moving; FINAL_POS (0x0808, EasyMotion's "final
-  position", 2.52° in its template, 2 counts here) may be the settle tolerance the search
-  waits for. Test with the payload on.
-- **Fallback:** if a search fails the check, the PMSM Hall start (no motion, approximate) for
-  that power-up, or an alert.
+**The search's geometry** (2026-12-14, from the clean search of 2026-12-13 with the Hall edges
+logged in the same power-up, θ ≈ 284° − 9 × az): step 1 came to rest at θ ≈ 130°, step 2
+overshot to ≈ 325° and swung back to rest at ≈ 339°. So the steps pull toward the **phase
+axes, 120° then 0°** (EasyMotion: "aligned first with phase B, then with phase A"), 120° apart,
+and the search ends with THETA = 0 at the phase-A alignment (as seen after every search). Each
+rest lies 10–21° short of its target: **friction ≈ 2.85 N·m × sin(10–20°) ≈ 0.5–1 N·m with no
+payload**, a lot for a stage that turns easily by hand (check that the brake is fully released
+during the search: 24 V ±10 % on its supply). Steps last ~10 s each and the rotor either moves
+within ~1 s or not at all: **more time does not help, more current does.** With 120° steps a
+rotor at one step's dead point gets sin 60° ≈ 0.87 of the other's torque, so two steps should
+cover each other; but the no-payload failure (start in state 110, near step 1's 120°, so
+step 1 rightly silent) also had step 2 move only 0.009° where ~2.5 N·m was available: friction
+alone does not explain it, the firmware's search logic may (e.g. step 2 depending on step 1's
+motion, or "a/b voltage mode" giving less current than assumed). Record a few searches with a
+Hall calibration to see more.
+
+**Motor ratings** (ADRT hardware manual, Table 3-8, ADRT150-115, S-130-39-A): continuous
+3.8 A pk (2.7 A rms), peak 15.2 A pk, Kt 0.75 N·m/A pk, 2.85 N·m continuous / 11.39 N·m peak,
+5.6 Ω and 1.70 mH line-line, 18 poles. The a/b MAX_CURRENT (3.8 A) is the continuous rating.
+
+**Why a quick stop does not help with a wrong angle:** it is the drive's own servo decelerating
+the axis, through the same commutation angle; more than 90° off, every torque it asks for comes
+out reversed (it accelerates), near 90° it makes none. Only cutting the power (the axis coasts)
+or the brake stops it. Quick stops have also reset this drive three times.
+
+Safeguards and fixes:
+- **Done (3d1193f): mount-rt checks every search** (`axes[].commutation` in the system file):
+  the search watch (a search that moves the axis less than `search_min_move_deg`), a runaway
+  guard (torque and acceleration of opposite sign, both large, for 20 ms), and the Hall sector
+  check (THETA read from drive memory after the search, against the table below, ±15°). Any
+  failure turns the power stage off (Disable Voltage, no quick stop) and keeps the axis off
+  until the drive is power-cycled and mount-rt restarted; the GUI shows why.
+- **Make the search stronger (next on the bench):** MAX_CURRENT 3.8 A → **5.7 A (1.5×)**, then
+  **7.6 A (2×)** if needed: a 20 s search at that current is far inside the motor's thermal
+  time constant and its 15.2 A peak, but the drive's motor I²t (set from 3.8 A) may object.
+  Then starts from several positions, with the payload on. FINAL_POS (0x0808, EasyMotion's "final
+  position", 2.52° in its template, 2 counts here) may be the settle tolerance; UPGRADE bit 9
+  (IPOS) allows up to 635 s per step (not needed, see above).
+- **Recover without an operator:** a relay on the drive's 24 V logic supply, switched by the Pi,
+  lets mount-rt reset the drive (also for the quick-stop resets and any lock-up). After a failed
+  search: reset; PMSM Hall start via RAM OSR (no motion, ±35°); nudge the axis half an
+  electrical turn (4–5° of az); reset; a/b search again from the new angle; Hall check. Simpler
+  fallback: after the reset, stay on the PMSM Hall start for the night.
 
 **The Halls against the drive's commutation angle** (THETA, 0x0224, 65,536 per electrical
 turn; it is live, and keeps tracking the encoder while disabled once phased; SINTH/COSTH at
