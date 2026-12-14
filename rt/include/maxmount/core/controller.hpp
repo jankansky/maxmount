@@ -181,6 +181,7 @@ private:
         bool homed = false;          // home_offset comes from a successful homing
         bool free = false;           // ReleaseBrake: Switched On without torque
         int on_cycles = 0;           // cycles in Switched On / Operation Enabled (brake release)
+        int off_cycles = 0;          // cycles the drive kept torque on after being told to stop
         std::uint16_t probe = 0;     // 0x60B8 probe bits sent this cycle
         bool probe_ready = false;    // the probe was seen switched off, so it can be armed afresh
         std::uint32_t probe_latches = 0;  // probe watch

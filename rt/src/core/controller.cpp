@@ -8,6 +8,13 @@
 
 namespace maxmount {
 
+namespace {
+// How long a drive may keep torque on after mount-rt asked it to stop (its own disable ramp or
+// a quick stop) before mount-rt turns the power stage off with Disable Voltage. Long enough
+// for a quick stop from full speed (30 deg/s at the drive's quick-stop deceleration).
+constexpr double kForceOffAfterS = 2.0;
+}  // namespace
+
 Controller::Controller(Fieldbus& bus, std::vector<AxisConfig> axes, ControllerConfig cfg)
     : bus_(bus), cfg_(cfg) {
     if (axes.empty() || axes.size() > kMaxAxes) {
@@ -441,8 +448,15 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         const auto target = ax.enabled ? cia402::Master::Target::Enabled
                             : ax.free  ? cia402::Master::Target::SwitchedOn
                                        : cia402::Master::Target::Off;
-        const std::uint16_t controlword = ax.master.update(in.statusword, target, quick_stop_);
+        std::uint16_t controlword = ax.master.update(in.statusword, target, quick_stop_);
         const cia402::State st_now = ax.master.state();
+        // Told to stop (disable or quick stop) but the drive still has torque on: a drive that
+        // never finishes its own disable-operation ramp or stays in Quick Stop Active (seen with
+        // an axis oscillating at full current) gets Disable Voltage, which turns the power
+        // stage off at once (the drive then applies the brake).
+        const bool torque_on = st_now == cia402::State::OperationEnabled || st_now == cia402::State::QuickStopActive;
+        ax.off_cycles = target == cia402::Master::Target::Off && torque_on ? std::min(ax.off_cycles + 1, 1 << 30) : 0;
+        if (ax.off_cycles * dt > kForceOffAfterS) controlword = cia402::cw::DisableVoltage;
         ax.on_cycles = (st_now == cia402::State::SwitchedOn || st_now == cia402::State::OperationEnabled)
                            ? std::min(ax.on_cycles + 1, 1 << 30)
                            : 0;
@@ -465,9 +479,11 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
                 abort_homing(ax);
             }
         } else if (!brake_ok && !ax.stopping) {
-            // Operation Enabled, but the brake is still releasing: hold where it is.
-            ax.limiter.reset(act);
-            o.pos = act;
+            // Operation Enabled, but the brake is still releasing: hold the position it was
+            // enabled at (the limiter was set to it while disabled). Not the actual position
+            // each cycle: a target that follows the axis gives the drive no position reference,
+            // and its feedforward from the target's changes then feeds the motion back.
+            o = ax.limiter.stop(dt);
             flags |= axis_flags::Holding;
         } else if (ax.homing != HomingState::Idle) {
             o = home_cycle(ax, in, counts, act, dt);

@@ -195,3 +195,25 @@ TEST_F(ControllerTest, FollowingErrorTripQuickStopsAndLatches) {
     EXPECT_FALSE(s.tripped);
     EXPECT_EQ(s.axes[1].state, cia402::State::OperationEnabled);
 }
+
+namespace {
+
+// A drive that stays in Quick Stop Active (as a Technosoft drive does with its quick-stop
+// option) must not keep torque on indefinitely: mount-rt turns the power stage off.
+TEST_F(ControllerTest, QuickStopActiveEndsInDisableVoltage) {
+    ctl->post({CommandType::Enable, kAllAxes, {}});
+    TelemetrySample s = step(300);
+    ASSERT_EQ(s.axes[0].state, cia402::State::OperationEnabled);
+    ctl->post({CommandType::QuickStop, kAllAxes, {}});
+    s = step(1000);  // 1 s: still decelerating as far as mount-rt knows
+    EXPECT_EQ(s.axes[0].state, cia402::State::QuickStopActive);
+    s = step(1500);  // past the 2 s allowance
+    EXPECT_EQ(s.axes[0].state, cia402::State::SwitchOnDisabled);
+    EXPECT_EQ(s.axes[1].state, cia402::State::SwitchOnDisabled);
+
+    ctl->post({CommandType::Enable, 0, {}});  // a later enable still works
+    s = step(300);
+    EXPECT_EQ(s.axes[0].state, cia402::State::OperationEnabled);
+}
+
+}  // namespace

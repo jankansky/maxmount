@@ -214,7 +214,7 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
         <h3>Power</h3>
         <div class="grid2">
           <button class="btn primary" disabled=${!a || enabled || !cfg.commissioned} onClick=${() => send('enable', { axis: cfg.name })} title=${!cfg.commissioned ? 'not commissioned' : ''}>Enable</button>
-          <button class="btn" disabled=${!a || !enabled} onClick=${() => send('disable', { axis: cfg.name })}>Disable</button>
+          <button class="btn" disabled=${!a} onClick=${() => send('disable', { axis: cfg.name })}>Disable</button>
         </div>
         <span class="small">Enable holds the current position. Disable decelerates to rest first${cfg.brake ? ', then the drive applies the brake' : ''}.</span>
         ${cfg.brake && html`
