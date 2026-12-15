@@ -507,6 +507,38 @@ no BiQuad entries, so the drive runs those gains without them. With no payload a
 fits the 293 Hz oscillation at full gains and the good hold at KPS/KIS ×0.5. Next for tuning:
 find out whether F6CBI has the BiQuads (open question above), and put the notches back.
 
+**What the search swings say (2026-12-15).** In each a/b step az swings like a pendulum toward
+the held current vector (torque Kt × |I| × sin(9 × angle to it), ~1.5 Hz with the payload) and
+settles, so the search logs identify the plant. `tools/search_swing_fit.py` simulates every step
+from the logged current and fits inertia J, sliding friction Tc and viscous friction b to the
+logged position (numpy; `svc/.venv/bin/python tools/search_swing_fit.py search_*.csv`):
+
+| | Dummy payload | Bare axis |
+|---|---|---|
+| Steps | 10 (5 searches, 3.5 and 4.4 A) | 3 (2.0 and 3.5 A) |
+| **J** | **0.33 kg·m²** | **0.15 kg·m²** |
+| Tc | 0.08 N·m | 0.09–0.21 N·m (3 steps do not separate Tc from b) |
+| b (incl. ~0.13 of back-EMF damping in voltage mode) | 0.45 N·m·s/rad | 0.47–0.59 N·m·s/rad |
+| Rms fit | 0.18–0.67° on ~20° swings | 0.18–0.35° |
+
+One model fits all ten payload steps at both currents. The small sliding friction agrees with the
+convergence test above: it leaves the rotor asin(Tc / Kt|I|) ≈ 1.6° electrical short at
+REFTST 12500 and 1.3° at 16000, 0.3° apart (measured: 0.05°, worst edge 0.4°).
+- **The gains are not sized for this inertia.** The CAN gains were designed for 0.544 kg·m²
+  (the old real payload); the loop gain goes as Kt/J, so with the dummy payload KPS/KIS ×0.6
+  reproduce that design, ×0.4 is about **two-thirds of its speed-loop bandwidth** (stable and
+  quiet, softer than intended), and ×1 is 1.7× it, which with the missing notches is the
+  293–302 Hz oscillation. ×0.5 still buzzed, so **the limit now is the resonance, not the
+  plant**: put the notches back before raising the gains.
+- **Friction may be stick-slip:** sliding friction is ~3 % of the continuous torque, but the
+  6901 search's step 1 did not break free with ~1.15 N·m (an estimate resting on the inferred
+  start angle). A breakaway ten times the sliding friction would show in slow tracking and
+  reversals as stick, integrator wind-up and a jump. Measure it with a very slow torque ramp.
+- **Torque is plentiful:** 2.85 N·m continuous on 0.33 kg·m² is ~500°/s².
+- **Needs the Pi (closed loop, 1 kHz):** Drives → Frequency response for crossover, phase margin
+  and the resonances; holding jitter and following error during jogs and slow constant-speed
+  moves with a reversal; the breakaway ramp.
+
 **EasyMotion's tuning against maxmount's** (from EasyMotion Studio II's installer: decrypted
 test programs and .NET code; the BiQuad coefficient code is in a native DLL, not read):
 
