@@ -471,6 +471,18 @@ there is room). Tried 2026-12-13:
      **SINOFF/COSOFF at 0xAF12/0xAF13 had no effect when written in RAM:** set to the measured
      centres (34,300 / 34,700) the ripple stayed the same. A RAM scan found no other 0x7FF0
      pair.
+   - **The same error with the drive disabled (2026-12-15),** from the two hand-turned Hall
+     sweeps (`~/commission/halltheta.py`: APOS ~120 per s, ~2°/s of az, ~66 lines per s): a
+     quadratic fitted over a sliding 31-sample window (~0.25 s) takes out the hand's motion,
+     and the residual, sorted by position within the line (APOS mod 1024), averaged over
+     ~4,000 samples per sweep (the rest, ~87 counts rms, is the Pi-side timestamps):
+     **once per line 34 / 31 counts = 3.6″ / 3.3″, twice per line 5.3 counts = 0.57″** in
+     both sweeps (detection limit ~2 counts). The encoder alone, no servo: the offsets (the
+     ±3.3″ predicted above), gains and phase matched. At standstill (the disabled stretches
+     of the search logs, ~20 per s, 9–83 s): **0.67–0.90 counts rms = 0.07–0.1″**, white
+     (sample-to-sample as large as overall), a 14-count spread over 83 s: the interpolation's
+     noise floor is not a limit. Repeat the sweep after the EEPROM offsets to check them:
+     expect the once-per-line term to drop to ~1.5 counts (±0.15″).
    - **EasyMotion's sin/cos calibration** (`DetectEncoderGainAndOffset`): the motor turns
      open loop at a set speed while AD6 (sin) and AD3 (cos) are logged (2,000 points); the PC
      fits an ellipse and writes **SINOFF/COSOFF = the raw ADC centres** (32,752 = none; ours
@@ -506,6 +518,29 @@ four current-reference notches (`IQREF_BQ_INI` 4: 211, 369, 422, 499 Hz); the BX
 no BiQuad entries, so the drive runs those gains without them. With no payload as well, that
 fits the 293 Hz oscillation at full gains and the good hold at KPS/KIS ×0.5. Next for tuning:
 find out whether F6CBI has the BiQuads (open question above), and put the notches back.
+- **Why they are missing:** a setting, not the drive ignoring one. `build_bxcat_setup.py` builds
+  on the BX-CAT's own table (F515E format), which has no BiQuad entries (no `IQREF_BQ_INI`, no
+  coefficients at 0xBF00+), so the CAN setup's notches had nowhere to go and were never written.
+  Whether F6CBI runs BiQuads at all is untested.
+- **The old frequencies may not fit:** 211/369/422 Hz were the old payload's modes; the
+  oscillation now is at ~302 Hz, between them. Measure (Frequency response) and Design rather
+  than copy the CAN notches.
+
+**Notch test (next on the bench, RAM only).** Does F6CBI run current-reference BiQuads?
+1. Power cycle, search, KPS/KIS ×0.5 (`~/commission/azgain.py speed 0.5`): the faint ~302 Hz
+   buzz. Read the drive's filters first (Drives → Frequency response → Read drive filters, or
+   `drivemem.DriveMemory.snapshot()`): `SPDREF_BQ_INI` (0x080C) and `IQREF_BQ_INI` (0x080D)
+   and BQ1.. at 0xBF00 + 0x0C·k (A1 A2 B0 B1 B2, float32, a0 = 1). Expected: counts 0, words 0.
+2. Disable az. Write one RBJ notch at 302 Hz, Q ~1, fs 1 kHz into the first slot after the
+   speed-reference filters (BQ1 if `SPDREF_BQ_INI` is 0), then `IQREF_BQ_INI` = 1. Writes go
+   through 0x2064/0x2065 (mount-rt allows them with the axis disabled; the descriptor's
+   `verified: false` makes svc's own filter writer refuse, so use `DriveMemory.write` directly).
+   Read them back.
+3. Enable az: **the buzz stops → the filters run**; then the frequency response should show
+   the dip, and `verified: true` can go in the BX-CAT descriptors. No change → F6CBI lacks them or
+   keeps them elsewhere (try a RAM scan for the written floats); the notches then go in
+   mount-rt's command path (weaker: it filters the command, not the drive's inner loop).
+4. Undo: `IQREF_BQ_INI` = 0, or a power cycle (nothing is in EEPROM).
 
 **What the search swings say (2026-12-15).** In each a/b step az swings like a pendulum toward
 the held current vector (torque Kt × |I| × sin(9 × angle to it), ~1.5 Hz with the payload) and
