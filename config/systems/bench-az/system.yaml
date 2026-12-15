@@ -346,14 +346,14 @@ axes:
       hall:                      # the drive's angle (THETA) must lie in the Hall state's sector
         bits: [27, 26, 24]       # 0x60FD, most significant first
         theta_address: 0x0224    # THETA, 65536 per electrical turn
-        margin_deg: 15           # electrical; a search is good to ~2 deg, the table to ~3 deg
-        sectors:                 # electrical degrees, hand-turned against THETA (2026-12-13)
-          "010": [7, 72]
-          "110": [72, 123]
-          "100": [123, 186]
-          "101": [186, 252]
-          "001": [252, 304]
-          "011": [304, 367]
+        margin_deg: 15           # electrical; a search is good to ~1 deg, the edges to ~1 deg
+        sectors:                 # electrical degrees, hand-turned against THETA after searches at
+          "010": [14, 79]        # REFTST 12500 and 16000, which agree to 0.5 deg (2026-12-15); the
+          "110": [79, 130]       # 2026-12-13 table (REFTST 6901) was ~7 deg lower
+          "100": [130, 193]
+          "101": [193, 258]
+          "001": [258, 311]
+          "011": [311, 374]
 
   - name: el
     drive: sim_cia402

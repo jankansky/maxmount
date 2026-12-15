@@ -170,9 +170,11 @@ the next power cycle.
   inputs, I/O map (the factory one), CoE units (positions in counts).
 
 **Commutation: a/b start for now, Halls later.** The setup starts with the a/b method (OSR
-PMSMST 001; MAX_CURRENT 3.8 A, REF_INC 0.61 A/s, TIME_LIMIT 3.5 s from the CAN setup): at the
-first enable after power-up it **moves az up to about 20°** (half an electrical turn) to find
-the rotor angle. Keep the axis clear then.
+PMSMST 001, **voltage mode**): at the first enable after power-up it applies a fixed voltage
+**REFTST** (0x0281, **16000** since 2026-12-15; the CAN setup's 6901 was too weak, see below)
+along two field directions for ~10 s each and **swings az up to about ±15°** with ~8°
+overshoot to find the rotor angle. Keep the axis clear then. MAX_CURRENT, REF_INC and
+TIME_LIMIT (from the CAN setup) play no visible part in this mode.
 
 **The a/b start can fail where the rotor does not move (2026-12-13/14).** Twice the search
 barely moved the rotor (0.01° instead of 6–30°) and ended with a wrong angle: once 90° off with
@@ -202,9 +204,38 @@ alone does not explain it, the firmware's search logic may (e.g. step 2 dependin
 motion, or "a/b voltage mode" giving less current than assumed). Record a few searches with a
 Hall calibration to see more.
 
+**Solved (2026-12-15): the search was too weak, and is now 2.3× stronger.**
+`tools/search_log.py` (currents, voltages and test angle from drive memory, ~20 per s; files in
+`~/commission/search_*.csv` on the Pi) showed:
+- The search is **voltage mode**: the voltage reference UQREF equals REFTST (0x0281) throughout,
+  the current loop does not act, and the current is what the motor's resistance makes of it.
+  REFTST 6901 (21 % of the bus, ~10 V) gave **1.95 A**, not the 3.8 A (MAX_CURRENT) assumed:
+  at most 1.46 N·m. The current scales with REFTST (12500 → 3.5 A, 16000 → 4.4 A, peaks to
+  5.0 A as each step starts) and will rise ~10 % in the cold (copper resistance).
+- Steps: THTST 30° then −90° (270°), 120° apart, ~10 s each; the search ends with THETA = 0.
+- At 6901, with no payload: step 1 did not move the rotor at all (it lay ~52° from the field,
+  ~1.15 N·m); step 2 (~68° away, ~1.35 N·m) moved it 68°. **Stiction ≈ 1.15–1.35 N·m** without
+  payload, nearly all the search had.
+- At 12500 (bare axis) and 12500 / 16000 / 16000 (EEPROM) with the dummy payload, from Hall
+  states 011, 001, **101**, **110** and 011 (101 and 110 are where the 6901 search failed):
+  every search moved, **step 2 moved 119.4–122.3° for the field's 120°**, each step settled in
+  1 s (bare) to 2.7 s (payload) with up to ~8° of az overshoot.
+- **Accuracy:** the Hall edges logged by hand after the 12500 and the 16000 search agree to
+  0.05° on average (worst 0.4°), so a stronger search no longer moves the result: the residual
+  error at 12500 is ≲ 1–2° electrical (cos 2° = 0.9994 of the torque). The 6901 search had
+  set THETA **~7° electrical** lower (all six edges shifted 5.7–7.3°), and failed outright at
+  some angles.
+- **16000 in EEPROM** (2026-12-15, `tml_eeprom_write.py write-setup --set 0x0281=16000`,
+  verified after a power cycle; the backup `az_setup_ZR3466.json` updated) for margin against
+  colder grease and the real payload: 3.4 N·m peak, ~2.6× the measured stiction. RINCTST
+  (0x0280, the test reference's increment) stays 6901: the voltage reaches 16000 in three steps.
+- Testing a value needs no EEPROM write: REFTST written to RAM after the power cycle and before
+  the first enable is used (`~/commission/reftst.py [VALUE]`, which also prints the Hall state).
+
 **Motor ratings** (ADRT hardware manual, Table 3-8, ADRT150-115, S-130-39-A): continuous
 3.8 A pk (2.7 A rms), peak 15.2 A pk, Kt 0.75 N·m/A pk, 2.85 N·m continuous / 11.39 N·m peak,
-5.6 Ω and 1.70 mH line-line, 18 poles. The a/b MAX_CURRENT (3.8 A) is the continuous rating.
+5.6 Ω and 1.70 mH line-line, 18 poles. The search's 4.4 A (REFTST 16000) is above the 3.8 A
+continuous rating for ~20 s, far inside the thermal time constant and the 15.2 A peak.
 
 **Why a quick stop does not help with a wrong angle:** it is the drive's own servo decelerating
 the axis, through the same commutation angle; more than 90° off, every torque it asks for comes
@@ -218,12 +249,9 @@ Safeguards and fixes:
   check (THETA read from drive memory after the search, against the table below, ±15°). Any
   failure turns the power stage off (Disable Voltage, no quick stop) and keeps the axis off
   until the drive is power-cycled and mount-rt restarted; the GUI shows why.
-- **Make the search stronger (next on the bench):** MAX_CURRENT 3.8 A → **5.7 A (1.5×)**, then
-  **7.6 A (2×)** if needed: a 20 s search at that current is far inside the motor's thermal
-  time constant and its 15.2 A peak, but the drive's motor I²t (set from 3.8 A) may object.
-  Then starts from several positions, with the payload on. FINAL_POS (0x0808, EasyMotion's "final
-  position", 2.52° in its template, 2 counts here) may be the settle tolerance; UPGRADE bit 9
-  (IPOS) allows up to 635 s per step (not needed, see above).
+- **Done (2026-12-15): the search is stronger:** REFTST 6901 → 16000 (1.95 → 4.4 A), tested
+  from four start positions with the payload (above). MAX_CURRENT does not set the search's
+  current (voltage mode), so it stays at 3.8 A.
 - **Recover without an operator:** a relay on the drive's 24 V logic supply, switched by the Pi,
   lets mount-rt reset the drive (also for the quick-stop resets and any lock-up). After a failed
   search: reset; PMSM Hall start via RAM OSR (no motion, ±35°); nudge the axis half an
@@ -233,16 +261,24 @@ Safeguards and fixes:
 **The Halls against the drive's commutation angle** (THETA, 0x0224, 65,536 per electrical
 turn; it is live, and keeps tracking the encoder while disabled once phased; SINTH/COSTH at
 0x0225/0x0226 are its sine and cosine; 1° of az = 1,638.4). Logged by hand-turning across
-every edge both ways, edges within 1–3° electrical, THETA increasing as az decreases:
+every edge both ways (`~/commission/halltheta.py`, ~120 samples per s), edges within ~1°
+electrical, THETA increasing as az decreases (as the GUI shows az; the drive's raw position
+0x0228 has the opposite sign). Measured after the REFTST 12500 and 16000 searches of
+2026-12-15, which agree to 0.5°; the 2026-12-13 table (after a 6901 search) was ~7° lower,
+the 6901 search's error. In `config/systems/bench-az/system.yaml` for mount-rt's Hall check.
 
 | Hall state (0x60FD bits 27, 26, 24) | THETA (° electrical) |
 |---|---|
-| 010 | 7 → 72 |
-| 110 | 72 → 123 |
-| 100 | 123 → 186 |
-| 101 | 186 → 252 |
-| 001 | 252 → 304 |
-| 011 | 304 → 7 |
+| 010 | 14 → 79 |
+| 110 | 79 → 130 |
+| 100 | 130 → 193 |
+| 101 | 193 → 258 |
+| 001 | 258 → 311 |
+| 011 | 311 → 14 |
+
+The sectors are 51–65° wide, not 60° (the Halls' placement); on average the edges lie 14°
+past multiples of 60°. Without the maker's Hall alignment that does not give an absolute error,
+but the convergence test above does.
 
 **Hall start: not working yet.** To start on the Halls (no motion): OSR 0x608A (PMSMST 010),
 HALLCASE (0x0259) and Pos_Hall_Offset (0xAF2E), added to the table (not in the F515E format;
@@ -282,8 +318,9 @@ there is room). Tried 2026-12-13:
     Then THTST ramps from −90° to −45°: Halls unchanged → **HALL30 (0x0877) = 30**, else 0.
     HALLCASE goes in through HallCaseUser (0xC0DF). **The Hall offset is HALL30;
     Pos_Hall_Offset is never used** (no test or GUI code touches it).
-  - Applied to the table above: code 1 at +30°, code 4 at 270° → **HALLCASE 8**, and the 304°
-    edge lies in the 270°–315° ramp → **HALL30 = 0**: what every archived setup has. So
+  - Applied to the 2026-12-13 table (edges 7° lower than the table above; the same result with
+    it): code 1 at +30°, code 4 at 270° → **HALLCASE 8**, and the 304°
+    edge (311° now) lies in the 270°–315° ramp → **HALL30 = 0**: what every archived setup has. So
     HALLCASE 8 is right by EasyMotion's rule, and the failures above are not a wrong case.
   - EasyMotion applies setup values only by **reset → write all parameters to RAM → ENDINIT**,
     never into a running drive: the firmware probably takes them at ENDINIT, so RAM writes
