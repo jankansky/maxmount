@@ -557,7 +557,7 @@ find out whether F6CBI has the BiQuads (open question above), and put the notche
   oscillation now is at ~302 Hz, between them. Measure (Frequency response) and Design rather
   than copy the CAN notches.
 
-**Notch test (next on the bench, RAM only).** Does F6CBI run current-reference BiQuads?
+**Notch test (planned as RAM only; done 2026-12-15, results below).** Does F6CBI run current-reference BiQuads?
 1. Power cycle, search, KPS/KIS ×0.5 (`~/commission/azgain.py speed 0.5`): the faint ~302 Hz
    buzz. Read the drive's filters first (Drives → Frequency response → Read drive filters, or
    `drivemem.DriveMemory.snapshot()`): `SPDREF_BQ_INI` (0x080C) and `IQREF_BQ_INI` (0x080D)
@@ -572,6 +572,41 @@ find out whether F6CBI has the BiQuads (open question above), and put the notche
    keeps them elsewhere (try a RAM scan for the written floats); the notches then go in
    mount-rt's command path (weaker: it filters the command, not the drive's inner loop).
 4. Undo: `IQREF_BQ_INI` = 0, or a power cycle (nothing is in EEPROM).
+
+**Notch test results (2026-12-15, dummy payload, KPS/KIS ×0.5): F6CBI runs the BiQuads, but
+only when they come from the EEPROM setup at start-up.**
+- **Frequency response, measured from the Mac** (the GUI's Drives → Frequency response fails on
+  the Pi with "excitation recorded for 0 cycles": subscribers on the Pi receive no raw
+  telemetry, see below). Same code as the GUI, `ident.run` with the default spec (60″,
+  1–450 Hz, 8 periods), on mount-rt over zenoh from the Mac. No notches: resonances **70.6 Hz
+  (Q 14), 200.6 Hz (Q 10), 222.1 Hz (Q 32)**, closed loop **+20 dB at 226 Hz** (the payload's
+  version of the bare axis's 293–302 Hz oscillation), 9 Hz bandwidth, J 0.51 kg·m², fit error
+  1.1 %. Design proposed RBJ notches at 70.6, 200.6 and 222.1 Hz, Q ~5.
+- **In RAM: no effect.** BQ1 = the 222.1 Hz Q 5 notch (A1 0xBEA294C7, A2 0x3F521A9D, B0
+  0x3F690D4E, B1 = A1, B2 = B0) and `IQREF_BQ_INI` = 1, written with az disabled and read back:
+  the response unchanged within 0.2 dB (+20.4 dB at 226 Hz).
+- **From the EEPROM setup: it runs.** The same entries added to the setup table (a 16-bit
+  entry 0x080D = 1 and five 32-bit entries at 0xBF00–0xBF08; 442 words, ending 0x7F0E), power
+  cycle, `verify` clean, the values in RAM. On enable at ×0.5 a **sustained oscillation at
+  248.6 Hz** (torque ±0.29 N·m rms, position ±2.9″ rms; passive raw capture): the notch's phase
+  just above 222 Hz, where the 222 Hz mode still gives gain, tipped the loop over. So a notch
+  changes the loop, and notches must be designed with the gains and checked for margin as a
+  set, never added one by one.
+- Setup restored (no BiQuads, checksum 53,684), ×0.4 holds quietly.
+- **Consequences:** notches and gains go into the setup table (EEPROM) and need a power cycle
+  per trial; svc's filter writer (RAM, 0x2064/0x2065) cannot tune this drive. The descriptor's
+  `verified: false` stays until the addresses are confirmed for the speed-reference filters
+  too. Next: settle the torque scale (below), then Design on the no-notch measurement, then
+  load the designed set through the setup at reduced gains and measure.
+- **Torque scale or inertia, open:** the frequency response gives J 0.51 kg·m² (0.54 in the
+  repeat), the search swings 0.33. Both use 1,638 drive units per A and Kt 0.75 N·m/A, so the
+  ratio (1.54, close to 20 A / 13 A) points at a current or torque scale, not units. Check with
+  a known torque (a known weight hanging from a string led tangentially off the payload over a
+  pulley or table edge, while az holds) or with the dummy payload's J from its masses and
+  dimensions.
+- **Raw telemetry on the Pi:** a fresh subscriber on the Pi gets no samples from
+  maxmount/lab/mount/telemetry/raw (`zenoh.publish_raw: true`), while the Mac gets every cycle.
+  Fix before the GUI's identification can run on the Pi.
 
 **What the search swings say (2026-12-15).** In each a/b step az swings like a pendulum toward
 the held current vector (torque Kt × |I| × sin(9 × angle to it), ~1.5 Hz with the payload) and
