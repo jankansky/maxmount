@@ -316,6 +316,25 @@ function EventLog({ events }) {
 }
 
 // ---- frequency response (system identification, gateway ident.py) ---------------------------------
+// A number field that keeps what is being typed. The panel re-renders with every telemetry
+// update, so a field bound to the saved value is reset to it while typing (and the saved value
+// lags fast typing). So the input owns its text: every valid keystroke saves the value, and
+// the text is rewritten only while the field does not have focus (a preset, picked from its
+// menu) or when it is left empty or invalid.
+function NumField({ label, step, value, onValue }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && document.activeElement !== el && el.value !== String(value ?? '')) el.value = value ?? '';
+  }, [value]);
+  return html`<label>${label} <input type="number" step=${step} aria-label=${label} style="width:70px" ref=${ref}
+    onBlur=${(e) => { if (e.target.value === '' || !Number.isFinite(Number(e.target.value))) e.target.value = value ?? ''; }}
+    onInput=${(e) => {
+      const t = e.target.value;
+      if (t !== '' && Number.isFinite(Number(t))) onValue(Number(t));
+    }} /></label>`;
+}
+
 // Measures an enabled axis with a multisine on its command while the drive's loops hold it:
 // torque -> position for each encoder (the plant, shown as |G| w^2 J: 0 dB for a rigid body,
 // peaks = resonances, dips = antiresonances), commanded -> actual (closed loop), the inertia,
@@ -552,8 +571,8 @@ function IdentPanel({ hello, tel, ask }) {
     const r = await ask('ident_start', { axis: ax, ...p });
     setJob(r.ok ? { id: r.data.job, state: 'running', percent: 0, progress: r.message } : { state: 'error', progress: r.message });
   };
-  const field = (k, label, step) => html`<label>${label} <input type="number" step=${step} aria-label=${label} style="width:70px" value=${p[k]}
-    onChange=${(e) => setP({ ...p, [k]: Number(e.target.value) })} /></label>`;
+  const field = (k, label, step) => html`<${NumField} label=${label} step=${step} value=${p[k]}
+    onValue=${(v) => setP((q) => ({ ...q, [k]: v }))} />`;
   const load = async (name) => { const r = await ask('ident_get', { name }); if (r.ok) { setShown(r.data); setShownName(name); } };
   return html`<section class="panel ident" aria-label="Frequency response">
     <div class="head"><h2>Frequency response</h2><span class="small">system identification · the axis must be enabled</span></div>
