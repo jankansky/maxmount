@@ -369,7 +369,16 @@ def analyse(rec: dict[str, np.ndarray], spec: IdentSpec, scale: AxisScale, dt: f
     w2 = (2 * np.pi * f) ** 2
     acc = np.abs(G) * w2
     good = G_rel < 0.2
-    low = good & (f <= f[0] * 10) if (good & (f <= f[0] * 10)).sum() >= 5 else good
+    # Rigid-body bins: well measured, and a phase within 30 deg of -180 (G = -1 / (J w^2)).
+    # Elsewhere |G| w^2 is not 1/J: friction's pre-sliding spring (holding), or a mode or
+    # antiresonance. The lowest decade of those; else, as before, the lowest decade measured.
+    rigid = good & (np.abs(np.angle(-G, deg=True)) < 30)
+    if rigid.sum() >= 3:
+        low = rigid & (f <= f[rigid][0] * 10)
+    else:
+        low = good & (f <= f[0] * 10) if (good & (f <= f[0] * 10)).sum() >= 5 else good
+    out["inertia_bins"] = int(low.sum())
+    out["inertia_rigid"] = bool(rigid.sum() >= 3)
     jinv = float(np.median(acc[low])) if low.any() else float("nan")
     out["inertia"] = round(1 / jinv, 5) if jinv > 0 else None
     out["inertia_units"] = "kg m^2" if scale.torque_nm_per_unit else "drive units"

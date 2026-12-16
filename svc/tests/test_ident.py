@@ -133,9 +133,13 @@ def served_friction(tmp_path):
 def test_friction_needs_a_moving_measurement(served_friction):  # noqa: F811
     client, settings = served_friction
     _enable(client, "az")
-    # Holding: the friction does not slide, and the inertia comes out wrong.
+    # Holding: the friction does not slide, so the low band is the pre-sliding spring, not a
+    # rigid body (phase far from -180 deg). The inertia estimate skips it (rigid-body bins only).
     res = ident.run(client, ident.IdentSpec("az", amplitude_arcsec=30, periods=4), _scale("az"), dt=0.001)
-    assert not 0.4 < res["inertia"] < 0.6, res["inertia"]
+    f = np.array(res["freq_hz"])
+    ph = np.array(res["plant_load"]["phase_deg"])[(f >= 1) & (f <= 5)]
+    assert np.all(np.abs(((ph + 180) + 180) % 360 - 180) > 30), ph
+    assert res["inertia_rigid"] and res["inertia"] == pytest.approx(0.5, rel=0.15), res["inertia"]
     # Moving at 5 deg/s (the GUI's preset): it slides throughout, and the inertia is right.
     spec = ident.IdentSpec("az", amplitude_arcsec=10, f_lo_hz=2, period_s=0.5, periods=6, move_deg_s=5, move_acc_deg_s2=5)
     lim = {"min_deg": -270, "max_deg": 270, "max_vel_deg_s": 30, "max_acc_deg_s2": 20}

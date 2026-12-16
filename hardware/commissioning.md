@@ -658,6 +658,40 @@ only when they come from the EEPROM setup at start-up.**
   Moving runs at 3″ and 10″ then did not reverse (4.0–5.7°/s) but scattered 27–45 %
   per period: the 5 Hz mode and the 165 Hz line error are too large for 6 periods. Next: more
   periods (12, ~60° of travel) or a faster move.
+- **With the sign fixed, 12 periods (2026-12-16 afternoon):** 10″ full band at +5°/s, then 3″
+  flat 20–150 Hz at −5°/s (all gains ×0.4; speed 4.1–5.7°/s, no missed cycles; scatter 21 % and
+  11 %, the clean part 70–130 Hz at 1–5 %). Mean torque +0.30 N·m at +5°/s, −0.33 at −5°/s:
+  the sign is right now.
+  - **2–24 Hz: rigid body**, phase −171 to −183°, J ≈ 0.29 (2–10 Hz).
+  - **Two-mass: antiresonance ~32–36 Hz, resonance ~72 Hz.** The phase rises to ~0° at
+    36–68 Hz and falls back through −110…−145° at 72–76 Hz, where |G|ω² peaks; above it the
+    encoder side looks like ~0.05–0.1 kg·m². Modes also at ~207 and 221 Hz.
+  - `tuning.fit_plant` on both runs, with 72/200/222 Hz given as candidates: **J 0.387 kg·m²,
+    delay −0.5 ms, 72.0 Hz (ζ 0.12, participation 3.1 → antiresonance 35.5 Hz), 207 Hz
+    (3.3), 221 Hz (1.9)**, 4.5 dB rms. A 138 Hz mode adds nothing.
+  - **So the standstill "70.6 Hz mode" was real**, not the friction spring as written above.
+    Friction still spoils the standstill low band (non-physical phases below ~40 Hz).
+  - **Where the compliance is (hypothesis):** the dummy is an 18″ × 1.25″ × 0.75″ aluminium
+    bar with a 5 lb weight clamped ~6″ out on each side, in the C8's dovetail clamp on the
+    Bell-Everman stage: ≈ 0.105 (weights) + 0.01 (their own) + 0.013 (bar) ≈ **0.13 kg·m²**.
+    The 72 Hz mode's flexible side is ~0.3 kg·m², more than the whole dummy, so the spring
+    (~14,000 N·m/rad) is probably between the az rotor and the Bell-Everman stage (its mount or
+    its structure), and the real payload will see it too, lower. The bar's own bending (6″
+    cantilevers with 5 lb ends: ~110–220 Hz) likely accounts for the 130–220 Hz features.
+    Check by tapping the stage and the bar with az disabled while recording the encoder.
+- **The drive's gains in SI, not yet:** EasyMotion's `Kp_S_scl` etc. are only the normalised
+  integers (K · 2^SFT / 32767: KPS 28,515 sft 5 → 27.85, KIS 0.659, KPP 0.060, KIP 0.00089).
+  Taking the drive's units literally (current units 1,638/A, speed in counts per 1 ms,
+  1.9296e6 counts/rad) gives at ×1 kv 24.6 N·m·s/rad, kp_pos 60/s, ki_speed 24/s; the
+  simulator's archive-based values are 34, 30 and 12. Fitting the ×0.4 closed loop with the
+  measured plant does not pin the gains down (three good bins below 40 Hz), but it is clear
+  that **the drive applies almost no acceleration feedforward to mount-rt's CSP targets**
+  (the fit wants 0.1; with 1 it is twice as bad) and that the **effective delay is ~2.3
+  cycles**, not 1. `tuning.py`'s defaults (full feedforward, 1 cycle) are wrong for this
+  drive. A clean 1–30 Hz moving measurement, or Technosoft's documented scaling (the manuals'
+  text needs poppler to read), is needed before a design can be converted to drive integers.
+- `ident`'s inertia now uses rigid-body bins only (phase within 30° of −180°): 0.29 on the
+  full-band run (was 0.022), and in the simulator 0.50 even holding with friction.
 - **Excitation size with 0.5 s periods:** 30″ (corner 30 Hz) saturates the simulated 7 N·m
   drive even holding (fewer, stronger low tones than with 1 s periods); 10″ does not. The
   preset is 10″.
