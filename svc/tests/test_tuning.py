@@ -4,6 +4,8 @@ against the controller in use, design, load the design into mount-rt's simulated
 again, and compare with the prediction."""
 import math
 
+import pytest
+
 import yaml
 
 from maxmount_svc import ident, tuning
@@ -84,3 +86,25 @@ def test_design_az_structural_modes(served):  # noqa: F811
     flt = out["proposed"]["controller"]["filters"]
     assert any(f.get("kept") and abs(f["freq_hz"] - 422) < 3 for f in flt), flt
     assert new["stiffness_db_1hz"] < cur["stiffness_db_1hz"] - 10, (cur, new)
+
+
+def test_drive_gains_in_si_and_back():
+    """The iPOS registers <-> SI (hardware/commissioning.md, "The drive's gains in physical
+    units"): az's CAN set, 11,840 sin/cos lines x 1024, 1,638 current units/A, Kt 0.75."""
+    ds = tuning.DriveScale(kif=65520 / 40, kt=0.75, counts_per_rad=12124160 / (2 * math.pi))
+    regs = {"KPP": 1966, "SFTKPP": 0, "KIP": 29, "SFTKIP": 0, "KPS": 28515, "SFTKPS": 5, "KIS": 21594, "SFTKIS": 0,
+            "KFFA": 31764, "SFTAFFW": 6, "SFTKFF": 0}  # az_setup_ZR3466: 0x026E, 0x0291, 0x0270
+    c = tuning.controller_from_drive(regs, ds, 0.544)
+    assert c.kv == pytest.approx(24.6, rel=0.01) and c.kp_pos == pytest.approx(60.0, rel=0.001)
+    assert c.ki_speed == pytest.approx(23.66, rel=0.01) and c.ki_pos == pytest.approx(885, rel=0.01)
+    assert ds.full_ff(0.544) == pytest.approx(616, rel=0.01)  # EasyMotion's KFFA for Jt 0.544
+    assert c.accel_ff == pytest.approx(62.04 / 616, rel=0.02)
+    back = tuning.controller_to_drive(c, ds, 0.544)
+    for n in ("KPP", "KIP", "KPS", "KIS", "KFFA"):
+        assert abs(back[n] - regs[n]) <= 1, (n, back[n], regs[n])
+    for n in ("SFTKPP", "SFTKIP", "SFTKPS", "SFTKIS"):
+        assert back[n] == regs[n], n
+    assert back["SFTAFFW"] == 6 and back["SFTKFF"] == 0
+    assert tuning.pack(1.0) == (32767, 0) and tuning.pack(27.85) == (round(32767 * 27.85 / 32), 5)
+    with pytest.raises(ValueError):
+        tuning.pack(1e6)

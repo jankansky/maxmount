@@ -754,6 +754,45 @@ KITHT 53; factory 32,767 / 1, 164), where it was tried and did not work, so the 
 used. `InitialPositioning` is not a start method: it finds the voltage that drives a set
 current at angle 0, for the a/b start's level.
 
+**The drive's gains in physical units** (2026-12-16, from EasyMotion Studio II: its help on
+internal units and its .NET tuning code, `InternalFunctions` and `TuningFunctions`; the
+controller structure is EasyMotion's simulation model, not a firmware document):
+
+| Quantity | Internal unit | az (iPOS4808, 11,840 lines, SINCOS_FRACT 8) |
+|---|---|---|
+| Current | Kif = (65536 − 2^(16−ADC bits)) / (2 Imax) units per A | 65,520 / 40 = **1,638 /A** (measured: 1,638) |
+| Position | Kpf2 counts per rad: sin/cos 2 · lines · 2^SINCOS_FRACT / π; quadrature 4 · lines / 2π | **1,929,610 /rad** (12,124,160 per rev) |
+| Speed | Kvf2 = Kpf2 · Ts_S, counts per slow-loop sample per rad/s | **1,929.6** (Ts_S 1 ms; Ts_C 0.1 ms) |
+| Acceleration | Kpf2 · Ts_S², counts per sample² per rad/s² | 1.9296 |
+| `Jt` | 1e-7 kg·m² | 5,438,634 = 0.544 kg·m² |
+
+Every gain register is a mantissa and shift, **g = K · 2^SFT / 32767** (EasyMotion's `Kp_S_scl`
+etc. are exactly these g, in internal units; written back as SFT = ceil(log2 g) for g > 1,
+else 0, and K = 32767 g / 2^SFT). Feedforward: g = KFFA · 2^(SFTAFFW + SFTKFF) / 32767,
+SFTAFFW taking up to 11 of the shift. Saturations: SATS = 32767 − Ilim · Kif (output),
+IMAXS = 32767 − (IPSat / 100) · Ilim · Kif (integral part).
+
+Controller (per slow-loop sample, internal units):
+- **Speed PI:** Iref = g_KPS · e_v + Σ g_KIS · e_v (the sum includes the current sample,
+  z/(z−1)); e_v in counts per sample. In SI: **kv = g_KPS · Kvf2 / Kif · Kt** (N·m·s/rad),
+  integral corner **ki = g_KIS / (g_KPS · Ts_S)** (1/s).
+- **Position with a speed loop:** speed reference = g_KPP · e_pos (counts) + the reference's
+  increment per sample (speed feedforward), plus g_KIP · Σ e_pos. **kp_pos = g_KPP / Ts_S**
+  (1/s). Without a speed loop it is a PID on position (KPP, KIP, KDP).
+- **Acceleration feedforward** added to the current reference: full feedforward is
+  **g_KFFA = J · Kif / (Kt · Kpf2 · Ts_S²)**.
+- EasyMotion's pole placement: speed g_KIS = ω² Ts J Kif / (Kvf2 Kt), g_KPS = 2ζω J Kif /
+  (Kvf2 Kt); position g_KIP = ω² Ts², g_KPP = 2ζω Ts.
+- `GS_User_*` (gain scheduling, off) are untouched template defaults.
+
+**az's gains, in SI** (Kt 0.75 N·m/A): the CAN set at ×1 is **kv 24.6 N·m·s/rad, ki 23.7 /s,
+kp_pos 60 /s**, KIP 29 (g 8.9e-4), and **KFFA 31,764 → g 62.0, only ~10 % of full
+feedforward** for its design inertia 0.544 (full: 616). The moving measurements agree: a fit
+of the ×0.4 closed loop wanted 0.10 feedforward, and with these documented gains, 14 %
+feedforward and a fitted delay of **2.2 cycles** the model matches the measured closed loop
+at 40–130 Hz; below 10 Hz it puts the loop peak near 6 Hz, measured 4–5 Hz (KIP, left out of
+the model, and thin data there).
+
 To do, in order: the BiQuads on F6CBI and the notches back; a design-to-drive conversion
 (physical gains → mantissa and shift, with the drive's units); the model brought in line with
 the drive (KIP, KFFS 0, KFFA, the speed-reference and speed-feedback filters); then the current

@@ -12,7 +12,7 @@
 2. Controller model: the drive's slow loop (as the iPOS and mount-rt's simulator run it), in z
    at the loop rate, with one sample from position to torque (the torque in a telemetry
    sample was computed from the previous sample's positions):
-       v_ref  = kp_pos (r - y_load) + D r              D = (1 - 1/z) fs   (velocity)
+       v_ref  = (kp_pos + ki_pos I) (r - y_load) + D r  D = (1 - 1/z) fs   (velocity)
        torque = F [ kv (1 + ki_speed I) (v_ref - D y_fb) + accel_ff J D^2 r ]
    y_fb is the motor encoder (dual loop) or the load encoder (speed_feedback = 'load': a PID on
    the load position, for a small motor behind a reduction).
@@ -243,6 +243,67 @@ def fit_plant(results: list[dict]) -> Plant:
     return plant
 
 
+# -- the drive's gain registers ----------------------------------------------------------------
+# The iPOS's gains in its internal units (hardware/commissioning.md, "The drive's gains in
+# physical units", from EasyMotion Studio II): each register pair holds g = K 2^SFT / 32767;
+#   speed PI     Iref = g_KPS e_v + sum g_KIS e_v        (current units; e_v counts per sample)
+#   position PI  v_ref = g_KPP e_p + sum g_KIP e_p + reference increment   (e_p in counts)
+#   feedforward  + g_KFFA x reference acceleration (counts per sample^2)
+@dataclass
+class DriveScale:
+    kif: float        # current units per A (65520 / (2 Imax))
+    kt: float         # N m per A
+    counts_per_rad: float  # position units per rad of the speed loop's encoder (Kpf2)
+    ts: float = 1e-3  # slow-loop sample time
+
+    @property
+    def kvf2(self) -> float:  # speed units (counts per sample) per rad/s
+        return self.counts_per_rad * self.ts
+
+    def full_ff(self, inertia: float) -> float:
+        """g_KFFA for a feedforward of the whole inertia."""
+        return inertia * self.kif / (self.kt * self.counts_per_rad * self.ts**2)
+
+
+def unpack(k: int, sft: int) -> float:
+    return k * 2.0**sft / 32767.0
+
+
+def pack(g: float, max_sft: int = 14) -> tuple[int, int]:
+    """g -> (mantissa, shift) as EasyMotion writes it: shift ceil(log2 g) for g > 1, else 0."""
+    if not (g >= 0) or not math.isfinite(g):
+        raise ValueError(f"gain {g} cannot be written")
+    sft = max(0, math.ceil(math.log2(g))) if g > 1 else 0
+    if sft > max_sft:
+        raise ValueError(f"gain {g:g} needs a shift of {sft} (max {max_sft})")
+    return min(32767, round(32767 * g / 2**sft)), sft
+
+
+def controller_from_drive(regs: dict, ds: DriveScale, inertia: float, filters: list[dict] | None = None,
+                          delay_samples: float = 2.2) -> "Controller":
+    """The drive's registers (KPP SFTKPP KIP SFTKIP KPS SFTKPS KIS SFTKIS, optionally KFFA with
+    SFTAFFW + SFTKFF) as an SI controller."""
+    g = {n: unpack(int(regs[n]), int(regs.get("SFT" + n, 0))) for n in ("KPP", "KIP", "KPS", "KIS")}
+    gff = unpack(int(regs.get("KFFA", 0)), int(regs.get("SFTAFFW", 0)) + int(regs.get("SFTKFF", 0)))
+    kv = g["KPS"] * ds.kvf2 / ds.kif * ds.kt
+    return Controller(kp_pos=g["KPP"] / ds.ts, kv=kv, ki_speed=g["KIS"] / (g["KPS"] * ds.ts) if g["KPS"] else 0.0,
+                      accel_ff=gff / ds.full_ff(inertia), filters=list(filters or []), delay_samples=delay_samples,
+                      ki_pos=g["KIP"] / ds.ts**2)
+
+
+def controller_to_drive(c: "Controller", ds: DriveScale, inertia: float) -> dict:
+    """An SI controller as the drive's register values."""
+    gps = c.kv / ds.kt * ds.kif / ds.kvf2
+    g = {"KPP": c.kp_pos * ds.ts, "KIP": c.ki_pos * ds.ts**2, "KPS": gps, "KIS": c.ki_speed * gps * ds.ts}
+    out: dict = {}
+    for n, v in g.items():
+        out[n], out["SFT" + n] = pack(v)
+    k, sft = pack(c.accel_ff * ds.full_ff(inertia), 22)
+    out["KFFA"], out["SFTAFFW"], out["SFTKFF"] = k, min(sft, 11), max(0, sft - 11)
+    out["scaled"] = {n: round(v, 6) for n, v in g.items()} | {"KFFA": round(c.accel_ff * ds.full_ff(inertia), 4)}
+    return out
+
+
 # -- controller and loop ---------------------------------------------------------------------
 @dataclass
 class Controller:
@@ -255,12 +316,13 @@ class Controller:
     # Which encoder the speed loop differentiates: the motor's (dual loop) or the load's (in
     # effect a PID on the load position, the only option with a large inertia ratio).
     speed_feedback: str = "motor"
+    ki_pos: float = 0.0    # 1/s^2: the position loop's integral (the iPOS KIP), usually tiny
 
     @classmethod
     def from_dict(cls, d: dict) -> "Controller":
         return cls(float(d.get("kp_pos", 0)), float(d.get("kv", 0)), float(d.get("ki_speed", 0)),
                    float(d.get("accel_ff", 1.0)), list(d.get("filters") or []), float(d.get("delay_samples", 1.0)),
-                   str(d.get("speed_feedback") or "motor"))
+                   str(d.get("speed_feedback") or "motor"), float(d.get("ki_pos", 0.0)))
 
 
 def loop(pl: Plant, c: Controller, f: np.ndarray, fs: float, Gl=None, Gm=None) -> dict[str, np.ndarray]:
@@ -272,11 +334,12 @@ def loop(pl: Plant, c: Controller, f: np.ndarray, fs: float, Gl=None, Gm=None) -
     D = (1 - zi) * fs
     I = 1 / ((1 - zi) * fs)
     Cv = c.kv * (1 + c.ki_speed * I)
+    Cp = c.kp_pos + c.ki_pos * I
     F = _filters_resp(c.filters, f, fs) * zi**c.delay_samples
     Gv = Gl if c.speed_feedback == "load" else Gm
-    L = F * Cv * (D * Gv + c.kp_pos * Gl)
+    L = F * Cv * (D * Gv + Cp * Gl)
     S = 1 / (1 + L)
-    T = Gl * F * (Cv * (c.kp_pos + D) + c.accel_ff * pl.inertia * D**2) * S
+    T = Gl * F * (Cv * (Cp + D) + c.accel_ff * pl.inertia * D**2) * S
     return {"L": L, "S": S, "T": T, "Gd": Gl * S}
 
 
