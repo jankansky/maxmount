@@ -336,7 +336,7 @@ there is room). Tried 2026-12-13:
     at any start position; THETA is set from the Hall sector at enable (state 011 → 0°), but
     **never corrected at an edge** (HALL updates once, then freezes), so the error is that of
     the sector: +1.6°, +20°, +47° seen, up to ~56° possible. Unchanged with UPGRADE 0x7FBB
-    (bit 14, Hall filtering) and 0x0808 = 84,869 (high word 0x0809 = 1), i.e. every value
+    (bit 14, documented only as "reserved"; tried as a guess, effect unknown) and 0x0808 = 84,869 (high word 0x0809 = 1), i.e. every value
     EasyMotion would write. HALL30 = 30 (sector centre, ±35°?) not yet tried.
   - **BLDC Hall start** (ACR bit 15 = 0): the first-edge sync is right, but before it the
     six-step stage pushes **the wrong way** (trial 8: full torque, az +16.5°). The drive asked
@@ -378,7 +378,7 @@ there is room). Tried 2026-12-13:
 3. **Encoder only** (no motor phases): release the brake, turn az by hand, and check the counts
    per revolution, the direction, and the reference mark on Z1±; record the raw sin/cos levels
    (CoE 0x208B / 0x208C; list them in the descriptor's `service_sdo` to read them through
-   mount-rt) to set this drive's sin/cos offsets and gains.
+   mount-rt) to set this drive's sin/cos offsets and gains (F6CBI turned out not to apply them: see step 6).
    **Done 2026-12-12, except the sin/cos levels** (Halls on J2, encoder on J3, motor phases off):
    - Encoder: clean, ±1 count at rest; CW seen from above counts down.
    - Halls: 0x60FD bits 24–27 (24 and 25 always equal); CW sequence (27, 26, 24)
@@ -481,16 +481,43 @@ there is room). Tried 2026-12-13:
      ±3.3″ predicted above), gains and phase matched. At standstill (the disabled stretches
      of the search logs, ~20 per s, 9–83 s): **0.67–0.90 counts rms = 0.07–0.1″**, white
      (sample-to-sample as large as overall), a 14-count spread over 83 s: the interpolation's
-     noise floor is not a limit. Repeat the sweep after the EEPROM offsets to check them:
-     expect the once-per-line term to drop to ~1.5 counts (±0.15″).
+     noise floor is not a limit. (The sweeps after the EEPROM offsets, below, use a
+     least-squares fit of the once- and twice-per-line terms instead of bin averages: the same
+     sweeps then give 33.8 / 31.2 counts once and 2.5 counts = 0.26″ twice per line.)
    - **EasyMotion's sin/cos calibration** (`DetectEncoderGainAndOffset`): the motor turns
      open loop at a set speed while AD6 (sin) and AD3 (cos) are logged (2,000 points); the PC
      fits an ellipse and writes **SINOFF/COSOFF = the raw ADC centres** (32,752 = none; ours
      34,300 / 34,700), **SINGAIN/COSGAIN = gain × 65,535** (0xFFFF = 1.0; only the larger
      signal is reduced, limits 0.85–1.01), **SINEPS/COSEPS = 32,767 × sin / cos of the phase
      error** (0 / 32,767 = none; limit ±10°). F514/F515 addresses are the ones above. It
-     applies them by reset → RAM → ENDINIT, so **next: SINOFF/COSOFF through the EEPROM setup
-     (`--set 0xAF12=34300 --set 0xAF13=34700`), power cycle, repeat the ±5° jogs.**
+     applies them by reset → RAM → ENDINIT. The TML part only moves the motor and logs; it
+     writes no correction variables, so a setup write plus a reset is the whole procedure.
+   - **F6CBI does not apply sin/cos offset correction (2026-12-15).**
+     - SINOFF/COSOFF 34,300 / 34,700 written to the EEPROM setup (`tml_eeprom_write.py
+       write-setup --set 0xAF12=34300 --set 0xAF13=34700`; backup `az_setup_ZR3466.json`
+       updated, checksum 57,180), power cycle, `verify`: loaded into RAM, MER 0. A hand sweep
+       with the drive disabled: **once per line 29.7 counts = 3.2″** (±0.4″), unchanged.
+     - SIN_CORRECTED / COS_CORRECTED (0xAF34/0xAF35, the correction stage's outputs on F515K)
+       read 0 while AD6/AD3 move.
+     - UPGRADE bit 14 (set by F515K and the CAN setups, clear here, documented only as
+       "reserved") written in RAM (0x3FBB → 0x7FBB, `~/commission/upgrade_test.py`): the outputs
+       stay 0, and a hand sweep gives once per line 31.1 counts = 3.3″. Not tried from EEPROM
+       (it may be read only at start-up), but the next result makes it unlikely to matter.
+     - **The interpolation, found:** a read-only search (`~/commission/sincos_hunt.py`: two
+       full RAM scans while az is turned slowly by hand, then each of the 109 words that
+       changed read between symmetric reads of AD6/AD3, ~5,500 samples) found **0xB972 = the
+       angle within the line**, −atan2(sin, cos) × 65,536 per line. Fitted on the 21 slowest
+       samples, its centre is sin 33,000 / cos 32,600: median error 28 units, **40 with the
+       factory centre 32,752, 588 with SINOFF/COSOFF 34,300 / 34,700**. So F6CBI interpolates
+       around a fixed 32,752 and never uses SINOFF/COSOFF; 588 units = ±3.2° of a line = the
+       ±3.2″ measured. (0x0B04/0x0B05 are AD6/AD3 as 12-bit samples, ≈ AD/16.)
+     - **Remedies:** (1) take the offset out of the signal at the drive's input (a bias on
+       each pair; the 680 Ω trial showed the inputs respond), which also removes the
+       once-per-line torque ripple; (2) subtract the once-per-line term in maxmount's position
+       for pointing (fixed phase, ±3.2″), which does not touch the ripple; (3) ask Technosoft
+       whether F6CBI supports the correction. For the C8, (2) is enough.
+     - The EEPROM still holds 34,300 / 34,700 (harmless, unused): set them back to 32,752 at
+       the next power cycle so the setup matches what the drive does.
    - **Drive resets** (back to INIT, RAM from EEPROM, encoder count zeroed): three, **each at
      a quick stop** (a following-error trip, the manual quick stop during the 293 Hz
      oscillation, and a 10° trip in a zero-torque trial with **no current flowing**). So the
