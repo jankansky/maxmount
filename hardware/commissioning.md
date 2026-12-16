@@ -501,8 +501,11 @@ there is room). Tried 2026-12-13:
        read 0 while AD6/AD3 move.
      - UPGRADE bit 14 (set by F515K and the CAN setups, clear here, documented only as
        "reserved") written in RAM (0x3FBB → 0x7FBB, `~/commission/upgrade_test.py`): the outputs
-       stay 0, and a hand sweep gives once per line 31.1 counts = 3.3″. Not tried from EEPROM
-       (it may be read only at start-up), but the next result makes it unlikely to matter.
+       stay 0, and a hand sweep gives once per line 31.1 counts = 3.3″. **From EEPROM too**
+       (UPGRADE 0x7FBB in the setup with the offsets 34,300 / 34,700, power cycle, `verify`
+       clean): the outputs stay 0, and 0xB972 (below; `~/commission/interp_centre.py`, 75 s of
+       slow hand-turning, 503 slow samples) fits the factory centre, error 37 units, against
+       148 for the offsets. Bit 14 does not enable the correction.
      - **The interpolation, found:** a read-only search (`~/commission/sincos_hunt.py`: two
        full RAM scans while az is turned slowly by hand, then each of the 109 words that
        changed read between symmetric reads of AD6/AD3, ~5,500 samples) found **0xB972 = the
@@ -515,9 +518,10 @@ there is room). Tried 2026-12-13:
        each pair; the 680 Ω trial showed the inputs respond), which also removes the
        once-per-line torque ripple; (2) subtract the once-per-line term in maxmount's position
        for pointing (fixed phase, ±3.2″), which does not touch the ripple; (3) ask Technosoft
-       whether F6CBI supports the correction. For the C8, (2) is enough.
-     - The EEPROM still holds 34,300 / 34,700 (harmless, unused): set them back to 32,752 at
-       the next power cycle so the setup matches what the drive does.
+       whether F6CBI supports the correction. For the C8, (2) is enough. **Plan: a bias
+       resistor at the drive input, later** (not yet designed; measure the input circuit first).
+     - **Setup restored** (2026-12-15): UPGRADE 0x3FBB, SINOFF/COSOFF 32,752 in EEPROM, checksum
+       back to 53,684 (the setup as it was after REFTST 16000); backup updated.
    - **Drive resets** (back to INIT, RAM from EEPROM, encoder count zeroed): three, **each at
      a quick stop** (a following-error trip, the manual quick stop during the 293 Hz
      oscillation, and a 10° trip in a zero-torque trial with **no current flowing**). So the
