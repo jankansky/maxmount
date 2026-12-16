@@ -347,6 +347,10 @@ const PRESETS = {
   // reverses the axis; the move is ~(period x (periods + 2) + 1.5) s x speed plus the ramps.
   moving: { label: 'Full band, moving (~35°)', amplitude_arcsec: 10, f_lo_hz: 2, f_hi_hz: 450, period_s: 0.5, periods: 6, corner_hz: 30,
     move_deg_s: 5, move_acc_deg_s2: 5 },
+  // The low band in detail (0.5 Hz bins: the speed/position loop peak, typically 3-8 Hz),
+  // flat and larger than 'moving', which leaves 8-30 Hz in the noise. ~42° of travel.
+  lowmoving: { label: 'Low band, moving (~42°)', amplitude_arcsec: 30, f_lo_hz: 1, f_hi_hz: 15, period_s: 2, periods: 4, corner_hz: 0,
+    move_deg_s: 3, move_acc_deg_s2: 5 },
   high: { label: 'High band (flat)', amplitude_arcsec: 1.5, f_lo_hz: 100, f_hi_hz: 450, period_s: 1, periods: 10, corner_hz: 0 },
   // The drive's notches bypassed and its gains halved for the measurement (gateway drivemem.py):
   // the modes under the notches become measurable, so the notches can be re-centred after a
