@@ -632,10 +632,15 @@ only when they come from the EEPROM setup at start-up.**
   simulator with a Dahl model (`axes[].sim.friction: {coulomb, stiffness}`) reproduces it:
   0.5 kg·m² with 0.37 N·m friction measures as J 1.56 with phases of −51°, +61°, −101° at
   2–10 Hz; without friction, 0.500 and −180°. The 200 and 222 Hz modes and the 226–250 Hz
-  closed-loop peak are well above this and still stand. (Telemetry signs: with `invert: true`
-  rt negates positions but passes torque and velocity raw; the drive's torque already has the
-  opposite sign to its velocity, so `ident`'s G = Y/U has the right sign. Checked: flipping it
-  gives a negative inertia.)
+  closed-loop peak are well above this and still stand.
+- **Telemetry sign bug (fixed in rt, 2026-12-16):** with `invert: true` rt negated the
+  positions but passed the drive's torque and velocity raw, so on az they had the opposite
+  sign to the position, and every az frequency response so far has a 180° phase error
+  (magnitudes unaffected). Proof: at a steady speed the drive's torque only balances friction
+  and must point along the motion; it read −0.31 N·m at +5°/s and +0.35 N·m at −5°/s. (A
+  first check, flipping the standstill data's sign, "confirmed" the raw sign, because it was
+  fitting the friction spring.) rt now negates `velocity_actual` and `torque_actual` on an
+  inverted axis. The runaway check uses the drive's raw values and was never affected.
 - **Measure while moving.** Turning at a constant speed keeps the bearings sliding, and the
   friction becomes a constant torque outside the analysis. Drives → Frequency response has a
   **Move °/s** field (0 holds) and a preset "Full band, moving" (10″, 0.5 s periods × 6, 5°/s, ~33°
@@ -645,6 +650,14 @@ only when they come from the EEPROM setup at start-up.**
   or mount-rt's loop missed cycles. A first manual try at 3°/s with a 10 Hz corner and 20″ had
   too little excitation, and the encoder's once-per-line error at 99 Hz dominated. At 5°/s
   that error sits at ~165 Hz, at 10°/s at ~330 Hz.
+- **The first moving runs (×0.4 speed loop only, KPP and KIP at full):** at 10″ the axis
+  *reversed* (−2 to +11.5°/s): a closed-loop peak of +25 dB at 8 Hz, hidden at standstill by
+  the friction spring. `azgain.py speed` scales only KPS and KIS, so the position loop was
+  2.5× too fast for the speed loop. With all four gains ×0.4 (`azgain.py set 0.4`) a plain
+  3°/s jog shows a ~5 Hz loop mode of ±10″ that persists through the cruise, and a 20″ lag.
+  Moving runs at 3″ and 10″ then did not reverse (4.0–5.7°/s) but scattered 27–45 %
+  per period: the 5 Hz mode and the 165 Hz line error are too large for 6 periods. Next: more
+  periods (12, ~60° of travel) or a faster move.
 - **Excitation size with 0.5 s periods:** 30″ (corner 30 Hz) saturates the simulated 7 N·m
   drive even holding (fewer, stronger low tones than with 1 s periods); 10″ does not. The
   preset is 10″.

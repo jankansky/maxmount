@@ -658,8 +658,14 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         at.digital_inputs = in.digital_inputs;
         at.excitation = exc;
         at.motor_position = in.motor_position;
-        at.velocity_actual = in.velocity_actual;
-        at.torque_actual = in.torque_actual;
+        // In the axis's direction, like the positions: an inverted axis (invert: true, negative
+        // counts_per_rad) reports the drive's speed and torque negated. Before 2026-12-16 they
+        // were raw, which put a 180 deg error into the plant identified on bench-az.
+        const bool inverted = ax.cfg.counts_per_rad < 0;
+        at.velocity_actual = inverted ? (in.velocity_actual == std::numeric_limits<std::int32_t>::min() ? std::numeric_limits<std::int32_t>::max() : -in.velocity_actual)
+                                      : in.velocity_actual;
+        at.torque_actual = inverted ? static_cast<std::int16_t>(in.torque_actual == std::numeric_limits<std::int16_t>::min() ? std::numeric_limits<std::int16_t>::max() : -in.torque_actual)
+                                    : in.torque_actual;
         at.probe_status = in.touch_probe_status;
         at.probe_latches = ax.probe_latches;
         at.probe_last = ax.probe_last;

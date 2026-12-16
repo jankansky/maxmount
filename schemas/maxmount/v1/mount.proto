@@ -183,6 +183,8 @@ message AxisTelemetry {
   // when mapped; flags bit5 = exciting.
   double excitation_rad = 13;
   int32 motor_position_counts = 14;
+  // The drive's 0x606C and 0x6077 in its units, signed like the axis's positions (negated on
+  // an axis with invert: true).
   int32 velocity_actual = 15;
   int32 torque_actual = 16;
   // Homing (flags bit6 = homing, bit7 = homed): state 0 idle, 1 starting, 2 seek, 3 back off,

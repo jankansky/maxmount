@@ -95,6 +95,48 @@ TEST_F(ControllerTest, EnablesAndTracksTrajectory) {
     EXPECT_LT(max_act_err, 5e-5);
 }
 
+// An inverted axis (negative counts_per_rad) reports the drive's speed and torque in its own
+// direction, like its positions: both axes make the same move, so they report the same signs.
+TEST(ControllerInvert, SpeedAndTorqueFollowTheAxisDirection) {
+    std::vector<AxisConfig> axes(2);
+    for (auto& a : axes) a.limits = {-3.0, 3.0, 1.0, 1.0};
+    axes[0].name = "az";
+    axes[0].counts_per_rad = -kCountsPerRad;  // invert: true
+    axes[1].name = "el";
+    axes[1].counts_per_rad = kCountsPerRad;
+    sim::SimFieldbus bus(2, kDt);
+    bus.start();
+    Controller ctl(bus, axes);
+    nanos t = kT0 - 200 * kPeriod;
+    auto step = [&](int n) {
+        TelemetrySample last{};
+        for (int i = 0; i < n; ++i, t += kPeriod) {
+            ctl.cycle(t, kDt);
+            while (auto s = ctl.poll_telemetry()) last = *s;
+        }
+        return last;
+    };
+    const Profile p{0.3, 2 * kPi / 8.0};
+    for (double ts = 0.0; ts <= 6.0 + 1e-9; ts += 0.05) {
+        const nanos tn = kT0 + static_cast<nanos>(std::llround(ts * 1e9));
+        for (std::uint8_t ax = 0; ax < 2; ++ax) ASSERT_TRUE(ctl.post({CommandType::PushPoint, ax, {tn, p.pos(ts), p.vel(ts)}}));
+    }
+    ctl.post({CommandType::Enable, kAllAxes, {}});
+    step(200);
+    int checked = 0;
+    for (int k = 0; k < 4000; ++k) {
+        const TelemetrySample s = step(1);
+        if (std::abs(s.axes[1].velocity_actual) < 1000) continue;  // near a turning point
+        EXPECT_GT(s.axes[0].velocity_actual * static_cast<double>(s.axes[1].velocity_actual), 0.0) << k;
+        EXPECT_GT(s.axes[0].velocity_actual * s.axes[0].cmd_vel, 0.0) << k;
+        if (s.axes[1].torque_actual != 0 && s.axes[0].torque_actual != 0) {
+            EXPECT_GT(s.axes[0].torque_actual * s.axes[1].torque_actual, 0) << k;
+        }
+        ++checked;
+    }
+    EXPECT_GT(checked, 1000);
+}
+
 TEST_F(ControllerTest, StarvationStopsAndHolds) {
     const Profile p{0.3, 2 * kPi / 8.0};
     push_profile(p, 0.0, 1.0);  // only one second of trajectory

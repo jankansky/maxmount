@@ -113,8 +113,8 @@ struct AxisTelemetry {
     std::uint32_t digital_inputs = 0;  // raw 0x60FD, if mapped
     double excitation = 0.0;           // rad, included in cmd_pos (system identification)
     std::int32_t motor_position = 0;   // raw motor encoder (0x2088), if mapped
-    std::int32_t velocity_actual = 0;  // raw 0x606C, if mapped
-    std::int16_t torque_actual = 0;    // raw 0x6077, if mapped
+    std::int32_t velocity_actual = 0;  // 0x606C if mapped, in drive units, negated on an inverted axis
+    std::int16_t torque_actual = 0;    // 0x6077 if mapped, in drive units, negated on an inverted axis
     HomingState homing = HomingState::Idle;
     HomingResult homing_result = HomingResult::None;
     BrakeState brake = BrakeState::None;
