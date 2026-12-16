@@ -24,6 +24,10 @@ class MountClient:
         if settings.connect:
             cfg.insert_json5("connect/endpoints", json.dumps(settings.connect))
         cfg.insert_json5("scouting/multicast/enabled", json.dumps(settings.multicast_scouting))
+        # No shared memory with peers on the same machine: mount-rt's raw telemetry batches
+        # (~6 KB, above zenoh's shared-memory threshold) never arrived over it on the Pi, while
+        # the small telemetry did (2026-12-16); with it off the link carries them in-band.
+        cfg.insert_json5("transport/shared_memory/enabled", "false")
         self.prefix = f"maxmount/{settings.site}/"
         self._session = zenoh.open(cfg)
         self._lock = threading.Lock()

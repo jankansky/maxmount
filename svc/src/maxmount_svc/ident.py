@@ -9,6 +9,16 @@ periods are averaged at the excited frequencies, and every response is taken rel
 excitation. That works with the loop closed: noise and disturbances that are not correlated
 with the excitation average out.
 
+Holding or moving (IdentSpec.move_deg_s). Holding, bearing friction does not slide at small
+amplitudes: it acts as a stiff spring (pre-sliding, the Dahl effect), so the measured "plant"
+is the spring and the inertia together, with non-physical phases and a wrong inertia. On the
+bench az (0.37 N m friction) that made the standstill measurement useless (2026-12-16,
+hardware/commissioning.md). Moving at a constant speed fast enough that the excitation never
+reverses it keeps the bearings sliding: friction is then a constant torque, outside the
+analysis. The axis makes a trapezoidal move through mount-rt's trajectory input, the
+multisine runs during the cruise, and the ramp is removed from the positions before the
+analysis.
+
 From the averaged spectra of excitation r, load position y, motor position m and torque u:
   plant (load)   G_load  = Y / U   torque -> load-encoder angle
   plant (motor)  G_motor = M / U   torque -> motor-encoder angle (the speed loop's feedback)
@@ -44,6 +54,10 @@ class IdentSpec:
     # Amplitude flat below the corner, ~1/f^2 above: keeps the acceleration (and the torque a
     # drive with acceleration feedforward asks for) from growing as f^2 into saturation.
     corner_hz: float = 30.0
+    # 0: hold the axis. Otherwise measure while moving at this speed (signed: the direction),
+    # accelerating at move_acc_deg_s2. The speed must exceed the excitation's own peak speed.
+    move_deg_s: float = 0.0
+    move_acc_deg_s2: float = 2.0
 
 
 @dataclass
@@ -271,7 +285,24 @@ def analyse(rec: dict[str, np.ndarray], spec: IdentSpec, scale: AxisScale, dt: f
         X = np.fft.rfft(x.reshape(P, n), axis=1) / n
         return X  # (P, n/2+1)
 
-    R, Y, U = spectra(r), spectra(y - y.mean()), spectra(u - u.mean())
+    tt = np.arange(len(y), dtype=float)
+
+    def steady(x):  # without its mean, and when moving without the ramp as well
+        return x - np.polyval(np.polyfit(tt, x, 1), tt) if spec.move_deg_s else x - x.mean()
+
+    moving = None
+    if spec.move_deg_s:
+        # The speed over 5 ms through the analysed periods: it must not reverse (stiction).
+        v = (y[5:] - y[:-5]) / (5 * dt) * 180 / math.pi
+        moving = {"vel_deg_s": round(float(np.polyfit(tt, y, 1)[0] / dt * 180 / math.pi), 4),
+                  "vmin_deg_s": round(float(v.min()), 4), "vmax_deg_s": round(float(v.max()), 4),
+                  "torque_mean": round(float(u.mean()), 4)}
+        # Cycles mount-rt's loop missed (it re-aligns to the clock): each one makes the moving
+        # command jump by a cycle's travel. Holding that does not matter; moving it does.
+        if "t_ns" in rec:
+            d = np.diff(rec["t_ns"][seg].astype(np.int64))
+            moving["missed_cycles"] = int(np.sum(np.abs(d - dt * 1e9) > 0.5 * dt * 1e9))
+    R, Y, U = spectra(r), spectra(steady(y)), spectra(u - u.mean())
     Ra = R.mean(0)
     # Excited bins. The excitation is exact (no noise), so even strongly shaped tones stand
     # far above the numerical floor of the others.
@@ -323,7 +354,7 @@ def analyse(rec: dict[str, np.ndarray], spec: IdentSpec, scale: AxisScale, dt: f
     feedback = G
     if m_all is not None:
         mm = m_all[seg]
-        M = spectra(mm - mm.mean())
+        M = spectra(steady(mm))
         Ma = M.mean(0)[k]
         Gm, Gm_rel = frf(Ma, Ua, M, U)
         out["dithered"]["motor"] = dithered(mm, scale.motor_counts_per_rad)
@@ -383,10 +414,22 @@ def analyse(rec: dict[str, np.ndarray], spec: IdentSpec, scale: AxisScale, dt: f
     # was clipping, which spreads distortion over every frequency: lower the amplitude.
     ut = rec["torque"][seg]
     peak = float(np.max(np.abs(ut)))
-    sat = float(np.mean(np.abs(ut) >= 0.995 * peak)) if peak > 0 else 0.0
+    # Flat tops about the mean: moving, friction adds a constant torque, and a constant near
+    # the peak is not clipping.
+    ud = ut - ut.mean() if spec.move_deg_s else ut
+    pd = float(np.max(np.abs(ud)))
+    sat = float(np.mean(np.abs(ud) >= 0.995 * pd)) if pd > 0 else 0.0
     out["torque_peak"] = round(peak * (scale.torque_nm_per_unit or 1.0), 4)
     out["saturated_fraction"] = round(sat, 4)
     out["warnings"] = []
+    if moving is not None:
+        out["moving"] = moving
+        if moving["vmin_deg_s"] * moving["vmax_deg_s"] <= 0:
+            out["warnings"].append(f"the axis reversed while moving (speed {moving['vmin_deg_s']:g} to "
+                                   f"{moving['vmax_deg_s']:g} deg/s): friction stuck; move faster or lower the amplitude")
+        if moving.get("missed_cycles"):
+            out["warnings"].append(f"mount-rt's loop missed cycles {moving['missed_cycles']} times while moving: each "
+                                   "makes the command jump, so the result is unreliable (not a real-time host?)")
     if sat > 0.005:
         out["warnings"].append(f"torque at its peak for {100 * sat:.1f}% of the time: the drive was probably limiting; "
                                "lower the amplitude or the corner frequency")
@@ -409,10 +452,45 @@ class Job:
     started: float = field(default_factory=time.time)
 
 
+def move_plan(spec: IdentSpec, dt: float, start_rad: float, limits: dict | None = None):
+    """The trapezoidal move for a measurement while moving: (MoveProfile, seconds from the
+    move's start to the excitation's). The cruise covers the excitation with 0.5 s before it
+    and 1 s after. Raises if the move leaves the axis's limits (min_deg, max_deg,
+    max_vel_deg_s, max_acc_deg_s2 as in the system file)."""
+    from .tracker import MoveProfile
+
+    deg = math.pi / 180
+    v, a = abs(spec.move_deg_s), abs(spec.move_acc_deg_s2)
+    if not (v > 0 and a > 0):
+        raise ValueError("move_deg_s and move_acc_deg_s2 must be non-zero")
+    # The excitation's speed: at most ~2 pi f_peak x amplitude; demand the move be faster
+    # than a rough bound (peak amplitude at the corner frequency or f_lo).
+    f_c = spec.corner_hz if spec.corner_hz > 0 else spec.f_hi_hz
+    v_exc = 2 * math.pi * max(spec.f_lo_hz, min(f_c, spec.f_hi_hz)) * spec.amplitude_arcsec / 3600
+    if v < 1.5 * v_exc:
+        raise ValueError(f"moving at {v:g} deg/s: the excitation alone reaches ~{v_exc:.2f} deg/s and would reverse "
+                         f"the axis; move at least {1.5 * v_exc:.1f} deg/s or lower the amplitude")
+    lim = limits or {}
+    if lim.get("max_vel_deg_s") and v > float(lim["max_vel_deg_s"]):
+        raise ValueError(f"moving at {v:g} deg/s exceeds the axis's {lim['max_vel_deg_s']} deg/s")
+    if lim.get("max_acc_deg_s2") and a > float(lim["max_acc_deg_s2"]):
+        a = float(lim["max_acc_deg_s2"])
+    total_s = round(spec.period_s / dt) * (spec.periods + 2) * dt
+    t_ramp = v / a
+    dist = v * t_ramp + v * (total_s + 1.5)
+    end = start_rad + math.copysign(dist * deg, spec.move_deg_s)
+    lo, hi = lim.get("min_deg"), lim.get("max_deg")
+    if (lo is not None and min(start_rad, end) < float(lo) * deg) or (hi is not None and max(start_rad, end) > float(hi) * deg):
+        raise ValueError(f"the move from {math.degrees(start_rad):.1f} to {math.degrees(end):.1f} deg leaves the limits "
+                         f"[{lo}, {hi}] deg: start elsewhere, move the other way or slower")
+    return MoveProfile(start_rad, end, v * deg, a * deg), t_ramp + 0.5
+
+
 def run(client, spec: IdentSpec, scale: AxisScale, dt: float, say=lambda msg, pct=None: None,
-        hold=None, abort: threading.Event | None = None) -> dict:
+        hold=None, abort: threading.Event | None = None, limits: dict | None = None) -> dict:
     """Excite one enabled axis through mount-rt and analyse it. hold(): stop any trajectory
-    first (mount-svc 'hold'). Raises on any problem (the axis is left as it was)."""
+    first (mount-svc 'hold'). With spec.move_deg_s the axis moves (limits: the axis's, see
+    move_plan) and stops at the end of the move. Raises on any problem."""
     t = client.telemetry(timeout=3.0, fresh=True)
     ax = next((a for a in t.axes if a.axis == spec.axis), None)
     if ax is None:
@@ -427,12 +505,32 @@ def run(client, spec: IdentSpec, scale: AxisScale, dt: float, say=lambda msg, pc
         time.sleep(1.0)
     n = int(round(spec.period_s / dt))
     total_s = n * (spec.periods + 2) * dt
+    move = None
+    if spec.move_deg_s:
+        t = client.telemetry(timeout=3.0, fresh=True)
+        ax = next(a for a in t.axes if a.axis == spec.axis)
+        move, t_exc = move_plan(spec, dt, ax.cmd_position_rad, limits)
     rec = RawRecorder(spec.axis)
     sub = client.raw_subscriber(rec)
     try:
         time.sleep(0.5)
         if rec.count() == 0:
             raise RuntimeError("no raw telemetry from mount-rt (zenoh.publish_raw must be true)")
+        if move is not None:
+            step = 20_000_000
+            t0 = time.time_ns() + 500_000_000
+            npts = math.ceil(move.duration * 1e9 / step)
+            pts = [(t0 + i * step, *move.at(i * step / 1e9)) for i in range(npts + 1)]
+            pts.append((pts[-1][0] + 500_000_000, move.at(move.duration)[0], 0.0))
+            client.clear_trajectory(spec.axis)
+            client.send_points({spec.axis: pts})
+            while time.time() < t0 / 1e9 + t_exc:
+                if abort is not None and abort.is_set():
+                    if hold:
+                        hold()
+                    raise RuntimeError("aborted")
+                say(f"moving {spec.axis} at {spec.move_deg_s:g} deg/s", 3)
+                time.sleep(0.05)
         ok, msg = client.excite(spec.axis, spec.amplitude_arcsec * ARCSEC, spec.f_lo_hz, spec.f_hi_hz, n, spec.periods,
                                 spec.corner_hz)
         if not ok:
@@ -441,6 +539,8 @@ def run(client, spec: IdentSpec, scale: AxisScale, dt: float, say=lambda msg, pc
         while time.time() - t0 < total_s + 2.0:
             if abort is not None and abort.is_set():
                 client.stop_excitation(spec.axis)
+                if move is not None and hold:
+                    hold()
                 raise RuntimeError("aborted")
             el = time.time() - t0
             say(f"exciting {spec.axis}: {el:.0f} of {total_s:.0f} s", 5 + int(85 * min(1.0, el / total_s)))
@@ -453,6 +553,9 @@ def run(client, spec: IdentSpec, scale: AxisScale, dt: float, say=lambda msg, pc
                 break
             time.sleep(0.25)
         time.sleep(0.3)
+        if move is not None:  # let the move finish: the trajectory ends at rest
+            while time.time() < t0 / 1e9 + move.duration + 0.5:
+                time.sleep(0.1)
     finally:
         try:
             sub.undeclare()

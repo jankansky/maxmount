@@ -3,11 +3,16 @@
 // without hardware (system.yaml: axes[].sim).
 //
 // Mechanics: a rigid inertia plus lightly damped modes (modal superposition, load-side units).
-//   rigid   J th'' = T - c th'
+//   rigid   J th'' = T - c th' - F
 //   mode i  q_i'' + 2 zeta_i w_i q_i' + w_i^2 q_i = T / J
 //   motor angle = th + sum motor_i q_i;  load angle = th + sum load_i q_i
 // A two-mass belt drive (motor inertia Jm reflected to the load, load inertia Jl, stiffness k)
 // is one mode: w^2 = k (Jm + Jl) / (Jm Jl), motor = Jl / Jm, load = -1 (two_mass()).
+// F is bearing friction, a Dahl model: F = sigma z, z' = w - sigma |w| z / Fc. At rest and for
+// small motions it is a spring of stiffness sigma (pre-sliding: the bearings deflect without
+// slipping); after a travel of a few Fc / sigma it slides at the Coulomb level Fc. The bench
+// az showed this: a standstill frequency response with a ~70 Hz "mode" that is the friction
+// spring against the inertia (hardware/commissioning.md). Fc = 0 disables it.
 // Modes are propagated exactly (zero-order hold on torque) at `substeps` per bus cycle.
 //
 // Drive (like the iPOS slow loop, once per bus cycle): CSP target -> position P on the load
@@ -43,6 +48,8 @@ struct SimMode {
 struct SimPlantParams {
     double inertia = 0.5;  // kg m^2, total, load side
     double viscous = 0.0;  // N m s / rad
+    double friction_coulomb = 0.0;    // N m, Fc (0 = no friction)
+    double friction_stiffness = 1e5;  // N m / rad, sigma: the pre-sliding stiffness
     std::vector<SimMode> modes;
     // Servo, load-side units.
     double kp_pos = 20.0;        // 1/s
@@ -102,6 +109,7 @@ public:
     double motor_counts() const noexcept { return meas_motor_; }
     double velocity_counts_per_s() const noexcept { return vel_meas_ * p_.counts_per_rad; }
     double torque() const noexcept { return torque_; }
+    double friction() const noexcept { return p_.friction_stiffness * z_; }
     double torque_permille() const noexcept { return 1000.0 * torque_ / p_.rated_torque; }
     const SimPlantParams& params() const noexcept { return p_; }
 
@@ -121,6 +129,7 @@ private:
     double dt_;
     double h_;
     double th_ = 0.0, w_ = 0.0;
+    double z_ = 0.0;  // friction state (rad): F = sigma z
     std::vector<ModeState> modes_;
     std::vector<std::array<double, 4>> fstate_;  // x1 x2 y1 y2 per filter
     double prev_target_ = 0.0;

@@ -211,6 +211,7 @@ if (MAXMOUNT_BUILD_TESTS)
             tests/test_system_config.cpp
             tests/test_ident.cpp
             tests/test_sim_memory.cpp
+            tests/test_sim_plant.cpp
             tests/test_hybrid_fieldbus.cpp
     )
     target_link_libraries(maxmount_rt_tests PRIVATE maxmount::config GTest::gtest_main)

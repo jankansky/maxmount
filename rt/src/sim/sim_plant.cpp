@@ -40,6 +40,9 @@ void add_two_mass(SimPlantParams& p, double jm, double jl, double k, double zeta
 SimPlant::SimPlant(SimPlantParams p, double dt) : p_(std::move(p)), dt_(dt) {
     if (!(p_.inertia > 0)) throw std::invalid_argument("sim plant: inertia must be > 0");
     if (!(dt_ > 0)) throw std::invalid_argument("sim plant: dt must be > 0");
+    if (!(p_.friction_coulomb >= 0) || (p_.friction_coulomb > 0 && !(p_.friction_stiffness > 0))) {
+        throw std::invalid_argument("sim plant: friction needs coulomb >= 0 and stiffness > 0");
+    }
     const int n = std::max(1, p_.substeps);
     h_ = dt_ / n;
     for (const SimMode& m : p_.modes) {
@@ -100,6 +103,7 @@ void SimPlant::measure() noexcept {
 void SimPlant::reset(double load_counts) {
     th_ = load_counts / p_.counts_per_rad;
     w_ = 0.0;
+    z_ = 0.0;
     for (auto& m : modes_) m.q = m.qd = 0.0;
     for (auto& f : fstate_) f = {0.0, 0.0, 0.0, 0.0};
     have_target_ = false;
@@ -114,6 +118,7 @@ void SimPlant::reset(double load_counts) {
 void SimPlant::brake() noexcept {
     take_pending();  // settings change with the power stage off too (drive memory writes)
     w_ = 0.0;
+    z_ = 0.0;
     for (auto& m : modes_) m.q = m.qd = 0.0;
     for (auto& f : fstate_) f = {0.0, 0.0, 0.0, 0.0};
     have_target_ = false;
@@ -129,9 +134,21 @@ void SimPlant::propagate(double torque) noexcept {
     const int n = std::max(1, p_.substeps);
     const double u = torque / p_.inertia;
     for (int k = 0; k < n; ++k) {
-        const double acc = (torque - p_.viscous * w_) / p_.inertia;
+        const double acc = (torque - p_.viscous * w_ - p_.friction_stiffness * z_) / p_.inertia;
+        const double w0 = w_;
         th_ += w_ * h_ + 0.5 * acc * h_ * h_;
         w_ += acc * h_;
+        if (p_.friction_coulomb > 0) {
+            // Dahl, with the speed held over the substep and z' = w - a z solved exactly (an
+            // explicit step is unstable when sliding: a h reaches ~1 at a few deg/s).
+            const double w = 0.5 * (w0 + w_);
+            const double a = p_.friction_stiffness * std::abs(w) / p_.friction_coulomb;
+            if (a * h_ < 1e-9) z_ += w * h_;
+            else {
+                const double zss = w / a;
+                z_ = zss + (z_ - zss) * std::exp(-a * h_);
+            }
+        }
         for (auto& m : modes_) {
             const double q = m.phi[0] * m.q + m.phi[1] * m.qd + m.gamma[0] * u;
             const double qd = m.phi[2] * m.q + m.phi[3] * m.qd + m.gamma[1] * u;

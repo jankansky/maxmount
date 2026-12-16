@@ -323,6 +323,11 @@ function EventLog({ events }) {
 // sweep (inertia, low modes) and a flat high band at small amplitude (structural modes).
 const PRESETS = {
   full: { label: 'Full band (shaped)', amplitude_arcsec: 30, f_lo_hz: 1, f_hi_hz: 450, period_s: 1, periods: 8, corner_hz: 30 },
+  // Moving at a constant speed: bearing friction slides instead of acting as a spring, which
+  // at standstill corrupts the low band (ident.py). Fast enough that the excitation never
+  // reverses the axis; the move is ~(period x (periods + 2) + 1.5) s x speed plus the ramps.
+  moving: { label: 'Full band, moving (~35°)', amplitude_arcsec: 10, f_lo_hz: 2, f_hi_hz: 450, period_s: 0.5, periods: 6, corner_hz: 30,
+    move_deg_s: 5, move_acc_deg_s2: 5 },
   high: { label: 'High band (flat)', amplitude_arcsec: 1.5, f_lo_hz: 100, f_hi_hz: 450, period_s: 1, periods: 10, corner_hz: 0 },
   // The drive's notches bypassed and its gains halved for the measurement (gateway drivemem.py):
   // the modes under the notches become measurable, so the notches can be re-centred after a
@@ -541,8 +546,9 @@ function IdentPanel({ hello, tel, ask }) {
   }, [job]);
   const start = async () => {
     const secs = p.period_s * (Number(p.periods) + 2);
+    const mv = p.move_deg_s ? ` ${ax} moves at ${p.move_deg_s} °/s during the measurement, about ${Math.round(Math.abs(p.move_deg_s) * (secs + 1.5 + Math.abs(p.move_deg_s) / (p.move_acc_deg_s2 || 2)))}° ${p.move_deg_s > 0 ? 'in the + direction' : 'in the − direction'}, and stops there.` : '';
     const off = p.notches_off ? ` Its drive's notch filters are bypassed and its gains scaled ×${p.gain_scale} for the measurement (the axis is disabled and enabled again around each change), then restored.` : '';
-    if (!window.confirm(`Measure ${ax}: the mount holds, then ${ax} is moved by a multisine of up to about ±${p.amplitude_arcsec}″ for ${secs} s (${p.f_lo_hz}–${p.f_hi_hz} Hz).${off} Continue?`)) return;
+    if (!window.confirm(`Measure ${ax}: the mount holds, then ${ax} is moved by a multisine of up to about ±${p.amplitude_arcsec}″ for ${secs} s (${p.f_lo_hz}–${p.f_hi_hz} Hz).${mv}${off} Continue?`)) return;
     const r = await ask('ident_start', { axis: ax, ...p });
     setJob(r.ok ? { id: r.data.job, state: 'running', percent: 0, progress: r.message } : { state: 'error', progress: r.message });
   };
@@ -557,6 +563,7 @@ function IdentPanel({ hello, tel, ask }) {
         options=${Object.entries(PRESETS).map(([k, v]) => [k, v.label])} onChange=${(k) => setP(PRESETS[k])} /></label>
       ${field('amplitude_arcsec', 'Amplitude ″', 0.5)} ${field('f_lo_hz', 'From Hz', 1)} ${field('f_hi_hz', 'To Hz', 10)}
       ${field('corner_hz', 'Corner Hz', 5)} ${field('period_s', 'Period s', 0.5)} ${field('periods', 'Periods', 1)}
+      <span title="0 holds the axis; otherwise it moves at this speed (signed) so friction slides">${field('move_deg_s', 'Move °/s', 1)}</span>
       <label title=${mem?.verified ? 'bypass the drive\'s notches and scale its gains for the measurement' : 'needs a verified drive-memory map'}><input type="checkbox" aria-label="Notches off"
         disabled=${!mem?.verified} checked=${!!p.notches_off} onChange=${(e) => setP({ ...p, notches_off: e.target.checked, gain_scale: p.gain_scale ?? 0.5 })} /> Notches off</label>
       ${p.notches_off ? field('gain_scale', 'Gains ×', 0.05) : ''}

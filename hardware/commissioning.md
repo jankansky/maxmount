@@ -598,7 +598,7 @@ only when they come from the EEPROM setup at start-up.**
   `verified: false` stays until the addresses are confirmed for the speed-reference filters
   too. Next: settle the torque scale (below), then Design on the no-notch measurement, then
   load the designed set through the setup at reduced gains and measure.
-- **Torque scale or inertia, open:** the frequency response gives J 0.51 kg·m² (0.54 in the
+- **Torque scale or inertia (settled 2026-12-16 below: the scale is right, J ≈ 0.5):** the frequency response gives J 0.51 kg·m² (0.54 in the
   repeat), the search swings 0.33. Both use 1,638 drive units per A and Kt 0.75 N·m/A, so the
   ratio (1.54, close to 20 A / 13 A) points at a current or torque scale, not units. Check with
   a known torque (a known weight hanging from a string led tangentially off the payload over a
@@ -606,7 +606,52 @@ only when they come from the EEPROM setup at start-up.**
   dimensions.
 - **Raw telemetry on the Pi:** a fresh subscriber on the Pi gets no samples from
   maxmount/lab/mount/telemetry/raw (`zenoh.publish_raw: true`), while the Mac gets every cycle.
-  Fix before the GUI's identification can run on the Pi.
+  Fix before the GUI's identification can run on the Pi. *Found 2026-12-16:* zenoh's shared
+  memory between processes on the same host. The ~6 KB raw batches go by shared memory, the
+  small telemetry does not, and the Python subscriber never got the shared-memory batches.
+  With `transport/shared_memory/enabled: false` in the subscriber it gets all 100 batches/s.
+  `MountClient` now turns it off for every service.
+
+**Torque scale, friction and the frequency response (2026-12-16, dummy payload, ×0.4).**
+- **The torque scale is right.** A 2.5 lb (1.134 kg) weight on a string, 9.5 in (0.2413 m)
+  out on the arm and led tangentially over a pulley: 2.68 N·m, 5,859 drive units expected at
+  4.58e-4 N·m/unit (1,638 units/A × Kt 0.75). Measured 6,245 / 5,709 / 6,134 units net,
+  ratio **1.03 ± 0.05**. So `torque_nm_per_unit` stands, J is the frequency response's
+  ~0.5 kg·m², and the search-swing fit's 0.33 is wrong (its model, not the scale). The CAN
+  gains' design inertia (0.544) is about this payload's, so ×1 gains are the designed loop.
+- **Sliding friction ~0.37 N·m** (the drive's mean torque while turning at 3°/s), four times
+  the swing fit's Tc.
+- **Lower a load gently.** Reversing the weight by hand tripped mount-rt's runaway check
+  (torque and acceleration in opposite directions: true of an external push). That needs a
+  drive power cycle and an rt restart.
+- **The standstill frequency response is friction, not the plant.** Below sliding, bearing
+  friction is a stiff spring (pre-sliding, the Dahl effect). A multisine of tens of arcseconds
+  while holding then measures that spring with the inertia: non-physical phases at 5–40 Hz,
+  and the "70.6 Hz mode" is probably the friction spring against 0.5 kg·m² (σ ≈ J (2π·70)² ≈
+  1e5 N·m/rad). A single-tone check (5/10/20/40 Hz) was inconsistent the same way. The
+  simulator with a Dahl model (`axes[].sim.friction: {coulomb, stiffness}`) reproduces it:
+  0.5 kg·m² with 0.37 N·m friction measures as J 1.56 with phases of −51°, +61°, −101° at
+  2–10 Hz; without friction, 0.500 and −180°. The 200 and 222 Hz modes and the 226–250 Hz
+  closed-loop peak are well above this and still stand. (Telemetry signs: with `invert: true`
+  rt negates positions but passes torque and velocity raw; the drive's torque already has the
+  opposite sign to its velocity, so `ident`'s G = Y/U has the right sign. Checked: flipping it
+  gives a negative inertia.)
+- **Measure while moving.** Turning at a constant speed keeps the bearings sliding, and the
+  friction becomes a constant torque outside the analysis. Drives → Frequency response has a
+  **Move °/s** field (0 holds) and a preset "Full band, moving" (10″, 0.5 s periods × 6, 5°/s, ~33°
+  of travel). The axis makes a trapezoidal move through mount-rt's trajectory input, the
+  multisine runs in the cruise, and the ramp is removed before the analysis. It refuses a move
+  outside the limits or slower than the excitation's own speed, and warns if the axis reversed
+  or mount-rt's loop missed cycles. A first manual try at 3°/s with a 10 Hz corner and 20″ had
+  too little excitation, and the encoder's once-per-line error at 99 Hz dominated. At 5°/s
+  that error sits at ~165 Hz, at 10°/s at ~330 Hz.
+- **Excitation size with 0.5 s periods:** 30″ (corner 30 Hz) saturates the simulated 7 N·m
+  drive even holding (fewer, stronger low tones than with 1 s periods); 10″ does not. The
+  preset is 10″.
+- **The simulator misses cycles on the Mac:** macOS is not real-time, and mount-rt re-aligns
+  to the clock after an overrun, so a moving command jumps by the missed travel (43 misses of
+  up to 27 ms in one 4 s run). Standstill measurements count cycles and do not notice. The Pi:
+  0 overruns in 1.55 M cycles, wake latency ≤ 18 µs.
 
 **What the search swings say (2026-12-15).** In each a/b step az swings like a pendulum toward
 the held current vector (torque Kt × |I| × sin(9 × angle to it), ~1.5 Hz with the payload) and

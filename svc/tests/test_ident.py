@@ -7,6 +7,7 @@ resonance 133 Hz, a motor-encoder speed loop) exercises in-band belt features.""
 import math
 import time
 
+import numpy as np
 import pytest
 import yaml
 
@@ -114,3 +115,81 @@ def test_warns_when_the_drive_saturates(served):  # noqa: F811
     _enable(client, "az")
     res = ident.run(client, ident.IdentSpec("az", amplitude_arcsec=120, periods=2), _scale("az"), dt=0.001)
     assert res["saturated_fraction"] > 0.05 and "limiting" in res["warnings"][0]
+
+
+def friction_az(doc):
+    """The bench az as measured: 0.5 kg m^2, 0.37 N m sliding friction (Dahl, sigma 1e5 N m/rad),
+    no modes or notches, so only the friction stands between the measurement and a rigid body."""
+    az = next(a for a in doc["axes"] if a["name"] == "az")
+    az["sim"].update({"inertia": 0.5, "modes": [], "filters": [], "friction": {"coulomb": 0.37, "stiffness": 1e5}})
+
+
+@pytest.fixture
+def served_friction(tmp_path):
+    with serve_system(tmp_path, friction_az) as s:
+        yield s
+
+
+def test_friction_needs_a_moving_measurement(served_friction):  # noqa: F811
+    client, settings = served_friction
+    _enable(client, "az")
+    # Holding: the friction does not slide, and the inertia comes out wrong.
+    res = ident.run(client, ident.IdentSpec("az", amplitude_arcsec=30, periods=4), _scale("az"), dt=0.001)
+    assert not 0.4 < res["inertia"] < 0.6, res["inertia"]
+    # Moving at 5 deg/s (the GUI's preset): it slides throughout, and the inertia is right.
+    spec = ident.IdentSpec("az", amplitude_arcsec=10, f_lo_hz=2, period_s=0.5, periods=6, move_deg_s=5, move_acc_deg_s2=5)
+    lim = {"min_deg": -270, "max_deg": 270, "max_vel_deg_s": 30, "max_acc_deg_s2": 20}
+    res = ident.run(client, spec, _scale("az"), dt=0.001, limits=lim)
+    if res["moving"].get("missed_cycles"):
+        # A host that is not real-time (macOS) misses cycles; the simulated drive then sees
+        # the moving command jump. The Pi does not (0 overruns in 1.5 M cycles).
+        pytest.skip(f"mount-rt missed {res['moving']['missed_cycles']} cycles while moving")
+    assert not res["warnings"], res["warnings"]
+    assert res["moving"]["vmin_deg_s"] > 0 and res["moving"]["vel_deg_s"] == pytest.approx(5, rel=0.02), res["moving"]
+    assert res["moving"]["torque_mean"] == pytest.approx(0.37, rel=0.1), res["moving"]
+    assert res["inertia"] == pytest.approx(0.5, rel=0.05), res["inertia"]
+    assert res["resonances"] == [], res["resonances"]
+    # It stopped at the end of the move, ~33 deg on.
+    a = client.axis("az")
+    assert abs(a.act_position_rad - a.cmd_position_rad) < 1e-4 and math.degrees(a.cmd_position_rad) > 25
+
+
+def test_moving_refuses_a_move_out_of_limits():
+    spec = ident.IdentSpec("az", amplitude_arcsec=30, period_s=0.5, periods=6, move_deg_s=5)
+    with pytest.raises(ValueError, match="leaves the limits"):
+        ident.move_plan(spec, 0.001, math.radians(260), {"min_deg": -270, "max_deg": 270})
+    with pytest.raises(ValueError, match="would reverse"):
+        ident.move_plan(ident.IdentSpec("az", amplitude_arcsec=120, move_deg_s=1), 0.001, 0.0, None)
+    mv, t_exc = ident.move_plan(spec, 0.001, 0.0, {"min_deg": -270, "max_deg": 270})
+    assert mv.t_cruise > 4.0 + 1.5 - 1e-9 and t_exc == pytest.approx(5 / 2 + 0.5)  # the default 2 deg/s^2 ramp
+
+
+def test_analyses_a_moving_recording():
+    """The analysis of a measurement while moving, on a synthetic recording: a rigid body
+    (0.5 kg m^2) turning at 5 deg/s with a constant 0.37 N m of friction, pushed by a
+    multisine torque. The ramp and the friction must not reach the result."""
+    dt, n, P = 0.001, 500, 6
+    spec = ident.IdentSpec("az", amplitude_arcsec=10, f_lo_hz=2, f_hi_hz=200, period_s=n * dt, periods=P, move_deg_s=5)
+    N = n * (P + 2)
+    t = np.arange(N) * dt
+    rng = np.random.default_rng(1)
+    k = np.arange(1, 101)
+    ph = rng.uniform(0, 2 * np.pi, len(k))
+    torque = 0.2 * np.sin(2 * np.pi * np.outer(t, k / (n * dt)) + ph).sum(1) / np.sqrt(len(k))
+    # Rigid body: acceleration = torque / J (the friction balances the drive's mean torque).
+    acc = torque / 0.5
+    vel = np.cumsum(acc) * dt
+    vel -= vel.mean()
+    pos = np.cumsum(vel) * dt + np.radians(5) * t
+    rec = {"cycle": np.arange(N), "t_ns": (t * 1e9).astype(np.int64), "flags": np.full(N, ident.EXCITING),
+           "exc": np.sin(2 * np.pi * np.outer(t, k / (n * dt)) + ph).sum(1) * 1e-6, "act": pos,
+           "torque": (torque + 0.37) * 1000, "motor": np.zeros(N, np.int64), "vel": np.zeros(N)}
+    res = ident.analyse(rec, spec, ident.AxisScale(1e6, 0.0, 0.001), dt)
+    assert res["inertia"] == pytest.approx(0.5, rel=0.02), res["inertia"]
+    assert res["moving"]["vel_deg_s"] == pytest.approx(5, rel=0.01) and res["moving"]["vmin_deg_s"] > 0
+    assert res["moving"]["torque_mean"] == pytest.approx(0.37, abs=0.01) and res["moving"]["missed_cycles"] == 0
+    assert not res["warnings"], res["warnings"]
+    # A missed cycle is reported.
+    rec["t_ns"] = rec["t_ns"].copy()
+    rec["t_ns"][n * 3:] += 1_000_000
+    assert "missed cycles" in ident.analyse(rec, spec, ident.AxisScale(1e6, 0.0, 0.001), dt)["warnings"][0]

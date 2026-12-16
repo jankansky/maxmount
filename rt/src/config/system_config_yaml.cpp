@@ -194,6 +194,13 @@ sim::SimPlantParams parse_sim(const YAML::Node& n, const std::string& axis, cons
     sim::SimPlantParams s;
     if (n["inertia"]) s.inertia = to_double(n["inertia"], p + "inertia");
     if (n["viscous"]) s.viscous = to_double(n["viscous"], p + "viscous");
+    if (const YAML::Node f = n["friction"]) {
+        if (f["coulomb"]) s.friction_coulomb = to_double(f["coulomb"], p + "friction.coulomb");
+        if (f["stiffness"]) s.friction_stiffness = to_double(f["stiffness"], p + "friction.stiffness");
+        if (!(s.friction_coulomb >= 0) || !(s.friction_stiffness > 0)) {
+            fail(p + "friction: coulomb >= 0 and stiffness > 0");
+        }
+    }
     if (const YAML::Node t = n["two_mass"]) {
         sim::add_two_mass(s, to_double(t["motor_inertia"], p + "two_mass.motor_inertia"),
                           to_double(t["load_inertia"], p + "two_mass.load_inertia"),

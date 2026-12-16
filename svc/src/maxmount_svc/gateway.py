@@ -1135,7 +1135,12 @@ class Gateway:
                 period_s=min(max(float(args.get("period_s", 1.0)), 0.1), 60.0),
                 periods=int(min(max(int(args.get("periods", 8)), 1), 200)),
                 corner_hz=max(float(args.get("corner_hz", 30.0)), 0.0),
+                move_deg_s=float(args.get("move_deg_s") or 0.0),
+                move_acc_deg_s2=min(max(float(args.get("move_acc_deg_s2") or 2.0), 0.1), 20.0),
             )
+            if spec.move_deg_s:  # refuse a move that leaves the limits before anything starts
+                ident.move_plan(spec, float((self.settings.fieldbus or {}).get("cycle_us") or 1000) * 1e-6,
+                                0.0, None)
             notches_off = bool(args.get("notches_off"))
             gain_scale = min(max(float(args.get("gain_scale", 0.5)), 0.05), 1.0)
         except (TypeError, ValueError) as e:
@@ -1168,11 +1173,11 @@ class Gateway:
 
         def measure():
             if not notches_off:
-                return ident.run(self.client, spec, scale, dt, say=say, hold=hold, abort=abort)
+                return ident.run(self.client, spec, scale, dt, say=say, hold=hold, abort=abort, limits=info.get("limits"))
             hold()
             time.sleep(1.0)
             with drivemem.NotchesOff(self.client, axis, info["memory"], gain_scale, say=lambda m: say(m)) as changes:
-                res = ident.run(self.client, spec, scale, dt, say=say, hold=hold, abort=abort)
+                res = ident.run(self.client, spec, scale, dt, say=say, hold=hold, abort=abort, limits=info.get("limits"))
                 hold()
                 time.sleep(0.5)
             res["drive_changes"] = changes

@@ -255,7 +255,7 @@ TEST(SystemConfig, CommutationChecks) {
     EXPECT_EQ(c.theta_address, 0x0224);
     EXPECT_NEAR(c.margin_rad, 15 * kDeg, 1e-12);
     EXPECT_TRUE(c.sector_set[0b011]);
-    EXPECT_NEAR(c.sector_hi[0b011], 367 * kDeg, 1e-12);
+    EXPECT_NEAR(c.sector_hi[0b011], 374 * kDeg, 1e-12);  // bench-az Hall table of 2026-12-15
     EXPECT_FALSE(c.sector_set[0b000]);
     EXPECT_FALSE(bench.find_axis("el")->axis.commutation.configured);
 
