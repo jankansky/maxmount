@@ -793,10 +793,72 @@ feedforward and a fitted delay of **2.2 cycles** the model matches the measured 
 at 40–130 Hz; below 10 Hz it puts the loop peak near 6 Hz, measured 4–5 Hz (KIP, left out of
 the model, and thin data there).
 
-To do, in order: the BiQuads on F6CBI and the notches back; a design-to-drive conversion
-(physical gains → mantissa and shift, with the drive's units); the model brought in line with
-the drive (KIP, KFFS 0, KFFA, the speed-reference and speed-feedback filters); then the current
-loop against the ADRT's R and L.
+Done since: the conversion both ways (`tuning.controller_from_drive` / `controller_to_drive`,
+`DriveScale`), KIP in the model, and `tools/setup_table_edit.py` to build a setup table with
+the gains and BiQuads offline. Still to do: the speed-reference and speed-feedback filters in
+the model, then the current loop against the ADRT's R and L.
+
+### A redesign on the dummy (2026-12-16, offline, not yet on the drive)
+
+With the documented conversion, the fitted moving plant (J 0.387; modes 72 Hz ζ 0.12, 207 and
+221 Hz) and 2.2 cycles of delay, the model gives the **current ×0.4 set 0.5° of phase margin at
+5 Hz** (the ±10″ ringing of the 3°/s jog) and the CAN set at ×1 19° at 11.6 Hz. In both the
+position loop (kp 24 or 60 /s) is about as fast as the speed loop inside it (kv/J ≈ 25 or 64
+rad/s) and the speed integral corner (24 /s) is high; that, not the resonances, sets the 5–8 Hz
+peaks seen so far. It also explains the old 248.6 Hz oscillation only roughly: the model's
+modes above 200 Hz are misplaced (it puts that peak near 205 Hz).
+
+Design (PM ≥ 45°, GM ≥ 8 dB, Ms ≤ 6 dB): kv 17.6, speed integral corner 9.1 /s, kp 11.4 /s,
+KIP 0, **100 % acceleration feedforward**, current-reference notch 72 Hz Q 2.1 and low-pass
+58 Hz: PM 45.7° at 7.4 Hz, GM 12 dB at 64 Hz, Ms 3.1 dB, command bandwidth 23 Hz. It is ~15 dB
+softer to disturbances at 1 Hz than the ×0.4 set (gentler integrators). The 207/221 Hz notches
+were dropped (misplaced modes; a mis-centred notch caused the 248.6 Hz oscillation); the
+58 Hz low-pass covers that band. The 72 Hz notch holds GM ≥ 4.3 dB for the mode anywhere
+61–83 Hz.
+
+**First trial table** (`hardware/vendor/technosoft/az_setup_trial_x05_n72_lp58.json`, git-ignored;
+the normal setup plus): P and speed gains at ×0.5 — KPP 187, KIP 0, KPS 20,405 / SFTKPS 4,
+KIS 2,974, KFFA 28,001 / SFTAFFW 9 (100 % at J 0.387); `IQREF_BQ_INI` 0x080D = 2; BQ1 notch
+72 Hz Q 2.08 at 0xBF00 (A1 0xBFD05ACD, A2 0x3F4F510C, B0 = B2 0x3F67A886, B1 = A1); BQ2
+low-pass 58 Hz Q 0.707 at 0xBF0C (A1 0xBFBF092D, A2 0x3F18ED23, B0 = B2 0x3CD6D645, B1
+0x3D56D645). 457 words, 0x7D55–0x7F1D, checksum 0x9683. Model: PM 46.8°, GM 17.6 dB, Ms 2.1 dB.
+Plan: `tml_eeprom_write.py write-setup` dry run, write, power cycle, `verify`, enable, hold and
+listen, a recorded slow jog, one moving measurement; then the full set the same way. The normal
+table (az_setup_ZR3466.json) restores it.
+
+### Retuning for the C8 (plan)
+
+The C8 goes on as the dummy does, cantilevered from the el arm, ~4″ further out (≈10″ from az);
+the el arm slides sideways to put the combined CG over az. Estimate: C8 with camera, filter
+wheel, focuser and dovetail ≈ 7.5 kg, plus the shifted arm: **added J ≈ 0.8–1.1 kg·m² with an
+8 kg arm (shifted ≈ 9″), 1.4–1.8 with a 4 kg arm (≈ 19″)**, against ≈ 0.1 for the dummy's
+weights; el from zenith to horizon changes it by only ~0.1. A heavier counterweight closer in
+gives less inertia.
+
+With the same spring the extra payload barely moves the ~72 Hz resonance (set by the light
+encoder side, ≈ 0.09 kg·m²) but drops the antiresonance (34 Hz on the dummy → ~19 Hz at 1 kg·m²,
+~15 Hz at 1.5), and fixed gains lose low-frequency damping. The dummy trial set would fall to
+PM 21° / Ms 9 dB at 1 kg·m² and 10° / 16 dB at 1.5: the danger with the C8 is slow ringing,
+worse than seen so far, not a squeal.
+
+**Interim set for the first power-up with the C8** (`az_setup_interim_c8.json`, git-ignored),
+chosen to hold across payload J 0.3–2.2 kg·m², spring 14,000 and 9,800 N·m/rad, ζ 0.06–0.12:
+kv 10, speed integral corner 1.0 /s, kp 2.1 /s, KIP 0, feedforward 100 % at J 0.8 (~2× on the
+dummy: tracking only), notch 60 Hz Q 1, low-pass 40 Hz. Registers: KPP 70, KIP 0, KPS 23,179 /
+SFTKPS 4, KIS 382, KFFA 28,974 / SFTAFFW 10, 0x080D = 2; checksum 0x8D5B. Model, worst case
+over that range: PM 51°, GM 9.6 dB, Ms 3.5 dB (crossover 4 Hz on the dummy, 0.8 Hz at 2.2).
+It holds and moves but is soft and sluggish: for measuring, not tracking. Not modelled: the
+C8's own modes (dovetail, tube; maybe 20–50 Hz) and bending of the shifted arm, which the
+40 Hz low-pass partly covers.
+
+Procedure:
+1. Before mounting, write the interim table and power-cycle; check it holds on the dummy.
+2. Mount the C8 and balance el (el held or braked during az work).
+3. Enable az: hold and listen, then a short recorded slow jog, as after every change.
+4. Moving measurements with el near the horizon and near the zenith.
+5. Fit, design for the worst case across el, check margins; a ×0.5 trial table, then the full
+   set, each by EEPROM write and power cycle.
+6. Review the following-error and runaway limits for the heavier load.
 
 ## el: Teknic Hudson M-2321P-LN-16D + Bell-Everman ServoBelt 5:1 + Renishaw RGH41
 
