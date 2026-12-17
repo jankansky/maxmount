@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reads a Technosoft iPOS drive's identity, EEPROM setup table and (optionally) its whole
 EEPROM over the RS-232 port, using only the read requests EasyMotion Studio II itself sends
-(decoded from a captured session). It never writes, starts, stops or resets anything.
+(decoded from a captured session). It never writes, starts, stops or resets anything; the one
+exception is --fast, which raises the RS-232 speed with SCIBR (RAM only: the drive is back at its
+setup table's rate, 9600 unless set otherwise, after the next power-up).
 
     tools/tml_serial_read.py /dev/ttyUSB0 out.json            # identity + setup table
+    tools/tml_serial_read.py /dev/ttyUSB0 out.json --fast     # the same, switching to 115200 first
     tools/tml_serial_read.py /dev/ttyUSB0 out.json --full     # also EEPROM 0x4000-0x7FFF
     tools/tml_serial_read.py /dev/ttyUSB0 out.json --range 0x7000 0x7FFF
 
@@ -20,6 +23,9 @@ Protocol (Technosoft binary over RS-232):
             replies B404/B405, data [drive axis][address][word(s), address first]
   version = DA01, data [sender]; reply DA01 with the firmware ID in ASCII
   probe   = B000 to axis 0 with data [0001][0000]; the reply's first word is the drive's axis
+  SCIBR   = 0820, data [code]: code 0-4 = 9600, 19200, 38400, 56000, 115200 baud (TML manual).
+            The power-up rate comes from the setup table (9600 if none); the drive does not
+            detect the host's rate, so the host scans for it.
 """
 from __future__ import annotations
 
@@ -33,7 +39,10 @@ import termios
 import time
 import tty
 
-BAUDS = [9600, 19200, 38400, 57600, 115200]
+# Scan order: the two rates drives are found at first. 56000 (SCIBR code 3) has no termios speed.
+BAUDS = [115200, 9600, 38400, 19200]
+SCIBR_CODES = {9600: 0, 19200: 1, 38400: 2, 115200: 4}
+OP_SCIBR = 0x0820
 ACK = 0x4F
 SYNC_REPLY = 0x0D
 ID_BLOCK = (0x7FBF, 0x7FFD)  # product ID + firmware ID (ASCII, one char per word), serial no
@@ -58,6 +67,7 @@ class Port:
         self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
         tty.setraw(self.fd)
         self.log = log
+        self.baud = 0
 
     def set_baud(self, baud: int) -> None:
         a = termios.tcgetattr(self.fd)
@@ -66,6 +76,7 @@ class Port:
         a[2] = (a[2] & ~(termios.PARENB | termios.CSIZE)) | termios.CS8 | termios.CSTOPB | termios.CLOCAL | termios.CREAD
         a[2] &= ~getattr(termios, "CRTSCTS", 0)
         termios.tcsetattr(self.fd, termios.TCSANOW, a)
+        self.baud = baud
         time.sleep(0.02)
         termios.tcflush(self.fd, termios.TCIOFLUSH)
 
@@ -111,6 +122,22 @@ class Drive:
                         self.p.read(16, 0.05)  # drain a second echo
                         return baud
         return None
+
+    def set_baud(self, baud: int) -> bool:
+        """Switches the drive's and the port's RS-232 speed with SCIBR (RAM only, lost at
+        power-off) and checks the link at the new rate. If the drive does not answer there,
+        goes back to the old rate. Needs probe() first (the axis)."""
+        old = self.p.baud
+        if baud == old:
+            return True
+        self.p.write(frame(self.axis, OP_SCIBR, [SCIBR_CODES[baud]]))
+        self.p.read(1, self.timeout)  # the ack, if the drive sends it before switching
+        time.sleep(0.05)
+        if self.sync([baud]) == baud and self.probe() is not None:
+            return True
+        if self.sync([old]) != old or self.probe() is None:  # the drive did not switch: back to the old rate
+            raise IOError(f"lost the drive after SCIBR: no answer at {baud} or {old} baud")
+        return False
 
     def request(self, axis: int, op: int, words: list[int], reply: bool = True, tries: int = 3) -> bytes | None:
         assert op in READ_OPS, "this tool only sends read requests"
@@ -184,7 +211,8 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("port")
     ap.add_argument("out", help="JSON file to write")
-    ap.add_argument("--baud", type=int, help="skip the baud scan")
+    ap.add_argument("--baud", type=int, choices=sorted(SCIBR_CODES), help="skip the baud scan")
+    ap.add_argument("--fast", action="store_true", help="switch the link to 115200 first (SCIBR, RAM only)")
     ap.add_argument("--full", action="store_true", help="also read EEPROM 0x4000-0x7FFF")
     ap.add_argument("--range", nargs=2, metavar=("LO", "HI"), type=lambda s: int(s, 0), help="also read these EEPROM words")
     a = ap.parse_args(argv[1:])
@@ -206,6 +234,10 @@ def main(argv: list[str]) -> int:
             return 1
         res["axis_field"] = f"0x{axis:04X}"
         print(f"axis id {axis >> 4} (0x{axis:04X})")
+        if a.fast and baud != 115200:
+            ok = d.set_baud(115200)
+            res["baud"] = port.baud
+            print("switched to 115200 baud until the next power-up" if ok else f"115200 failed: staying at {port.baud} baud")
         res["firmware"] = d.version()
         print(f"firmware {res['firmware']}")
         res["ram"] = {f"0x{x:04X}": d.ram16(x) for x in RAM_WORDS}

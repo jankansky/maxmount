@@ -132,10 +132,12 @@ class Writer(t.Drive):
         return [start + i for i, w in enumerate(words) if got.get(start + i) != w]
 
 
-def connect(port_path: str, log: list) -> tuple[t.Port, Writer]:
+def connect(port_path: str, log: list, fast: bool = False) -> tuple[t.Port, Writer]:
     port = t.Port(port_path, log)
     d = Writer(port)
-    baud = d.sync([115200] + t.BAUDS)
+    baud = d.sync(t.BAUDS)
+    if baud is not None and d.probe() is not None and fast and baud != 115200:
+        baud = 115200 if d.set_baud(115200) else port.baud
     if baud is None or d.probe() is None:
         port.close()
         raise IOError("no answer from the drive")
@@ -229,12 +231,13 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--set", action="append", default=[], metavar="RAMADDR=VALUE",
                     help="change a 16-bit setup entry (repeatable)")
     ap.add_argument("--yes", action="store_true", help="really write")
+    ap.add_argument("--fast", action="store_true", help="switch the link to 115200 first (SCIBR, RAM only)")
     a = ap.parse_args(argv[1:])
     backup = load_words(a.backup)
     if SETUP_PTR not in backup:
         raise SystemExit("backup has no EEPROM 0x7FFF: use a --full backup")
     log: list = []
-    port, d = connect(a.port, log)
+    port, d = connect(a.port, log, a.fast)
     try:
         check_identity(d, backup)
         if a.command == "pointer-test":
