@@ -4,6 +4,7 @@ against the controller in use, design, load the design into mount-rt's simulated
 again, and compare with the prediction."""
 import math
 
+import numpy as np
 import pytest
 
 import yaml
@@ -105,6 +106,63 @@ def test_drive_gains_in_si_and_back():
     for n in ("SFTKPP", "SFTKIP", "SFTKPS", "SFTKIS"):
         assert back[n] == regs[n], n
     assert back["SFTAFFW"] == 6 and back["SFTKFF"] == 0
+    assert c.speed_ff == 0.0  # KFFS absent, as in every archived setup: no speed feedforward
+    assert back["KFFS"] == 0
+    c.speed_ff = 1.0
+    full = tuning.controller_to_drive(c, ds, 0.544)
+    assert (full["KFFS"], full["SFTSFFW"]) == (32767, 0)
+    assert tuning.controller_from_drive({**regs, "KFFS": 16384, "SFTSFFW": 1}, ds, 0.544).speed_ff == pytest.approx(1.0, abs=1e-4)
+    # Without speed feedforward the position loop alone makes the cruise speed: T(0) is still 1,
+    # but the closed loop lags more at low frequency than with it.
+    pl = tuning.Plant(0.544, 0.0, [], False)
+    f = np.array([0.01, 2.0])
+    c0 = tuning.controller_from_drive(regs, ds, 0.544)
+    T0, T1 = tuning.loop(pl, c0, f, 1000.0)["T"], tuning.loop(pl, c, f, 1000.0)["T"]
+    assert abs(T0[0]) == pytest.approx(1.0, abs=0.01) and abs(np.angle(T0[1])) > abs(np.angle(T1[1]))
     assert tuning.pack(1.0) == (32767, 0) and tuning.pack(27.85) == (round(32767 * 27.85 / 32), 5)
     with pytest.raises(ValueError):
         tuning.pack(1e6)
+
+
+def test_ipos_pid_structure():
+    """The el CAN drive's PID (PositionControlType 0) in SI, and its loop on a rigid load."""
+    regs = {"KPP": 19700, "SFTKPP": 2, "KIP": 7002, "SFTKIP": 0, "KDP": 24140, "SFTKDP": 5, "KDFP": 16221}
+    cpr = 25_679_900 / (2 * math.pi)  # Renishaw tape, counts per rad of el
+    ds = tuning.DriveScale(kif=65520 / 40, kt=0.0965 * 5, counts_per_rad=cpr)
+    c = tuning.pid_from_drive(regs, ds, inertia=0.2)
+    per = cpr * ds.kt / ds.kif
+    assert c.structure == "pid" and c.accel_ff == 0.0
+    assert math.isclose(c.kp, 2.40486 * per, rel_tol=1e-4)            # EasyMotion's Kp_P_scl
+    assert math.isclose(c.kd, 23.57494 * per * 1e-3, rel_tol=1e-4)    # Kd_P_scl, per sample
+    assert math.isclose(c.ki, 0.21368 * per * 1e3, rel_tol=1e-4)      # Ki_P_scl, per sample
+    assert math.isclose(c.d_pole, 16221 / 32767)
+    assert tuning.Controller.from_dict(tuning._ctl_dict(c, 1000.0)) == c
+    pl = tuning.Plant(inertia=0.2, tau_s=0.0, modes=[], has_motor=False)
+    f = np.array([0.01, 5.0, 300.0])
+    r = tuning.loop(pl, c, f, 1000.0)
+    assert abs(r["T"][0] - 1) < 1e-3  # the integral: no static error
+    zi = np.exp(-2j * np.pi * f / 1000)
+    L = c.pid(zi, 1000.0) * zi**c.delay_samples * pl.resp(f)
+    assert np.allclose(r["L"], L)
+    # The derivative filter as EasyMotion Studio II models it: 1 / (1 - a/z), not normalised.
+    C = c.pid(zi, 1000.0)
+    ref = c.kp + c.ki / ((1 - zi) * 1000) + c.kd * (1 - zi) * 1000 / (1 - c.d_pole * zi)
+    assert np.allclose(C, ref)
+    # Its pole placement, inverted: w = kp / kd, J = ki / w^3; these gains were set for ~0.24 kg m^2.
+    w = c.kp / c.kd
+    assert 0.2 < c.ki / w**3 < 0.3
+    m = tuning.evaluate(pl, c, 1000.0)["margins"]
+    assert m["phase_margin_deg"] is not None
+
+
+def test_two_mass_plant():
+    pl = tuning.two_mass_plant(1.2e-4, 0.25, 15791, 0.03)
+    assert math.isclose(pl.inertia, 0.25012)
+    fr = math.sqrt(15791 * 0.25012 / (1.2e-4 * 0.25)) / (2 * math.pi)
+    assert math.isclose(pl.modes[0]["freq_hz"], fr)
+    # Well below the mode both encoders see the total inertia; the load's response is the
+    # spring's: Gl = k / (s^2 (Jm Jl s^2 + k Jt)).
+    f = np.array([2.0, 300.0])
+    s = 2j * np.pi * f
+    gl = 15791 / (s**2 * (1.2e-4 * 0.25 * s**2 + 15791 * 0.25012 + 0.03 * 0))
+    assert np.allclose(pl.resp(f, "load"), gl, rtol=2e-2)

@@ -12,16 +12,29 @@
 2. Controller model: the drive's slow loop (as the iPOS and mount-rt's simulator run it), in z
    at the loop rate, with one sample from position to torque (the torque in a telemetry
    sample was computed from the previous sample's positions):
-       v_ref  = (kp_pos + ki_pos I) (r - y_load) + D r  D = (1 - 1/z) fs   (velocity)
+       v_ref  = (kp_pos + ki_pos I) (r - y_load) + speed_ff D r   D = (1 - 1/z) fs   (velocity)
        torque = F [ kv (1 + ki_speed I) (v_ref - D y_fb) + accel_ff J D^2 r ]
    y_fb is the motor encoder (dual loop) or the load encoder (speed_feedback = 'load': a PID on
-   the load position, for a small motor behind a reduction).
+   the load position, for a small motor behind a reduction). speed_ff: the speed feedforward
+   (the iPOS KFFS; 0 in every setup archived so far, so the position error alone makes the
+   cruise speed: a lag of speed / kp_pos).
                                                        I = 1 / ((1 - 1/z) fs)
    F: the BiQuad filters on the torque reference. Broken at the plant input:
        L = z^-d F kv (1 + ki I) (D G_fb + kp G_load)
        S = 1 / (1 + L)                      sensitivity (Ms = its peak)
-       T = G_load z^-d F (kv (1 + ki I)(kp + D) + accel_ff J D^2) / (1 + L)   command -> position
+       T = G_load z^-d F (kv (1 + ki I)(kp + speed_ff D) + accel_ff J D^2) / (1 + L)   command -> position
        Gd = G_load / (1 + L)                torque disturbance -> position (e.g. wind)
+
+   The iPOS's other structure, a PID on the load position with no speed loop (EasyMotion's
+   PositionControlType 0, as the el CAN drive runs), is structure 'pid':
+       torque = F [ C e + accel_ff J D^2 r ]    e = r - y_load
+       C = kp + ki I + kd Hd D                  Hd = 1 / (1 - a/z)  (the KDFP filter, a = KDFP / 32767)
+       L = z^-d F C G_load,   T = G_load z^-d F (C + accel_ff J D^2) / (1 + L)
+   As EasyMotion Studio II models it (AS_Autotuning.p_dpid: numerator Kp+Ki+Kd,
+   -(1+a)Kp - a Ki - 2Kd, a Kp + Kd over (1 - 1/z)(1 - a/z)): the filter is not normalised, so
+   the derivative's low-frequency gain is kd / (1 - a). That the derivative acts on the error
+   (so on the reference too) is assumed. Its autotuning places the poles of J s^2 + C at
+   (s + w)(s^2 + 2 zeta w s + w^2): kd = (2 zeta + 1) w J, kp = (2 zeta + 1) w^2 J, ki = w^3 J.
 
 3. Design (for each speed feedback the axis has): speed-loop bandwidth f_v sets kv = J 2 pi f_v, ki = 2 pi f_v / 5 and
    kp_pos = 2 pi f_v / 4 (position loop a quarter of the speed loop); acceleration feedforward
@@ -88,6 +101,17 @@ class Plant:
             p = m["load" if which == "load" or not self.has_motor else "motor"]
             h = h + p / (wi**2 - w**2 + 2j * m["zeta"] * wi * w)
         return h * np.exp(-1j * w * self.tau_s) / self.inertia
+
+
+def two_mass_plant(motor_inertia: float, load_inertia: float, stiffness: float, zeta: float = 0.03,
+                   tau_s: float = 0.0) -> Plant:
+    """A motor and a load joined by a spring (a belt), both at the load side (kg m^2, N m/rad),
+    torque on the motor, in this module's modal form: the rigid mode plus one mode at
+    w_r = sqrt(k (1/Jm + 1/Jl)) with load participation -1 and motor participation Jl/Jm."""
+    jt = motor_inertia + load_inertia
+    fr = math.sqrt(stiffness * jt / (motor_inertia * load_inertia)) / (2 * math.pi)
+    return Plant(inertia=jt, tau_s=tau_s, has_motor=True,
+                 modes=[{"freq_hz": fr, "zeta": zeta, "load": -1.0, "motor": load_inertia / motor_inertia}])
 
 
 def _complex(d: dict) -> np.ndarray:
@@ -282,13 +306,31 @@ def pack(g: float, max_sft: int = 14) -> tuple[int, int]:
 def controller_from_drive(regs: dict, ds: DriveScale, inertia: float, filters: list[dict] | None = None,
                           delay_samples: float = 2.2) -> "Controller":
     """The drive's registers (KPP SFTKPP KIP SFTKIP KPS SFTKPS KIS SFTKIS, optionally KFFA with
-    SFTAFFW + SFTKFF) as an SI controller."""
+    SFTAFFW + SFTKFF and KFFS with SFTSFFW + SFTKFF; absent = 0, as in the drive) as an SI
+    controller. The speed feedforward's gain is in counts per sample per counts per sample: 1 =
+    the commanded speed. That SFTKFF shifts KFFS as well as KFFA is assumed (it is 0 here)."""
     g = {n: unpack(int(regs[n]), int(regs.get("SFT" + n, 0))) for n in ("KPP", "KIP", "KPS", "KIS")}
     gff = unpack(int(regs.get("KFFA", 0)), int(regs.get("SFTAFFW", 0)) + int(regs.get("SFTKFF", 0)))
+    gfs = unpack(int(regs.get("KFFS", 0)), int(regs.get("SFTSFFW", 0)) + int(regs.get("SFTKFF", 0)))
     kv = g["KPS"] * ds.kvf2 / ds.kif * ds.kt
     return Controller(kp_pos=g["KPP"] / ds.ts, kv=kv, ki_speed=g["KIS"] / (g["KPS"] * ds.ts) if g["KPS"] else 0.0,
                       accel_ff=gff / ds.full_ff(inertia), filters=list(filters or []), delay_samples=delay_samples,
-                      ki_pos=g["KIP"] / ds.ts**2)
+                      ki_pos=g["KIP"] / ds.ts**2, speed_ff=gfs)
+
+
+def pid_from_drive(regs: dict, ds: DriveScale, inertia: float, filters: list[dict] | None = None,
+                   delay_samples: float = 2.2) -> "Controller":
+    """The iPOS position PID (KPP KIP KDP with their SFT shifts, KDFP; KFFA with SFTAFFW +
+    SFTKFF; absent = 0) as an SI 'pid' controller. ds.counts_per_rad and ds.kt are at the load
+    here: the load encoder, and the motor's torque constant times the gear ratio.
+        current = g_KPP e + g_KIP sum(e) + g_KDP filtered (e_k - e_(k-1))   (e in counts)"""
+    g = {n: unpack(int(regs.get(n, 0)), int(regs.get("SFT" + n, 0))) for n in ("KPP", "KIP", "KDP")}
+    gff = unpack(int(regs.get("KFFA", 0)), int(regs.get("SFTAFFW", 0)) + int(regs.get("SFTKFF", 0)))
+    per_rad = ds.counts_per_rad * ds.kt / ds.kif  # N m per rad for a gain of 1 count -> 1 current unit
+    return Controller(kp_pos=0.0, kv=0.0, ki_speed=0.0, accel_ff=gff / ds.full_ff(inertia),
+                      filters=list(filters or []), delay_samples=delay_samples, speed_feedback="load",
+                      speed_ff=0.0, structure="pid", kp=g["KPP"] * per_rad, ki=g["KIP"] * per_rad / ds.ts,
+                      kd=g["KDP"] * per_rad * ds.ts, d_pole=int(regs.get("KDFP", 0)) / 32767.0)
 
 
 def controller_to_drive(c: "Controller", ds: DriveScale, inertia: float) -> dict:
@@ -300,7 +342,13 @@ def controller_to_drive(c: "Controller", ds: DriveScale, inertia: float) -> dict
         out[n], out["SFT" + n] = pack(v)
     k, sft = pack(c.accel_ff * ds.full_ff(inertia), 22)
     out["KFFA"], out["SFTAFFW"], out["SFTKFF"] = k, min(sft, 11), max(0, sft - 11)
-    out["scaled"] = {n: round(v, 6) for n, v in g.items()} | {"KFFA": round(c.accel_ff * ds.full_ff(inertia), 4)}
+    k, sft = pack(c.speed_ff)
+    sft -= out["SFTKFF"]  # the shared shift (assumed to apply to KFFS too)
+    if sft < 0:
+        k, sft = round(k / 2.0**-sft), 0
+    out["KFFS"], out["SFTSFFW"] = k, sft
+    out["scaled"] = {n: round(v, 6) for n, v in g.items()} | {"KFFA": round(c.accel_ff * ds.full_ff(inertia), 4),
+                                                               "KFFS": round(c.speed_ff, 6)}
     return out
 
 
@@ -317,12 +365,30 @@ class Controller:
     # effect a PID on the load position, the only option with a large inertia ratio).
     speed_feedback: str = "motor"
     ki_pos: float = 0.0    # 1/s^2: the position loop's integral (the iPOS KIP), usually tiny
+    speed_ff: float = 1.0  # the commanded speed fed to the speed loop (iPOS KFFS: 1 = all of it)
+    # structure 'pid' (no speed loop): torque = kp e + ki sum + kd filtered de/dt, in N m/rad,
+    # N m/(rad s), N m s/rad; d_pole is the derivative filter's pole (iPOS KDFP / 32767).
+    structure: str = "cascade"
+    kp: float = 0.0
+    ki: float = 0.0
+    kd: float = 0.0
+    d_pole: float = 0.0
 
     @classmethod
     def from_dict(cls, d: dict) -> "Controller":
         return cls(float(d.get("kp_pos", 0)), float(d.get("kv", 0)), float(d.get("ki_speed", 0)),
                    float(d.get("accel_ff", 1.0)), list(d.get("filters") or []), float(d.get("delay_samples", 1.0)),
-                   str(d.get("speed_feedback") or "motor"), float(d.get("ki_pos", 0.0)))
+                   str(d.get("speed_feedback") or "motor"), float(d.get("ki_pos", 0.0)),
+                   float(d.get("speed_ff", 1.0)), str(d.get("structure") or "cascade"),
+                   float(d.get("kp", 0.0)), float(d.get("ki", 0.0)), float(d.get("kd", 0.0)),
+                   float(d.get("d_pole", 0.0)))
+
+    def pid(self, zi: np.ndarray, fs: float) -> np.ndarray:
+        """The 'pid' structure's C(z) at z^-1 = zi."""
+        D = (1 - zi) * fs
+        I = 1 / ((1 - zi) * fs)
+        Hd = 1 / (1 - self.d_pole * zi)
+        return self.kp + self.ki * I + self.kd * Hd * D
 
 
 def loop(pl: Plant, c: Controller, f: np.ndarray, fs: float, Gl=None, Gm=None) -> dict[str, np.ndarray]:
@@ -336,10 +402,15 @@ def loop(pl: Plant, c: Controller, f: np.ndarray, fs: float, Gl=None, Gm=None) -
     Cv = c.kv * (1 + c.ki_speed * I)
     Cp = c.kp_pos + c.ki_pos * I
     F = _filters_resp(c.filters, f, fs) * zi**c.delay_samples
+    if c.structure == "pid":
+        C = c.pid(zi, fs)
+        L = F * C * Gl
+        S = 1 / (1 + L)
+        return {"L": L, "S": S, "T": Gl * F * (C + c.accel_ff * pl.inertia * D**2) * S, "Gd": Gl * S}
     Gv = Gl if c.speed_feedback == "load" else Gm
     L = F * Cv * (D * Gv + Cp * Gl)
     S = 1 / (1 + L)
-    T = Gl * F * (Cv * (Cp + D) + c.accel_ff * pl.inertia * D**2) * S
+    T = Gl * F * (Cv * (Cp + c.speed_ff * D) + c.accel_ff * pl.inertia * D**2) * S
     return {"L": L, "S": S, "T": T, "Gd": Gl * S}
 
 
@@ -388,7 +459,10 @@ def torque_noise_rms(pl: Plant, c: Controller, fs: float, q_motor: float | None,
     F = _filters_resp(c.filters, f, fs) * zi**c.delay_samples
     S = loop(pl, c, f, fs)["S"]
     psd = 0.0
-    if c.speed_feedback == "load":
+    if c.structure == "pid":
+        if q_load:
+            psd = psd + np.abs(S * F * c.pid(zi, fs)) ** 2 * (q_load**2 / 12)
+    elif c.speed_feedback == "load":
         if q_load:
             psd = psd + np.abs(S * F * Cv * (D + c.kp_pos)) ** 2 * (q_load**2 / 12)
     else:
