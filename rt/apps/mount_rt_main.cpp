@@ -34,7 +34,8 @@
 #include "maxmount/config/system_config.hpp"
 #include "maxmount/core/controller.hpp"
 #include "maxmount/core/realtime.hpp"
-#include "maxmount/fieldbus/hybrid_fieldbus.hpp"
+#include "maxmount/canopen/canopen_fieldbus.hpp"
+#include "maxmount/fieldbus/multi_fieldbus.hpp"
 #include "maxmount/sim/sim_fieldbus.hpp"
 #include "maxmount/sim/sim_pvt.hpp"
 #include "maxmount/trajectory/move_profile.hpp"
@@ -274,7 +275,7 @@ public:
     }
 
 private:
-    bool hardware() const { return sys_.backend == "soem"; }
+    bool hardware() const { return sys_.backend != "sim"; }
     double dt() const { return ns_to_s(sys_.cycle); }
 
     int check_mode() {
@@ -378,55 +379,97 @@ private:
             bus_->start();
             return true;
         }
+        // Hardware: drives on EtherCAT and/or CAN, simulated axes beside them (axes[].simulated).
+        std::vector<std::unique_ptr<Fieldbus>> members;
+        std::vector<MultiFieldbus::Slot> map(sys_.axes.size());
+        std::vector<std::size_t> on_soem, on_can, on_sim;
+        for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
+            const std::string& b = sys_.axes[i].bus;
+            (b == "soem" ? on_soem : b == "canopen" ? on_can : on_sim).push_back(i);
+        }
+        if (!on_soem.empty()) {
 #if defined(MAXMOUNT_HAVE_SOEM)
-        SoemConfig sc;
-        sc.interface = sys_.interface;
-        sc.cycle = sys_.cycle;
-        std::vector<bool> simulated;
-        std::size_t nsim = 0;
-        for (const auto& a : sys_.axes) {
-            simulated.push_back(a.simulated);
-            if (a.simulated) ++nsim;
-            else sc.drives.push_back({a.bus_position, a.descriptor});
-        }
-        auto soem = std::make_unique<SoemFieldbus>(sc);
-        if (!soem->start()) {
-            std::fprintf(stderr, "EtherCAT start failed: %s\n", soem->last_error().c_str());
+            SoemConfig sc;
+            sc.interface = sys_.interface;
+            sc.cycle = sys_.cycle;
+            for (const std::size_t i : on_soem) sc.drives.push_back({sys_.axes[i].bus_position, sys_.axes[i].descriptor});
+            auto soem = std::make_unique<SoemFieldbus>(sc);
+            if (!soem->start()) {
+                std::fprintf(stderr, "EtherCAT start failed: %s\n", soem->last_error().c_str());
+                return false;
+            }
+            std::printf("EtherCAT bus is OP on %s with %zu drive(s)\n", sc.interface.c_str(), sc.drives.size());
+            for (std::size_t k = 0; k < on_soem.size(); ++k) map[on_soem[k]] = {members.size(), k};
+            members.push_back(std::move(soem));
+#else
+            std::fprintf(stderr, "built without SOEM support (configure with -DMAXMOUNT_WITH_SOEM=ON on Linux)\n");
             return false;
+#endif
         }
-        std::printf("EtherCAT bus is OP on %s with %zu drive(s)\n", sc.interface.c_str(), sc.drives.size());
-        if (nsim == 0) {
-            bus_ = std::move(soem);
+        if (!on_can.empty()) {
+            canopen::CanopenConfig cc;
+            cc.interface = sys_.can_interface;
+            for (const std::size_t i : on_can) {
+                const config::AxisEntry& a = sys_.axes[i];
+                canopen::CanopenDriveConfig dc;
+                dc.name = a.axis.name;
+                dc.node = static_cast<std::uint8_t>(a.node);
+                for (const SdoWrite& w : a.descriptor.startup_sdo) {
+                    dc.settings.push_back({w.index, w.subindex, static_cast<std::uint8_t>(size_of(w.type)),
+                                           static_cast<std::uint32_t>(w.value)});
+                }
+                for (const SdoWrite& w : a.descriptor.expect) {
+                    char nm[24];
+                    std::snprintf(nm, sizeof nm, "0x%04X:%u", w.index, w.subindex);
+                    dc.expect.push_back({w.index, w.subindex, static_cast<std::uint8_t>(size_of(w.type)),
+                                         static_cast<std::uint32_t>(w.value), nm});
+                }
+                cc.drives.push_back(dc);
+            }
+            auto can = std::make_unique<canopen::CanopenFieldbus>(cc);
+            if (!can->start()) {
+                std::fprintf(stderr, "CANopen start failed: %s\n", can->last_error().c_str());
+                return false;
+            }
+            std::printf("CANopen bus is up on %s with %zu drive(s), PVT lead %.0f ms\n", cc.interface.c_str(),
+                        cc.drives.size(), static_cast<double>(can->caps(0).command_lead_ns) * 1e-6);
+            canopen_ = can.get();
+            for (std::size_t k = 0; k < on_can.size(); ++k) map[on_can[k]] = {members.size(), k};
+            members.push_back(std::move(can));
+        }
+        if (!on_sim.empty()) {
+            auto simbus = std::make_unique<sim::SimFieldbus>(on_sim.size(), dt());
+            for (std::size_t k = 0; k < on_sim.size(); ++k) {
+                const config::AxisEntry& a = sys_.axes[on_sim[k]];
+                if (a.has_sim) simbus->set_plant(k, a.sim);
+                simbus->set_sensors(k, a.sim_sensors);
+                if (a.axis.brake.configured) simbus->set_brake(k, a.axis.brake.release_s);
+                std::printf("axis '%s' is simulated\n", a.axis.name.c_str());
+                map[on_sim[k]] = {members.size(), k};
+            }
+            simbus->start();
+            members.push_back(std::move(simbus));
+        }
+        if (members.size() == 1) {  // one bus in axis order: no routing needed
+            bus_ = std::move(members.front());
             return true;
         }
-        // Bench: the simulated axes run beside the real bus (axes[].simulated).
-        auto simbus = std::make_unique<sim::SimFieldbus>(nsim, dt());
-        for (std::size_t i = 0, k = 0; i < sys_.axes.size(); ++i) {
-            if (!sys_.axes[i].simulated) continue;
-            if (sys_.axes[i].has_sim) simbus->set_plant(k, sys_.axes[i].sim);
-            simbus->set_sensors(k, sys_.axes[i].sim_sensors);
-            if (sys_.axes[i].axis.brake.configured) simbus->set_brake(k, sys_.axes[i].axis.brake.release_s);
-            std::printf("axis '%s' is simulated\n", sys_.axes[i].axis.name.c_str());
-            ++k;
-        }
-        simbus->start();
-        bus_ = std::make_unique<HybridFieldbus>(std::move(soem), std::move(simbus), simulated);
+        // The EtherCAT bus, when there is one, is first: its distributed clock times the loop.
+        bus_ = std::make_unique<MultiFieldbus>(std::move(members), map, 0);
         return true;
-#else
-        std::fprintf(stderr, "built without SOEM support (configure with -DMAXMOUNT_WITH_SOEM=ON on Linux)\n");
-        return false;
-#endif
     }
 
     void start_rt_thread() {
         loop_ = std::make_unique<CyclicLoop>(sys_.cycle);
-        rt_thread_ = std::thread([this] {
+        // CAN receive times are on CLOCK_MONOTONIC; the Controller's time is this much ahead.
+        const nanos mono_to_utc = realtime_ns() - monotonic_ns();
+        if (canopen_) canopen_->set_time_offset(mono_to_utc);
+        rt_thread_ = std::thread([this, mono_to_utc] {
             const RealtimeSetup rs = configure_realtime_thread(sys_.rt_priority, sys_.rt_cpu);
             std::printf("rt thread: %s\n", rs.message.c_str());
             // Commands are evaluated at the scheduled cycle time on the UTC (CLOCK_REALTIME)
             // scale. The offset is fixed at start-up; tying it to the drives' distributed
             // clock and PPS-disciplined UTC is a later step.
-            const nanos mono_to_utc = realtime_ns() - monotonic_ns();
             const double step = dt();
             loop_->run(rt_stop_, [&](nanos scheduled) -> nanos {
                 controller_->cycle(scheduled + mono_to_utc, step);
@@ -529,9 +572,10 @@ private:
                 sim::SimFieldbus* simbus = dynamic_cast<sim::SimFieldbus*>(bus_.get());
                 if (auto* sb = dynamic_cast<sim::SimStreamingFieldbus*>(bus_.get())) simbus = &sb->inner();
                 std::optional<std::size_t> k = i;
-                if (auto* hybrid = dynamic_cast<HybridFieldbus*>(bus_.get())) {
-                    simbus = &hybrid->sim();
-                    k = hybrid->sim_index(i);
+                if (auto* multi = dynamic_cast<MultiFieldbus*>(bus_.get())) {
+                    const MultiFieldbus::Slot sl = multi->slot(i);
+                    simbus = dynamic_cast<sim::SimFieldbus*>(&multi->member(sl.bus));
+                    k = sl.drive;
                 }
                 if (!simbus || !k) return "axis '" + sys_.axes[i].axis.name + "' is not simulated";
                 if (!sys_.axes[i].has_sim) return "axis '" + sys_.axes[i].axis.name + "' has no sim plant";
@@ -996,6 +1040,7 @@ private:
     double jog_vel_ = 0, jog_acc_ = 0;
 
     std::unique_ptr<Fieldbus> bus_;
+    canopen::CanopenFieldbus* canopen_ = nullptr;  // in bus_, when there is a CAN bus
     std::unique_ptr<Controller> controller_;
     std::unique_ptr<config::PositionStore> positions_;
     bool position_warned_ = false;

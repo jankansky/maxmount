@@ -106,8 +106,11 @@ DriveDescriptor parse_drive_descriptor(const std::string& yaml_text) {
 
     DriveDescriptor d;
     try {
-        if (root["profile"] && root["profile"].as<std::string>() != "cia402") {
-            fail("only profile 'cia402' is supported");
+        if (root["profile"]) {
+            const std::string profile = root["profile"].as<std::string>();
+            if (profile != "cia402" && profile != "canopen_pvt") fail("profile must be 'cia402' or 'canopen_pvt'");
+            d.canopen_pvt = profile == "canopen_pvt";
+            if (d.canopen_pvt) d.configure_pdo_mapping = false;
         }
         d.vendor = root["vendor"] ? root["vendor"].as<std::string>() : "";
         d.model = root["model"] ? root["model"].as<std::string>() : "";
@@ -140,6 +143,18 @@ DriveDescriptor parse_drive_descriptor(const std::string& yaml_text) {
                 w.type = to_type(e["type"]);
                 w.value = to_int(e["value"], "startup_sdo value");
                 d.startup_sdo.push_back(w);
+            }
+        }
+        if (const auto list = root["expect"]; list && !list.IsNull()) {
+            if (!list.IsSequence()) fail("expect must be a list");
+            if (!d.canopen_pvt) fail("expect is for profile canopen_pvt");
+            for (const auto& e : list) {
+                SdoWrite w;
+                w.index = to_uint<std::uint16_t>(e["index"], "expect index");
+                w.subindex = e["sub"] ? to_uint<std::uint8_t>(e["sub"], "expect subindex") : 0;
+                w.type = to_type(e["type"]);
+                w.value = to_int(e["value"], "expect value");
+                d.expect.push_back(w);
             }
         }
         if (const auto diag = root["diagnostics"]; diag && diag["error_register"]) {

@@ -287,8 +287,15 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
     const YAML::Node fb = root["fieldbus"];
     if (!fb || !fb.IsMap()) fail("missing fieldbus section");
     sys.backend = to_string(fb["backend"], "fieldbus.backend");
-    if (sys.backend != "sim" && sys.backend != "soem") fail("fieldbus.backend must be 'sim' or 'soem'");
-    if (sys.backend == "soem") sys.interface = to_string(fb["interface"], "fieldbus.interface");
+    if (sys.backend != "sim" && sys.backend != "soem" && sys.backend != "canopen") {
+        fail("fieldbus.backend must be 'sim', 'soem' or 'canopen'");
+    }
+    if (sys.backend != "sim") sys.interface = to_string(fb["interface"], "fieldbus.interface");
+    if (sys.backend == "canopen") sys.can_interface = sys.interface;
+    if (const YAML::Node c = fb["canopen"]; c && !c.IsNull()) {  // a CAN bus beside EtherCAT
+        if (sys.backend != "soem") fail("fieldbus.canopen is for a CAN bus beside EtherCAT (backend soem)");
+        sys.can_interface = to_string(c["interface"], "fieldbus.canopen.interface");
+    }
     if (fb["cycle_us"]) {
         const long long us = to_int(fb["cycle_us"], "fieldbus.cycle_us");
         if (us < 100 || us > 100'000) fail("fieldbus.cycle_us must be 100..100000");
@@ -333,6 +340,7 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
 
     std::set<std::string> names;
     std::set<int> positions;
+    std::set<int> nodes;
     std::size_t simulated = 0;
     for (const auto& n : axes) {
         AxisEntry e;
@@ -342,11 +350,22 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
 
         e.drive = to_string(n["drive"], "axis '" + nm + "' drive");
         e.simulated = sys.backend == "sim" || (n["simulated"] && n["simulated"].as<bool>());
-        if (e.simulated && sys.backend == "soem") ++simulated;
-        e.bus_position = static_cast<int>(to_int(n["bus_position"], "axis '" + nm + "' bus_position"));
-        if (e.bus_position < 0) fail("axis '" + nm + "' bus_position must be >= 0");
-        if (sys.backend == "soem" && !e.simulated && !positions.insert(e.bus_position).second) {
+        if (e.simulated && sys.backend != "sim") ++simulated;
+        e.bus = e.simulated ? "sim" : n["bus"] ? to_string(n["bus"], "axis '" + nm + "' bus") : sys.backend;
+        if (e.bus != "sim" && e.bus != sys.backend && !(e.bus == "canopen" && !sys.can_interface.empty())) {
+            fail("axis '" + nm + "' bus '" + e.bus + "' is not configured (fieldbus.backend, fieldbus.canopen)");
+        }
+        if (e.bus == "soem" || n["bus_position"]) {
+            e.bus_position = static_cast<int>(to_int(n["bus_position"], "axis '" + nm + "' bus_position"));
+            if (e.bus_position < 0) fail("axis '" + nm + "' bus_position must be >= 0");
+        }
+        if (e.bus == "soem" && !positions.insert(e.bus_position).second) {
             fail("axis '" + nm + "' shares a bus_position with another axis");
+        }
+        if (e.bus == "canopen") {
+            e.node = static_cast<int>(to_int(n["node"], "axis '" + nm + "' node"));
+            if (e.node < 1 || e.node > 127) fail("axis '" + nm + "' node must be 1..127");
+            if (!nodes.insert(e.node).second) fail("axis '" + nm + "' shares a CANopen node id with another axis");
         }
 
         if (const YAML::Node c = n["counts_per_rev"]; c && !c.IsNull()) {
@@ -420,12 +439,21 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
 
         const std::string path = (std::filesystem::path(drives_dir) / (e.drive + ".yaml")).string();
         e.descriptor = load_drive_descriptor(path);
+        if (e.bus == "canopen" && !e.descriptor.canopen_pvt) {
+            fail("axis '" + nm + "' is on the CAN bus: drive '" + e.drive + "' needs profile canopen_pvt");
+        }
+        if (e.bus == "soem" && e.descriptor.canopen_pvt) {
+            fail("axis '" + nm + "' is on EtherCAT: drive '" + e.drive + "' is a CANopen (canopen_pvt) descriptor");
+        }
+        if (e.bus == "canopen" && e.axis.homing.configured) {
+            fail("axis '" + nm + "': homing is not available on CANopen axes yet");
+        }
         // The drive's own brake report (0x2102) if it is in the PDOs; the simulator has it.
         e.axis.brake.status_mapped = e.axis.brake.configured &&
                                      (e.simulated || maps(e.descriptor.tx_pdo, PdoField::BrakeStatus));
         // Homing reads the flag from 0x60FD and, with touch probes, 0x60B8-0x60BC: a drive whose
         // PDOs are configured must map them (the simulator exchanges every object).
-        if (e.axis.homing.configured && !e.simulated) {
+        if (e.axis.homing.configured && e.bus == "soem") {
             const DriveDescriptor& d = e.descriptor;
             const HomingConfig& hc = e.axis.homing;
             std::string missing;
@@ -445,7 +473,7 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
         }
         sys.axes.push_back(std::move(e));
     }
-    if (sys.backend == "soem" && simulated == sys.axes.size()) {
+    if (sys.backend != "sim" && simulated == sys.axes.size()) {
         fail("every axis is simulated: use fieldbus.backend sim");
     }
     return sys;

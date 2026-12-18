@@ -114,6 +114,11 @@ TEST(SystemConfig, RepositorySystemsLoad) {
     const SystemConfig sim = load_system_config(MAXMOUNT_CONFIG_DIR "/systems/sim-altaz/system.yaml");
     EXPECT_EQ(sim.backend, "sim");
     EXPECT_TRUE(sim.axes[0].scaled);
+    for (const char* name : {"bench-el-can", "bench-mixed"}) {
+        const SystemConfig b = load_system_config(std::string(MAXMOUNT_CONFIG_DIR "/systems/") + name + "/system.yaml");
+        EXPECT_EQ(b.find_axis("el")->bus, "canopen") << name;
+        EXPECT_EQ(b.find_axis("el")->node, 2) << name;
+    }
 }
 
 TEST(SystemConfig, ParsesZenohSection) {
@@ -272,4 +277,40 @@ TEST(SystemConfig, CommutationChecks) {
                                      kDrives),
                  std::runtime_error);
     EXPECT_NO_THROW(parse_system_config(head + "    commutation: {search_min_move_deg: 1}\n", kDrives));
+}
+
+// az on EtherCAT and el on CAN in one system (bench-mixed), and the mistakes it guards.
+TEST(SystemConfig, MixedEtherCatAndCanopenAxes) {
+    const std::string fb = "fieldbus: {backend: soem, interface: eth0, canopen: {interface: can0}}\n";
+    const std::string az = "  - {name: az, drive: technosoft_ipos4808_bx_cat, bus_position: 0, counts_per_rev: 1000, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n";
+    const std::string el = "  - {name: el, drive: technosoft_ipos4808_my_can_sto, bus: canopen, node: 2, counts_per_rev: 1000, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n";
+    const SystemConfig s = parse_system_config(fb + "axes:\n" + az + el, kDrives);
+    EXPECT_EQ(s.can_interface, "can0");
+    EXPECT_EQ(s.axes[0].bus, "soem");
+    EXPECT_EQ(s.axes[1].bus, "canopen");
+    EXPECT_EQ(s.axes[1].node, 2);
+    EXPECT_TRUE(s.axes[1].descriptor.canopen_pvt);
+
+    const SystemConfig c = parse_system_config("fieldbus: {backend: canopen, interface: can0}\naxes:\n" +
+                                                   std::string("  - {name: el, drive: technosoft_ipos4808_my_can_sto, node: 2, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n"),
+                                               kDrives);
+    EXPECT_EQ(c.axes[0].bus, "canopen");
+    EXPECT_EQ(c.can_interface, "can0");
+
+    for (const std::string& bad : std::vector<std::string>{
+             // a CAN axis without a CAN bus
+             "fieldbus: {backend: soem, interface: eth0}\naxes:\n" + az + el,
+             // no node id; a node id out of range; two axes on one node
+             fb + "axes:\n" + az + "  - {name: el, drive: technosoft_ipos4808_my_can_sto, bus: canopen, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n",
+             fb + "axes:\n" + az + "  - {name: el, drive: technosoft_ipos4808_my_can_sto, bus: canopen, node: 128, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n",
+             std::string("fieldbus: {backend: canopen, interface: can0}\naxes:\n  - {name: a, drive: technosoft_ipos4808_my_can_sto, node: 2, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n"
+                         "  - {name: b, drive: technosoft_ipos4808_my_can_sto, node: 2, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n"),
+             // an EtherCAT descriptor on CAN, and a CAN descriptor on EtherCAT
+             fb + "axes:\n" + az + "  - {name: el, drive: technosoft_ipos4808_bx_cat, bus: canopen, node: 2, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n",
+             fb + "axes:\n" + "  - {name: az, drive: technosoft_ipos4808_my_can_sto, bus_position: 0, limits: {min_deg: -10, max_deg: 10, max_vel_deg_s: 2, max_acc_deg_s2: 2}}\n" + el,
+             // a second CAN bus needs EtherCAT beside it
+             "fieldbus: {backend: canopen, interface: can0, canopen: {interface: can1}}\naxes:\n" + el,
+         }) {
+        EXPECT_THROW(parse_system_config(bad, kDrives), std::runtime_error) << bad;
+    }
 }

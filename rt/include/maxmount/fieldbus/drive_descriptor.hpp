@@ -106,6 +106,11 @@ struct DriveDescriptor {
     std::vector<SdoWrite> startup_sdo;
     std::optional<ErrorRegister> error_register;
     std::vector<ServiceSdo> service_sdo;
+    // profile: canopen_pvt — a CANopen drive run in interpolated position (PVT) by the CANopen
+    // backend, which sets its PDOs itself (rx_pdo / tx_pdo unused). startup_sdo are written at
+    // start (RAM); `expect` are values the drive must already hold (e.g. its stored gains).
+    bool canopen_pvt = false;
+    std::vector<SdoWrite> expect;
 };
 
 // Why a service SDO access is not allowed (empty = allowed).

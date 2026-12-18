@@ -18,6 +18,10 @@ struct AxisEntry {
     AxisConfig axis;              // scaling (counts per radian, sign = direction) and limits
     std::string drive;            // descriptor name, config/drives/<drive>.yaml
     int bus_position = 0;         // 0-based position on the EtherCAT segment
+    // The bus the axis's drive is on: "soem" (EtherCAT), "canopen" or "sim". Default: the
+    // fieldbus backend. A canopen axis has a node id and a canopen_pvt drive descriptor.
+    std::string bus;
+    int node = 0;
     // `simulated: true` (soem backend): the axis runs on a simulated drive while the others are
     // on the bus, e.g. a bench with one drive connected. Always true with the sim backend.
     bool simulated = false;
@@ -52,8 +56,10 @@ struct ZenohConfig {
 
 struct SystemConfig {
     std::string name;
-    std::string backend = "sim";  // "sim" or "soem"
-    std::string interface;        // EtherCAT network interface (soem)
+    std::string backend = "sim";  // "sim", "soem" or "canopen"
+    std::string interface;        // the backend's interface (EtherCAT: eth0; CANopen: can0)
+    // A CAN bus beside EtherCAT (fieldbus.canopen.interface), or the backend's when canopen.
+    std::string can_interface;
     nanos cycle = 1'000'000;
     int rt_cpu = -1;
     int rt_priority = 80;

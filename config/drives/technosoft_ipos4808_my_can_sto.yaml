@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Technosoft iPOS4808 MY-CAN-STO (CANopen, firmware F514K) run by mount-rt's CANopen backend in
+# interpolated position mode, PVT (docs/design.md, "CANopen backend with drive-side PVT").
+# The backend sets the PDOs, mode 7 / PVT, the buffer, quick stop (0x605A = 6), communication
+# loss (0x6007) and life guarding itself, all in RAM at every start; this file adds what is
+# particular to the drive. el on the bench: node 2, 1 Mbit/s (hardware/commissioning.md).
+descriptor_version: 1
+vendor: Technosoft
+model: iPOS4808 MY-CAN-STO
+profile: canopen_pvt
+
+diagnostics:
+  error_register: {index: 0x2000, sub: 0, size: 2, name: MER, decode: technosoft_mer}
+
+# More start-up writes (RAM), e.g. the following-error window. Per-system values (software
+# limits, quick-stop deceleration) belong in the system file once it supports them.
+startup_sdo: []
+
+# Values the drive must already hold, checked before anything is written. mount-rt does not
+# write gains: el's 8 Hz set must be stored in the drive's EEPROM (RS-232 tool) first. To be
+# filled with a signature of that set once it is stored (e.g. the gains read through
+# 0x2064/0x2065, which needs a memory-read sequence rather than a plain SDO read).
+expect: []
+
+# Service access through mount-rt's Sdo command, as on the BX-CAT (same objects in the CANopen
+# firmware per P091.064 chapter 8; not yet exercised on F514K).
+service_sdo:
+  - {index: 0x2064, size: 4, access: rw, mask: 0x0000000C, equals: 0x00000004}
+  - {index: 0x2065, size: 4, access: w, disabled_only: true}
+  - {index: 0x2066, size: 4, access: r}

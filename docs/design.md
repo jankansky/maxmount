@@ -148,7 +148,8 @@ interpolates, and `mount-rt` streams points ahead of time instead of a set-point
 **The EtherCAT path stays:** the SOEM CSP backend and the BX-CAT descriptors remain supported and
 tested, `fieldbus.backend` (`soem`, `canopen`, `sim`) selects the bus per system, and the
 `Controller` drives cyclic and point-streamed axes side by side, so a mixed mount (one axis on
-each bus) is possible. Nothing here is built yet. The objects are from Technosoft's iPOS CoE manual (P091.064,
+each bus) is possible. Built and tested in simulation (2026-12-18, see *Implemented* below);
+not yet run on el. The objects are from Technosoft's iPOS CoE manual (P091.064,
 chapter 8), which the CANopen firmware shares; the items marked *check* are verified on el
 before code depends on them.
 
@@ -331,6 +332,47 @@ cyclic az's within 0.04 ms over 12 s; without the boundary events it drifts to 1
 threshold (else one emergency only), and the boundary-to-emergency offset
 (`PvtStreamParams::event_offset_ns`, 0 in the simulator), measured against 0x6062 + 0x1013.
 
+*Implemented (2026-12-18), the CANopen backend:* `canopen::CanopenFieldbus` over a
+`CanPort` (`open_socketcan`: raw socket, kernel receive time stamps converted to
+CLOCK_MONOTONIC, never blocking; an in-memory port for tests).
+- **Start (non-RT, SDO):** refuse a drive that is already enabled; check the descriptor's
+  `expect` values (the stored gains, once known); NMT pre-operational; RPDO1 = controlword,
+  RPDO4 = the point (0x500 + node), RPDO2/3 off; TPDO1 = 0x6041 + 0x2072 (1 ms inhibit, 100 ms
+  timer), TPDO2 = 0x6064 + 0x60F4 (5 ms / 20 ms), TPDO3 = 0x6062 + 0x1013 (10 / 50), TPDO4 =
+  0x606C + 0x6077 (10 / 50); 0x208E bit 8 off, mode 7, PVT, buffer 15, clear, counter 0, low
+  threshold, 0x605A = 6, 0x6007 = 1, the descriptor's `startup_sdo`, life guarding 100 ms × 3;
+  NMT operational.
+- **Real time:** `receive()` drains the socket (TPDOs, emergencies, guard replies, SDO replies);
+  `send()` streams points, sends the controlword (bit 6 always, bit 4 once preloaded; on change
+  and at 10 Hz) and a guard request every 50 ms. At each Operation Enabled the buffer is cleared,
+  the low threshold set, and the counter and demand position read (SDO from the RT thread,
+  non-blocking), then the stream is anchored there. Frames refused by a full transmit queue are
+  kept in order and retried next cycle.
+- **SDO:** one non-blocking channel per node, moved along by the RT thread; `read_sdo`,
+  `write_sdo` and `supervise()` post to it from other threads.
+- **Faults mount-rt holds (Fault in the inputs until a fault reset):** 0xFF01 the stream failed
+  (quick stop for 1 s, then the power stage off), 0xFF02 the drive restarted (boot-up seen;
+  `supervise()` re-runs the set-up), 0xFF03 nothing heard for 300 ms (bus or adapter lost).
+  The drive's own emergencies give `error_code`.
+- **Configuration:** `fieldbus.backend: canopen` (all CAN), or `fieldbus.canopen: {interface}`
+  beside EtherCAT; per axis `bus: canopen`, `node`; descriptor `profile: canopen_pvt`
+  (`config/drives/technosoft_ipos4808_my_can_sto.yaml`). Systems `bench-el-can` (el on CAN, az
+  simulated) and `bench-mixed` (az on EtherCAT, el on CAN). Mixed systems run one loop; the
+  EtherCAT bus is first in the `MultiFieldbus` and times it.
+- **Tested** against `sim::VirtualCanBus` + `VirtualCanopenNode` (el's object dictionary, NMT,
+  PDOs as mapped, life guarding, emergencies, PVT through `SimPvtDrive`): with a 50 ppm drive
+  clock and 0.15–1 ms latency, a 3 °/s cosine move tracks to 1.2″ peak and 0.04 ms timing; also
+  drain and re-anchor, a 2-frame transmit queue, a stalled host (quick stop and latched fault),
+  life guarding, a lost bus, a drive restart re-set-up by `supervise()` on another thread, and
+  service SDO while running. Built and tested on Linux arm64 (Docker); SocketCAN itself is
+  untried until the Pi (Docker Desktop's kernel has no CAN).
+- **Telemetry's actual position is a TPDO,** up to ~6 ms old (5 ms inhibit + USB): the error
+  display and the following-error trip see v × 6 ms more than the axis has (22″ at 1 °/s).
+  The trip limit allows it; a drive-time stamp in that TPDO would let the backend correct it.
+- **Not yet:** gains signature (`expect` is empty until the 8 Hz set is stored in EEPROM:
+  until then load it into RAM before starting mount-rt, and after any drive power cycle),
+  per-system quick-stop deceleration and software limits, CAN counters in telemetry.
+
 *First version (scope):* trajectory/jog/slew, disable, quick stop, fault and reset, life
 guarding, telemetry, mixed buses, the simulator. Not yet: homing, excitation and runaway
 checks on streaming axes.
@@ -502,7 +544,8 @@ buffer. Results:
    outputs, capabilities) and `MultiFieldbus`, with tests; nothing changes for existing systems.
 3. *(done)* The simulated PVT drive, the grid/Hermite point generator and the clock model, with
    tests; a `sim-altaz` option with el streaming.
-4. The SocketCAN backend: start-up table, PDOs, emergencies, guarding, re-anchoring.
+4. *(done, untried on hardware)* The SocketCAN backend: start-up table, PDOs, emergencies,
+   guarding, re-anchoring.
 5. Bench runs: az on EtherCAT and el on CAN, as wired; then the acceptance test.
 
 ## Targets and tracking

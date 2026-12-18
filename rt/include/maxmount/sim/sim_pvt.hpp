@@ -10,6 +10,7 @@
 // clears when a received point takes the buffer above the threshold.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +44,8 @@ public:
     void hold(std::int64_t demand) noexcept;   // not interpolating: the demand to keep
     void clear() noexcept;                     // 0x2074 bit 15: empty the buffer
     void set_counter(std::uint8_t c) noexcept; // 0x2074 bit 13
+    void set_low(int points) noexcept { p_.low = points; }           // 0x2074 bit 7
+    void set_capacity(int points) noexcept { p_.capacity = std::min(points, 64); }  // 0x2073
     bool receive(const canopen::Frame& f) noexcept;
     void start() noexcept;                     // controlword bit 4 rising
     void stop() noexcept;                      // bit 4 falling
