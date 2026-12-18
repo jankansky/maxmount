@@ -162,8 +162,9 @@ before code depends on them.
   previous one. A 24-bit absolute position covers only ±8.4 M counts (el ±118°, az ±249°), less
   than either axis's travel — *check* how the firmware extends it; relative avoids the question.
   The host computes every displacement as the difference of integer absolute targets, so
-  rounding never accumulates, and the integrity counter (drive-checked, 0x2074 bit 14 = 0) means
-  a lost point is detected rather than silently shifting the axis. The host also compares the
+  rounding never accumulates. A lost point is detected, not silently absorbed, from the drive's
+  count of accepted points (0x2072 bits 0–6) and the demand position; the drive's own integrity
+  check proved unreliable on el (see the fill tests below) and is left off. The host also compares the
   drive's demand position (0x6062) with its own running target.
 - **Buffer:** length 0x2073 (default 7; write-only, so the maximum needs a write test), low threshold in 0x2074 bits 8–11.
   0x2072 reports empty / low / full / integrity error and the current counter, and every change
@@ -226,7 +227,7 @@ windowed regression):
 | current limit | lowered for first tests through the drive's RAM (SATP/SATS) by the Python tools |
 | 0x208E | bit 8 = 0 |
 | 0x6060, 0x60C0 | 7, −1 |
-| 0x2073, 0x2074 | buffer length; clear, integrity check on, counter 0, low threshold |
+| 0x2073, 0x2074 | buffer length (15 verified); then clear, then low threshold, as separate writes, each with bit 14 = 1 (integrity check off) |
 | RPDO1 | 0x6040 controlword |
 | RPDO2 | 0x60C1 sub 1 + sub 2: the point |
 | TPDO1 | 0x6041 statusword, 0x2072 PVT status — on change |
@@ -264,10 +265,34 @@ mode / 0x607A / 0x60FF; statusword with mode / position / velocity; TPDO3 and 4 
   (receive jitter plus the 1 ms step). So a drive-timed 1 kHz stream is possible (also for
   identification); for the clock model, an inhibit of 20–50 ms gives 20–50 Hz.
 
+**el fill tests (2026-12-18, enabled in mode 7 with interpolation inactive — controlword bit 4
+never set — zero-motion points, three runs, all restored):**
+- **Loading by SDO works:** 0x60C1 sub 1 then sub 2 loads one point; no RPDO is needed at low
+  rates. The axis held (±0.15″) with points buffered.
+- **Capacity equals the length set:** 7 → full (0x2072 bit 13) at the 7th point, 15 → at the
+  15th; points sent while full are refused, each with an 0xFF01 emergency. Lengths above 15 were
+  not tried (the drive accepts any 0x2073 value, and a length beyond its RAM could overwrite
+  other data while enabled).
+- **0x2072 bits 0–6 count the points the drive accepted** (they kept counting across a length
+  change: 0x8007 after re-sizing, then 8, 9, …), so the host can detect a lost point by
+  comparing that count with its own — without the integrity check.
+- **The integrity check is not usable as documented:** it accepted counters 1–7 once after
+  power-up, but after the first refused or repeated point every counter tried (1, and 2–39 in a
+  sweep) was refused, also after a 0x2074 "set counter" write (which changes the reported value
+  only). The backend therefore runs with the check off (0x2074 bit 14 = 1 in every write to it)
+  and uses the accepted-point count plus the demand position (0x6062).
+- **0x2074 operations go in separate writes** (clear, then threshold); a combined write acted on
+  the clear only.
+- **The low flag (bit 14) never set** with a threshold of 2 and 1–2 points buffered while
+  inactive, and no emergency came from empty → not empty. Whether low and its emergency work
+  while interpolating is *checked* in the first PVT motion test; the design does not depend on
+  it (the 0x1013 TPDO times the clock; the host tracks the buffer from its own sends and the
+  accepted count).
+
 **Order of work:**
-1. Remaining *checks* on el, which need motion or an enable: the buffer fill test, life
-   guarding and its fault, emergency timing, the 24-bit position behaviour, and that 0x1013's
-   ticks time the PVT segments.
+1. Remaining *checks* on el, which need motion or an enable: life guarding and its fault, the
+   low flag and emergencies while interpolating, the 24-bit position behaviour, and that
+   0x1013's ticks time the PVT segments.
 2. The simulated PVT drive and the `PvtStreamer` with its tests.
 3. The SocketCAN backend: NMT, SDO set-up, PDOs, emergencies, heartbeat.
 4. The clock model, first offline from recorded emergencies.
