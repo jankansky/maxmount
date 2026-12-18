@@ -191,7 +191,8 @@ before code depends on them.
 - **Loop rate:** no 1 kHz requirement. A 100–200 Hz `SCHED_FIFO` loop handles points, feedback
   and supervision; one isolated core is no longer needed.
 - **Stops:** a planned stop is a stream that decelerates to a zero-velocity final point. An
-  abort is a CiA 402 quick stop (0x6085 decelerates, 0x605A = 2); a fault is the drive's own.
+  abort is a CiA 402 quick stop (0x6085 decelerates, 0x605A = 6: the axis stays powered and
+  holding); a fault is the drive's own.
 - **Identification** stays outside the point stream: multisine excitation through PVT is band-
   limited by T. On CAN it uses the drive's data logger (being decoded) or 1 kHz TPDO streaming,
   driven by the Python tools.
@@ -224,8 +225,8 @@ windowed regression):
 | Object | Setting |
 |---|---|
 | 0x1017 | producer heartbeat 100 ms (the Pi watches the drive) |
-| 0x100C, 0x100D | node guarding / life guarding, 100 ms × 3: the drive watches the Pi (el has no heartbeat consumer, 0x1016); loss → 0x6007 = 1 (fault) — verified on el |
-| 0x6085, 0x605A | quick-stop deceleration (per axis), option 2 |
+| 0x100C, 0x100D | node guarding / life guarding, 100 ms × 3: the drive watches the Pi (el has no heartbeat consumer, 0x1016); loss → 0x6007 = 1 (fault) — verified on el; 0x6007 = 3 (quick stop, holding with option 6) to be tested |
+| 0x6085, 0x605A | quick-stop deceleration (per axis), **option 6** (ramp, then stay powered in quick stop active; verified on el) — option 2 powers off |
 | 0x6065, 0x6066 | following-error window (0.5° during commissioning) and time |
 | 0x607D sub 1/2 | software limits for the session (el's tape blank, az's cable wrap) |
 | current limit | lowered for first tests through the drive's RAM (SATP/SATS) by the Python tools |
@@ -319,10 +320,46 @@ fault. When the requests stopped, the drive faulted **306 ms** after the last on
 cleared it (MER 0) and the guarding objects were restored to 0. So a dead Pi, USB adapter or
 bus stops the axis within about 0.3 s — and, with no brake, leaves it free: balance matters.
 
+**el PVT motion test (2026-12-18, third run):** a host-streamed relative trajectory of 300
+points at 20 ms (+0.3° and back, S-curve 0.5 s to 0.2 °/s, 1 s cruise, 1 s dwells), RPDO4
+carrying each point with counter = the drive's counter, about 8 points kept ahead, 15-point
+buffer. Results:
+- All 300 points accepted, no integrity error; the low emergency came only as the buffer
+  drained at the end.
+- **The drive clock times the segments:** the demand position (0x6062, TPDO with 0x1013) fits
+  the planned Hermite trajectory to 1.2 counts rms with a segment length of 20.0005 ms of
+  0x1013 time. Points can be scheduled in drive-clock time, as designed.
+- **Relative positioning works:** the demand returned to exactly 0 counts; the axis held within
+  0 … −51 counts (≤ 2.5″) in the final dwell.
+- Following error (8 Hz gains): peaks +14″ / −16″ at the starts of the legs (model with friction
+  +17″ / −31″), 4–5″ rms while cruising at 720″/s, about 1″ rms in the dwells.
+- Host-side rules learned from two failed runs: **never block on receive** (a "drain until a
+  2 ms gap" loop starved the drive for 0.7 s with PDOs arriving every ~1.4 ms; Python sockets
+  with a timeout raise `TimeoutError`, not `BlockingIOError`, even with `MSG_DONTWAIT`); size
+  the transmit queue (`txqueuelen` 10 overflowed, ENOBUFS; 100 used) and retry briefly on
+  ENOBUFS; parse 0xFF01 emergencies with 0x2072 in bytes 3–4 (little-endian). The starved run
+  confirmed the drive's own safeguard: buffer empty with a non-zero last velocity → quick stop
+  (0x2072 bit 11), low and empty emergencies on time.
+
+**Quick stop and balance (2026-12-18):**
+- With 0x605A = 2 a quick stop while holding in PVT mode powers the drive off within 29 ms
+  (statusword 0x4250); the following error then freezes. After the PVT run's (spurious) quick
+  stop, el slid **0.21°** unpowered toward increasing counts and stopped; in a repeat at rest it
+  crept 60 counts.
+- **With 0x605A = 6 the drive stays in quick stop active (0xC617), closed loop** (following error
+  −1 count after 2.5 s), and controlword 0x0F returns it to operation enabled. The backend uses
+  option 6 so host aborts end in a powered hold; faults, STO and (unless 0x6007 = 3 proves out)
+  communication loss still release the axis.
+- **el imbalance sweep** (profile position at 0.25 °/s over ±1.5° near horizontal, motor
+  current IQ over RS-232): holding torque ≈ **0.34 N·m** at the load (−0.71 A motor), moving
+  friction ≈ **0.38 N·m** (0.79 A), both nearly constant over the 3°. The imbalance is about 90 %
+  of the friction, so stationary el is held by stiction but a settling axis can slide when
+  released — the 0.21° event. **el should be rebalanced** (≈ 1 kg at 3.5 cm), and again with
+  the C8; with good balance a released axis stays put.
+
 **Order of work:**
-1. Remaining *checks* on el, which need motion or an enable: the
-   low flag and emergencies while interpolating, the 24-bit position behaviour, and that
-   0x1013's ticks time the PVT segments.
+1. Remaining *checks* on el: communication loss with 0x6007 = 3 and 0x605A = 6 (powered hold),
+   and a repeat imbalance sweep after rebalancing.
 2. The simulated PVT drive and the `PvtStreamer` with its tests.
 3. The SocketCAN backend: NMT, SDO set-up, PDOs, emergencies, heartbeat.
 4. The clock model, first offline from recorded emergencies.
