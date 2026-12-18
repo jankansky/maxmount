@@ -224,7 +224,7 @@ windowed regression):
 | Object | Setting |
 |---|---|
 | 0x1017 | producer heartbeat 100 ms (the Pi watches the drive) |
-| 0x100C, 0x100D | node guarding / life guarding, e.g. 100 ms × 3: the drive watches the Pi (el has no heartbeat consumer, 0x1016); loss → 0x6007 = 1 (fault) — *check* the reaction on el |
+| 0x100C, 0x100D | node guarding / life guarding, 100 ms × 3: the drive watches the Pi (el has no heartbeat consumer, 0x1016); loss → 0x6007 = 1 (fault) — verified on el |
 | 0x6085, 0x605A | quick-stop deceleration (per axis), option 2 |
 | 0x6065, 0x6066 | following-error window (0.5° during commissioning) and time |
 | 0x607D sub 1/2 | software limits for the session (el's tape blank, az's cable wrap) |
@@ -310,8 +310,17 @@ never set — zero-motion points, three runs, all restored):**
   PVTSTS read 0x8016 afterwards: empty, counter 22 (7 + 15 accepted points). PVTSENDOFF reads 1,
   yet the 0xFF01 emergencies arrived, so it governs the TML messages to MASTERID, not CANopen.
 
+**el life-guarding test (2026-12-18):** 0x100C = 100 ms, 0x100D = 3, axis enabled and holding
+in profile position. The Pi sent guard requests (RTR on 0x702) every 50 ms for 3 s: 59 replies,
+0x7F / 0xFF (pre-operational, toggle bit alternating) — guarding works without NMT start, and no
+fault. When the requests stopped, the drive faulted **306 ms** after the last one (statusword
+0x4238, MER 0x0011) and sent emergencies 0x8130 (life guard error), 0x1000 and 0x7500
+(communication); the power stage turned off and el (balanced dummy) moved 0.2″. A fault reset
+cleared it (MER 0) and the guarding objects were restored to 0. So a dead Pi, USB adapter or
+bus stops the axis within about 0.3 s — and, with no brake, leaves it free: balance matters.
+
 **Order of work:**
-1. Remaining *checks* on el, which need motion or an enable: life guarding and its fault, the
+1. Remaining *checks* on el, which need motion or an enable: the
    low flag and emergencies while interpolating, the 24-bit position behaviour, and that
    0x1013's ticks time the PVT segments.
 2. The simulated PVT drive and the `PvtStreamer` with its tests.
