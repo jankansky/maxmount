@@ -30,6 +30,12 @@ struct AxisEntry {
     // From sim.home_flag_deg / sim.index_every_deg (and the homing section): the simulated
     // flag and reference mark, in drive counts.
     sim::SimSensorParams sim_sensors;
+    // Optional `sim.streaming` (sim backend): the axis's simulated drive is fed PVT points over
+    // a simulated CAN link, as el on the MY-CAN-STO, instead of cyclic set points.
+    bool sim_streaming = false;
+    double sim_stream_ppm = 0.0;           // drive clock rate error
+    double sim_stream_latency_min_s = 150e-6;
+    double sim_stream_latency_max_s = 2e-3;
 };
 
 // Optional `zenoh:` section. Without it mount-rt runs without the Zenoh bridge.

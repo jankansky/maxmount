@@ -377,6 +377,23 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
         if (const YAML::Node s = n["sim"]; s && !s.IsNull()) {
             e.sim = parse_sim(s, nm, e, sys.cycle);
             e.has_sim = true;
+            if (const YAML::Node st = s["streaming"]; st && !st.IsNull()) {
+                const std::string p = "axis '" + nm + "' sim.streaming";
+                if (sys.backend != "sim") fail(p + " needs fieldbus.backend 'sim'");
+                if (!st.IsMap()) fail(p + " must be a mapping");
+                e.sim_streaming = true;
+                if (st["clock_ppm"]) e.sim_stream_ppm = to_double(st["clock_ppm"], p + ".clock_ppm");
+                if (const YAML::Node l = st["latency_ms"]) {
+                    if (!l.IsSequence() || l.size() != 2) fail(p + ".latency_ms must be [min, max]");
+                    e.sim_stream_latency_min_s = to_double(l[0], p + ".latency_ms") * 1e-3;
+                    e.sim_stream_latency_max_s = to_double(l[1], p + ".latency_ms") * 1e-3;
+                    if (!(e.sim_stream_latency_min_s >= 0) || !(e.sim_stream_latency_max_s >= e.sim_stream_latency_min_s) ||
+                        e.sim_stream_latency_max_s > 0.02) {
+                        fail(p + ".latency_ms must be 0 <= min <= max <= 20");
+                    }
+                }
+                if (!(std::abs(e.sim_stream_ppm) <= 1000)) fail(p + ".clock_ppm must be within +-1000");
+            }
             // The simulated flag and reference mark (drive counts, so through the axis scaling).
             const auto counts = [&](double deg) { return (deg * kDeg - e.axis.offset_rad) * e.axis.counts_per_rad; };
             const HomingConfig& hc = e.axis.homing;

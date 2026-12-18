@@ -39,24 +39,34 @@ Controller::Controller(Fieldbus& bus, std::vector<AxisConfig> axes, ControllerCo
     }
 }
 
-int Controller::delay_cycles(const AxisRuntime& ax, double dt) const noexcept {
-    const nanos extra = ax.lead - cfg_.command_lead_ns;
-    if (extra <= 0 || dt <= 0.0) return 0;
-    const auto n = static_cast<long long>(std::llround(static_cast<double>(extra) / (dt * 1e9)));
-    return static_cast<int>(std::clamp(n, 0LL, static_cast<long long>(AxisRuntime::kPast - 1)));
+nanos Controller::extra_lead(const AxisRuntime& ax) const noexcept {
+    return std::max<nanos>(0, ax.lead - cfg_.command_lead_ns);
 }
 
-void Controller::remember(AxisRuntime& ax, const LimiterOutput& o) noexcept {
+void Controller::remember(AxisRuntime& ax, const LimiterOutput& o, nanos due_at) noexcept {
     ax.past[ax.past_i] = o;
+    ax.past_due[ax.past_i] = due_at;
     ax.past_i = (ax.past_i + 1) % AxisRuntime::kPast;
     ax.past_n = std::min(ax.past_n + 1, AxisRuntime::kPast);
 }
 
-// The command remembered `delay` cycles ago (the oldest one while fewer are remembered).
-LimiterOutput Controller::due(const AxisRuntime& ax, int delay) noexcept {
+// The remembered command due at t_now: interpolated between the two that bracket it (a gap
+// after missed cycles), else the nearest (the oldest while none is due yet).
+LimiterOutput Controller::due(const AxisRuntime& ax, nanos t_now) noexcept {
     if (ax.past_n == 0) return {};
-    const int back = std::min(delay, ax.past_n - 1);
-    return ax.past[(ax.past_i - 1 - back + 2 * AxisRuntime::kPast) % AxisRuntime::kPast];
+    const auto at = [&](int k) { return (ax.past_i - 1 - k + 2 * AxisRuntime::kPast) % AxisRuntime::kPast; };
+    int k = 0;
+    for (; k < ax.past_n - 1; ++k) {
+        if (ax.past_due[at(k)] <= t_now) break;
+    }
+    const int i = at(k);
+    if (k == 0 || ax.past_due[i] > t_now) return ax.past[i];
+    const int j = at(k - 1);  // the next newer one, due after t_now
+    const double f = static_cast<double>(t_now - ax.past_due[i]) / static_cast<double>(ax.past_due[j] - ax.past_due[i]);
+    LimiterOutput o = ax.past[i];
+    o.pos += (ax.past[j].pos - o.pos) * f;
+    o.vel += (ax.past[j].vel - o.vel) * f;
+    return o;
 }
 
 double Controller::to_axis(const AxisRuntime& ax, std::int64_t counts) noexcept {
@@ -531,7 +541,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
 
     for (std::size_t i = 0; i < axes_.size(); ++i) {
         AxisRuntime& ax = axes_[i];
-        const int delay = delay_cycles(ax, dt);
+        const nanos extra = extra_lead(ax);
         const Cia402Inputs& in = bus_.inputs(i);
         Cia402Outputs& out = bus_.outputs(i);
 
@@ -608,12 +618,13 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             o = ax.limiter.stop(dt);
             flags |= axis_flags::Holding;
             // At rest: disable operation from the next cycle; a streaming drive first executes
-            // the points it already holds (the commands of the last `delay` cycles).
-            ax.rest_cycles = o.vel == 0.0 ? ax.rest_cycles + 1 : 0;
-            if (ax.rest_cycles > delay) {
+            // the points it already holds (the commands of the last `extra` nanoseconds).
+            if (o.vel != 0.0) ax.rest_since = -1;
+            else if (ax.rest_since < 0) ax.rest_since = t_now;
+            if (ax.rest_since >= 0 && t_now - ax.rest_since >= extra) {
                 ax.stopping = false;
                 ax.enabled = false;
-                ax.rest_cycles = 0;
+                ax.rest_since = -1;
             }
         } else {
             const BufferedSample s = ax.traj.sample(t_now + ax.lead);
@@ -655,10 +666,10 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             }
         }
         o.pos += exc;
-        remember(ax, o);
-        const LimiterOutput now_cmd = due(ax, delay);
+        remember(ax, o, t_now + extra);
+        const LimiterOutput now_cmd = due(ax, t_now);
         ax.last_cmd = now_cmd.pos;
-        if (!ax.stopping) ax.rest_cycles = 0;
+        if (!ax.stopping) ax.rest_since = -1;
         if (ax.enabled) ts.enabled = true;
 
         out.controlword = controlword;

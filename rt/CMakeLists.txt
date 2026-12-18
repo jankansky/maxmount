@@ -14,6 +14,10 @@ add_library(maxmount_rt
         src/fieldbus/hybrid_fieldbus.cpp
         src/fieldbus/multi_fieldbus.cpp
         src/sim/sim_fieldbus.cpp
+        src/sim/sim_pvt.cpp
+        src/canopen/pvt.cpp
+        src/canopen/linear_clock.cpp
+        src/canopen/pvt_streamer.cpp
         src/sim/sim_memory.cpp
         src/sim/sim_plant.cpp
         src/trajectory/trajectory.cpp
@@ -215,6 +219,8 @@ if (MAXMOUNT_BUILD_TESTS)
             tests/test_sim_plant.cpp
             tests/test_hybrid_fieldbus.cpp
             tests/test_streaming_axis.cpp
+            tests/test_pvt.cpp
+            tests/test_streaming_sim.cpp
     )
     target_link_libraries(maxmount_rt_tests PRIVATE maxmount::config GTest::gtest_main)
     if (MAXMOUNT_WITH_ZENOH)

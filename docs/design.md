@@ -224,7 +224,8 @@ limiter's piecewise-polynomial output to well under a count).
 *Changes in the Controller (small):*
 - `AxisConfig.command_lead_ns` (per axis; default from `realtime.command_lead_us`), and the
   backend reports the lead it needs (`Fieldbus::command_lead_ns(drive)`), which wins.
-- **A per-axis command delay line** (ring of the last `lead / dt` commands): the
+- **A per-axis command delay line** (ring of recent commands, each tagged with the time it is
+  due, found by time and interpolated across missed cycles, so overruns do not shift it): the
   following-error trip compares the actual position with the command *due now*, not the one
   for t + lead (otherwise v × 100 ms ≈ 0.2° at 2 °/s would trip it); telemetry `cmd_pos`
   /`cmd_vel` also report the command due now, so `mount-svc`, the GUI's error display and
@@ -308,6 +309,27 @@ supports them, else 0x6081-style sentinels) and refuses to enable an axis whose 
 low/empty flags and starvation quick stop, a drive clock with configurable ppm offset and
 1 ms tick, and the cubic interpolation feeding the existing plant model. A `sim-altaz` variant
 with el streaming tests the whole path on the Mac.
+
+*Implemented (2026-12-18), the backend-independent half:* `canopen::` codec (`pvt.hpp`: the
+8-byte point, 0x2072/0x2074 bits, EMCY parse), `LinearClock` (lower-envelope fit of drive
+time against host time: offset from the earliest arrivals less the latency floor, the rate
+only once 5 s of span are in, until then the prior rate and the last 100 observations) and
+`PvtStreamer` (Hermite points on the 20 ms grid from the Controller's time-tagged commands,
+sent mid-segment: depth D = 4, low threshold D − 1, so the low emergency arrives at every
+segment boundary and is that boundary's time stamp; lead (D + ½) × 20 ms = 90 ms). It fails —
+and the backend quick-stops, powers off and reports a latched Fault, error 0xFF01 — on an
+integrity error, an overflow, or an empty buffer while running. `sim::SimPvtDrive` and
+`SimStreamingFieldbus` simulate the drive side (counter rule, flags and emergencies as
+measured on el, ppm clock, 0.15–2 ms random latency each way). In `system.yaml`, an axis's
+`sim.streaming: {clock_ppm, latency_ms: [min, max]}` selects it (commented out in sim-altaz).
+Results: with a 50 ppm drive clock and 0.3 rad / 6 s cosine moves, el's timing lag matches
+cyclic az's within 0.04 ms over 12 s; without the boundary events it drifts to 1 ms. A
+300 ms host stall ends in the quick stop and latched fault, cleared by a fault reset. The
+`mount-rt --jog el` on the Mac (no real-time scheduling, ~50 overruns) follows to 40″ against
+9″ cyclic, the difference the simulator's own cycle-stepped plant under overruns.
+*Bench checks still open:* that the low flag clears when the buffer is refilled above the
+threshold (else one emergency only), and the boundary-to-emergency offset
+(`PvtStreamParams::event_offset_ns`, 0 in the simulator), measured against 0x6062 + 0x1013.
 
 *First version (scope):* trajectory/jog/slew, disable, quick stop, fault and reset, life
 guarding, telemetry, mixed buses, the simulator. Not yet: homing, excitation and runaway
@@ -476,10 +498,10 @@ buffer. Results:
 **Order of work:**
 1. Remaining *checks* on el: communication loss with 0x6007 = 3 and 0x605A = 6 (powered hold),
    and a repeat imbalance sweep after rebalancing.
-2. Controller changes (per-axis lead, delay line, drain-before-disable, time-tagged outputs,
-   capabilities) and `MultiFieldbus`, with tests; nothing changes for existing systems.
-3. The simulated PVT drive, the grid/Hermite point generator and the clock model, with tests;
-   a `sim-altaz` system with el streaming.
+2. *(done)* Controller changes (per-axis lead, delay line, drain-before-disable, time-tagged
+   outputs, capabilities) and `MultiFieldbus`, with tests; nothing changes for existing systems.
+3. *(done)* The simulated PVT drive, the grid/Hermite point generator and the clock model, with
+   tests; a `sim-altaz` option with el streaming.
 4. The SocketCAN backend: start-up table, PDOs, emergencies, guarding, re-anchoring.
 5. Bench runs: az on EtherCAT and el on CAN, as wired; then the acceptance test.
 

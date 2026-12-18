@@ -235,3 +235,7 @@ axes:
         - {type: lowpass, freq_hz: 400, q: 0.707}   # as in the archived setup
       motor_counts_per_rev: 80000  # Hudson 4000 lines x4 x 5:1, per load revolution
       noise: {encoder_counts: 0.5, torque: 0.0005}
+      # As el runs on the bench (MY-CAN-STO over CANopen): PVT points streamed over a
+      # simulated CAN link, 20 ms segments, ~90 ms command lead. Homing, excitation and
+      # touch-probe watch are then refused on el. Uncomment to try:
+      # streaming: {clock_ppm: 50, latency_ms: [0.15, 2.0]}

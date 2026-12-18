@@ -186,13 +186,16 @@ private:
         AxisConfig cfg;
         DriveCaps caps;
         nanos lead = 0;  // the command is sampled at t + lead
-        // The commands of recent cycles, so the one due now (for t + the Controller's lead) can
-        // be found for an axis sampled further ahead: the following-error trip and telemetry use
-        // it. Emptied whenever the axis is not under position control.
+        // The commands of recent cycles, each tagged with the cycle time it is due at (its own
+        // cycle's time + the axis's extra lead), so the one due now can be found for an axis
+        // sampled further ahead: the following-error trip and telemetry use it. By time, not by
+        // cycle count, so late or skipped cycles do not shift it. Emptied whenever the axis is
+        // not under position control.
         static constexpr int kPast = 2048;
         std::array<LimiterOutput, kPast> past{};
+        std::array<nanos, kPast> past_due{};
         int past_n = 0, past_i = 0;
-        int rest_cycles = 0;  // stopping: cycles at rest so far (a streaming drive drains first)
+        nanos rest_since = -1;  // stopping: when the command came to rest (a streaming drive drains first)
         cia402::Master master;
         TrajectoryBuffer traj;
         MotionLimiter limiter;
@@ -254,9 +257,9 @@ private:
     LimiterOutput start_mark_only(AxisRuntime& ax, double act, double dt) noexcept;
     static BrakeState brake_state(const AxisRuntime& ax, const Cia402Inputs& in, double dt) noexcept;
     // Cycles between the command for t + ax.lead and the one due now.
-    int delay_cycles(const AxisRuntime& ax, double dt) const noexcept;
-    static void remember(AxisRuntime& ax, const LimiterOutput& o) noexcept;
-    static LimiterOutput due(const AxisRuntime& ax, int delay) noexcept;
+    nanos extra_lead(const AxisRuntime& ax) const noexcept;  // beyond the Controller's lead
+    static void remember(AxisRuntime& ax, const LimiterOutput& o, nanos due_at) noexcept;
+    static LimiterOutput due(const AxisRuntime& ax, nanos t_now) noexcept;
     static double to_axis(const AxisRuntime& ax, std::int64_t counts) noexcept;
     static std::int32_t to_counts(const AxisRuntime& ax, double rad) noexcept;
     static std::int32_t to_velocity_units(const AxisRuntime& ax, double rad_s) noexcept;

@@ -153,6 +153,31 @@ TEST_F(StreamingAxisTest, TracksOnTimeWithoutTripping) {
     EXPECT_NEAR(max_act_err[1], max_act_err[0], 2e-4);
 }
 
+// A host that misses cycles (an overrun): the command due now is found by time, so the
+// telemetry and the following-error check still compare against the right one.
+TEST_F(StreamingAxisTest, SkippedCyclesDoNotShiftTheDueCommand) {
+    const Profile p{0.3, 2 * kPi / 8.0};
+    push_profile(p, 0.0, 6.0);
+    ctl->post({CommandType::Enable, kAllAxes, {}});
+    step(200);
+    double max_cmd_err = 0, max0 = 0;
+    for (int k = 0; k < 3000; ++k) {
+        const bool gap = k % 50 == 49;
+        if (gap) t += 4 * kPeriod;  // four cycles lost; the loop reports the time that passed
+        const nanos tc = t;
+        ctl->cycle(t, gap ? 5 * kDt : kDt);
+        t += kPeriod;
+        TelemetrySample s{};
+        while (auto x = ctl->poll_telemetry()) s = *x;
+        ASSERT_FALSE(s.tripped);
+        if (k < 300) continue;  // past the first lead's worth of skips
+        max_cmd_err = std::max(max_cmd_err, std::abs(s.axes[1].cmd_pos - p.pos(static_cast<double>(tc - kT0) * 1e-9 + 0.001)));
+        max0 = std::max(max0, std::abs(s.axes[0].cmd_pos - p.pos(static_cast<double>(tc - kT0) * 1e-9 + 0.001)));
+    }
+    EXPECT_LT(max0, 1e-6);
+    EXPECT_LT(max_cmd_err, 1e-6);
+}
+
 TEST_F(StreamingAxisTest, DisableWaitsForTheBufferedPoints) {
     push_profile(Profile{0.3, 2 * kPi / 8.0}, 0.0, 6.0);
     ctl->post({CommandType::Enable, kAllAxes, {}});

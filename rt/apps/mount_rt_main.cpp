@@ -36,6 +36,7 @@
 #include "maxmount/core/realtime.hpp"
 #include "maxmount/fieldbus/hybrid_fieldbus.hpp"
 #include "maxmount/sim/sim_fieldbus.hpp"
+#include "maxmount/sim/sim_pvt.hpp"
 #include "maxmount/trajectory/move_profile.hpp"
 #if defined(MAXMOUNT_HAVE_ZENOH)
 #include "maxmount/bridge/zenoh_bridge.hpp"
@@ -341,13 +342,39 @@ private:
 
     bool start_bus() {
         if (!hardware()) {
-            auto simbus = std::make_unique<sim::SimFieldbus>(sys_.axes.size(), dt());
+            std::vector<bool> streaming;
+            sim::SimStreamingParams sp;
+            bool any = false;
+            for (const auto& a : sys_.axes) {
+                streaming.push_back(a.sim_streaming);
+                if (a.sim_streaming && !any) {  // one simulated CAN link: the first streaming axis sets it
+                    sp.drive.ppm = a.sim_stream_ppm;
+                    sp.latency_min_ns = static_cast<nanos>(a.sim_stream_latency_min_s * 1e9);
+                    sp.latency_max_ns = static_cast<nanos>(a.sim_stream_latency_max_s * 1e9);
+                }
+                any = any || a.sim_streaming;
+            }
+            std::unique_ptr<sim::SimStreamingFieldbus> streambus;
+            sim::SimFieldbus* simbus = nullptr;
+            std::unique_ptr<sim::SimFieldbus> plain;
+            if (any) {
+                streambus = std::make_unique<sim::SimStreamingFieldbus>(streaming, dt(), sp);
+                simbus = &streambus->inner();
+            } else {
+                plain = std::make_unique<sim::SimFieldbus>(sys_.axes.size(), dt());
+                simbus = plain.get();
+            }
             for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
                 if (sys_.axes[i].has_sim) simbus->set_plant(i, sys_.axes[i].sim);
                 simbus->set_sensors(i, sys_.axes[i].sim_sensors);
                 if (sys_.axes[i].axis.brake.configured) simbus->set_brake(i, sys_.axes[i].axis.brake.release_s);
+                if (sys_.axes[i].sim_streaming) {
+                    std::printf("axis '%s' streams PVT points to its simulated drive (lead %.1f ms)\n",
+                                sys_.axes[i].axis.name.c_str(), static_cast<double>(streambus->caps(i).command_lead_ns) * 1e-6);
+                }
             }
-            bus_ = std::move(simbus);
+            if (any) bus_ = std::move(streambus);
+            else bus_ = std::move(plain);
             bus_->start();
             return true;
         }
@@ -500,6 +527,7 @@ private:
                 if (axis < 0 || static_cast<std::size_t>(axis) >= sys_.axes.size()) return "no such simulated axis";
                 const auto i = static_cast<std::size_t>(axis);
                 sim::SimFieldbus* simbus = dynamic_cast<sim::SimFieldbus*>(bus_.get());
+                if (auto* sb = dynamic_cast<sim::SimStreamingFieldbus*>(bus_.get())) simbus = &sb->inner();
                 std::optional<std::size_t> k = i;
                 if (auto* hybrid = dynamic_cast<HybridFieldbus*>(bus_.get())) {
                     simbus = &hybrid->sim();
