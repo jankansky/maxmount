@@ -951,6 +951,86 @@ must make motor and load agree).
 - Design then proposes gains with the speed loop on the load encoder. In the simulator: a 52 Hz
   speed loop, 47° phase margin.
 
+### el on CAN: MY-CAN-STO results (2026-12-17/18)
+
+el was run on its original **iPOS4808 MY-CAN-STO** (CANopen) instead of the BX-CAT, with a
+balanced-ish dummy load in place of the C8. The CANopen/PVT backend design and the raw survey
+are in `docs/design.md` ("CANopen backend with drive-side PVT"); this section is the axis record.
+
+| Item | Value |
+|---|---|
+| Drive | iPOS4808 MY-CAN-STO, firmware F514K, CANopen node 2, 1 Mbit/s; serial axis ID 0x20 |
+| Pi interface | Innomaker USB2CAN-C (gs_usb) as `can0`, `txqueuelen 100`; RS-232 on `/dev/ttyUSB0` at 115200 (`--fast`, SCIBR) |
+| Load encoder | 25,679,900 counts/rev = 71,333 counts/° = 0.05″/count; incremental, **no reference mark: zero each session** |
+| Zero, 2026-12-18 | el horizontal (set by eye) = 4533 counts (`vendor/technosoft/el_zero_20261218.json`) |
+| Range used | ±10° about horizontal (user's limit); avoid the ~20° tape blank |
+| Gear, Kt | 5:1; 0.0965 N·m/A at the motor (0.48 N·m/A at the load); current 0.61 mA per unit (Ipeak 20 A) |
+
+**Gains** (position PID on the load encoder, 1 ms; KPP/SFT, KIP/SFT, KDP/SFT, KDFP; written to
+**RAM only** over RS-232, so a power cycle brings back the EEPROM set):
+
+| Set | KPP | KIP | KDP | KDFP | Notes |
+|---|---|---|---|---|---|
+| EEPROM (archived CAN setup) | 19700/2 | 7002/0 | 24140/5 | — | model-unstable at J 0.15 |
+| 5 Hz | 11329/0 | 161/0 | 21029/3 | 16221 | first CAN moves (12-17/18) |
+| **8 Hz (in use)** | 25489/0 | 542/0 | 31544/3 | 16221 | model-stable to J ≈ 0.5–0.7, unstable at 1.0; C8 J estimated 0.25–0.35 |
+
+Profile-position parameters (RAM): 0x6081 = 2337442 (0.5 °/s), 0x6083 = 4675 (1 °/s²),
+0x6085 = 23374 (5 °/s² quick stop). Scripts check 0x6081 to detect a power cycle.
+
+**Small moves and slow tracking** (near horizontal):
+
+| | 5 Hz | 8 Hz |
+|---|---|---|
+| ±0.5°, ±2° at 0.5 °/s: start lag | 35–64″ | 15–25″ |
+| settle | ≈ 0.9 s | 0.1–0.2 s, end within ±0.25″ |
+| sidereal (15″/s) rms | 0.38–0.52″ | 0.18–0.35″ |
+| 150″/s rms | ≈ 2″ | ≈ 1.5″ |
+
+One 10 Hz ±45″ burst in the first 8 Hz run was traced to walking on the porch; the repeat
+was clean. The start lag is Coulomb friction (fit 0.12–0.19 N·m, position-dependent) against a
+slow integral (the fit prefers ki × 0.25–0.35): friction feedforward is the remedy, not
+acceleration feedforward.
+
+**Larger moves, 8 Hz, profile position, −8° → −8° + d and back** (`mycan_el_bigmoves_20261218.json`;
+command = drive demand 0x6062, following error 0x60F4 at 2 ms):
+
+| Speed | d | Constant-speed rms | Peak | Settle to < 1″ | Final |
+|---|---|---|---|---|---|
+| sidereal 15″/s | 0.125° | 0.41–0.46″ (≈ 0.37″ friction lag) | 2.2″ | immediate | ≤ 0.04″ |
+| 60″/s | 0.5° | 0.75–0.89″ | 5.1″ | 0.35–0.44 s | ≤ 0.12″ |
+| 180″/s | 1° | 1.8–2.1″ | 10″ | 0.39–0.43 s | ≤ 0.06″ |
+| 0.25 °/s | 3° | 3.6–4.3″ | 16–26″ | 0.40 s | ≤ 0.05″ |
+| 1 °/s | 8° | 6.4–8.1″ | 26–50″ | 0.31–0.38 s | ≤ 0.06″ |
+| 2 °/s | 10° | 10.9–11.8″ | 45–56″ | 0.33–0.43 s | ≤ 0.07″ |
+
+At 60–900″/s the error is dominated by a **position-periodic disturbance with a period of about
+0.33° of el** (20 s at 60″/s, 7 s at 180″/s): likely motor cogging or belt/pulley mesh; a
+candidate for a feedforward table. At 1–2 °/s short 20–50″ spikes appear during cruise.
+
+**PVT over CAN** (host-streamed, relative, 20 ms points, +0.3° and back at 0.2 °/s): all points
+accepted with the integrity check on; demand matches the plan to 1.2 counts rms in drive-clock
+(0x1013) time; following error peaks +14″/−16″ (model +17″/−31″), 4–5″ rms at 720″/s;
+returned to exactly 0 counts of demand.
+
+**Imbalance and friction** (0.25 °/s sweep over ±1.5° near −4.5°, motor current over RS-232):
+- holding torque **0.34 N·m** at the load (−0.71 A), pulling toward increasing counts;
+- moving friction **0.38 N·m** (0.79 A); both nearly constant over the 3°;
+- so stiction holds stationary el, but a released, settling el can slide: after a power-off
+  quick stop it slid 0.21°. **Rebalance el** (≈ 1 kg at 3.5 cm), and again with the C8; repeat
+  the sweep to confirm.
+
+**Stops** (no brake on el):
+- Life guarding 100 ms × 3: the drive faulted 306 ms after the Pi stopped guarding; power off.
+- Quick stop with 0x605A = 2 (default): power off within 29 ms → el free.
+- Quick stop with **0x605A = 6**: stays powered in quick stop active, holding (−1 count after
+  2.5 s); 0x0F resumes. Use this for host aborts. Faults and STO always release the axis.
+
+**Open for el:** rebalance and repeat the imbalance sweep; communication loss with 0x6007 = 3
+(quick stop, holding); friction feedforward and the 0.33° periodic term; C8 attach with session
+limits (software limits, following-error abort 0.5°, current limit 4 A); store the 8 Hz gains in
+EEPROM once settled for the C8.
+
 ## After commissioning, in maxmount
 
 **1. Drive memory map.** maxmount reads the drive's BiQuad filters and loop gains from its
