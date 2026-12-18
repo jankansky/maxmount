@@ -298,7 +298,12 @@ never set — zero-motion points, three runs, all restored):**
   this range are truncated causing unpredictable results"), which confirms relative mode; the
   segment time is 1–511; at least one point must be buffered before interpolation starts; each
   buffer entry is 9 words (PVTBUFBEGIN / PVTBUFLEN set the RAM area, default 7 points = 63
-  words), so the capacity is a RAM-layout question, not just 0x2073.
+  words), so the capacity is a RAM-layout question, not just 0x2073. On el (serial RAM read,
+  F514K addresses): PVTBUFBEGIN 0xC000, PVTBUFLEN 7, CAMSTART 0xCE00, LOG_PTR 0, so the
+  length-15 test used 0xC000–0xC086, inside the free area before the cam tables, where only
+  an (unused) logger buffer would live; up to about 390 points would fit before 0xCE00.
+  PVTSTS read 0x8016 afterwards: empty, counter 22 (7 + 15 accepted points). PVTSENDOFF reads 1,
+  yet the 0xFF01 emergencies arrived, so it governs the TML messages to MASTERID, not CANopen.
 
 **Order of work:**
 1. Remaining *checks* on el, which need motion or an enable: the integrity counter with
