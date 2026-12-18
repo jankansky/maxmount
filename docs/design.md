@@ -70,7 +70,7 @@ low correction latency (~1–2 ms vs. 60 ms+) and direct alignment of motion to 
 - **Limits:** soft position limits with a braking envelope, azimuth cable-wrap accounting, velocity and acceleration clamps per axis.
 - **Fault handling:** CiA 402 state machine per drive; faults are never reset automatically; quick stop on fault, trajectory starvation or lost heartbeat.
 - **Telemetry:** a lock-free ring carries per-cycle commanded and actual positions to a bridge thread, which publishes on Zenoh. A timestamped encoder history lets camera frames be matched to true pointing.
-- **Backends:** a `Fieldbus` interface with a SOEM CSP backend, a simulated backend for development and CI, and an optional PVT backend later.
+- **Backends:** a `Fieldbus` interface with a SOEM CSP backend and a simulated backend for development and CI. A CANopen backend with drive-side PVT is designed for the MY-CAN-STO drives (see below).
 - **Acceptance test:** 1 kHz with cameras, WiFi and services loaded; worst-case cycle jitter well under 1 ms and zero lost frames over several hours.
 
 ### System identification
@@ -138,6 +138,110 @@ Next steps:
 - convert load-side gains to iPOS units;
 - write a design's gains and filters to drive RAM to test, then to EEPROM (the RAM path exists
   now, for the notches-off measurement).
+
+### CANopen backend with drive-side PVT (design sketch, 2026-12-18)
+
+The iPOS4808 MY-CAN-STO drives (el now, az after its swap from the BX-CAT) have no CSP:
+firmware F514K offers profile position, profile velocity, homing and interpolated position
+(0x6502 = 0x001F0065). `mount-rt` therefore gets a second motion path in which the drive
+interpolates, and `mount-rt` streams points ahead of time instead of a set-point every cycle.
+Nothing here is built yet. The objects are from Technosoft's iPOS CoE manual (P091.064,
+chapter 8), which the CANopen firmware shares; the items marked *check* are verified on el
+before code depends on them.
+
+**Drive side (Technosoft interpolated position, mode 7, sub-mode PVT):**
+- **Mode:** 0x6060 = 7, 0x60C0 = −1 (PVT, cubic). Legacy PT/PVT needs 0x208E bit 8 = 0 (the
+  template default is 1) — *check* el's value.
+- **Point format (0x60C1 sub 1 + 2, 64 bits, one RxPDO):** position 24-bit, velocity 24-bit
+  fixed 16.8 in counts per slow-loop sample, segment time 9-bit in samples (≤ 511 ms), a 7-bit
+  integrity counter. The drive interpolates a cubic per segment on its 1 ms slow loop.
+- **Relative positioning (controlword bit 6 = 1):** each point carries the displacement from the
+  previous one. A 24-bit absolute position covers only ±8.4 M counts (el ±118°, az ±249°), less
+  than either axis's travel — *check* how the firmware extends it; relative avoids the question.
+  The host computes every displacement as the difference of integer absolute targets, so
+  rounding never accumulates, and the integrity counter (drive-checked, 0x2074 bit 14 = 0) means
+  a lost point is detected rather than silently shifting the axis. The host also compares the
+  drive's demand position (0x6062) with its own running target.
+- **Buffer:** length 0x2073 (default 7, *check* the maximum), low threshold in 0x2074 bits 8–11.
+  0x2072 reports empty / low / full / integrity error and the current counter, and every change
+  of it sends an emergency message (code 0xFF01, 0x2072 in bytes 3–4).
+- **Starvation is safe by design:** if the buffer empties with a non-zero last velocity, the
+  drive quick-stops by itself (0x2072 bit 11); a last point with velocity 0 holds position.
+
+**Host side (`mount-rt`):**
+- **Interface change:** `Fieldbus` today is cyclic (`outputs()` every cycle). Add a second kind,
+  a point-streaming backend, with `capabilities()` telling the `Controller` which one it has.
+  Per axis, a `PvtStreamer` takes points from the existing `TrajectoryBuffer` (fed by
+  `mount-svc` at 20–50 Hz, already buffered 0.5–2 s ahead) instead of sampling it at "now".
+- **Fixed grid in drive time:** segments of T = 10 or 20 ms (whole samples), so the drive's
+  timeline is regular. The k-th point ends at drive time t₀ + kT; the clock model (below) maps
+  that to UTC, the Hermite spline is sampled there (position and velocity), the limiter clamps
+  it, and the result is converted to counts and 16.8 counts/sample.
+- **Lead:** points are sent so that the drive always holds about L = 60–100 ms (3–6 points at
+  20 ms, with the low threshold near 2). A new stream from `mount-svc` (a jog, a camera-loop
+  correction) reaches the axis after L + T, about 0.1 s — fine for a ~1 Hz camera loop.
+- **Loop rate:** no 1 kHz requirement. A 100–200 Hz `SCHED_FIFO` loop handles points, feedback
+  and supervision; one isolated core is no longer needed.
+- **Stops:** a planned stop is a stream that decelerates to a zero-velocity final point. An
+  abort is a CiA 402 quick stop (0x6085 decelerates, 0x605A = 2); a fault is the drive's own.
+- **Identification** stays outside the point stream: multisine excitation through PVT is band-
+  limited by T. On CAN it uses the drive's data logger (being decoded) or 1 kHz TPDO streaming,
+  driven by the Python tools.
+
+**Time: the drive clock model.** The drive counts segments on its own crystal (tens of ppm, up
+to tens of ms over a pass, 3.6″ per ms at 1 °/s), and CAN has no distributed clocks. `mount-rt`
+fits drive time against the PPS-disciplined system clock continuously (offset and rate, a
+Kalman or windowed regression):
+- **Primary events:** the 0xFF01 emergencies. With the buffer kept near its low threshold, the
+  low flag toggles at known segment boundaries, so each emergency marks a known drive time.
+  *Check* that the drive sends it at the boundary, not later in its background loop.
+- **Secondary:** the demand position (0x6062) in a TPDO, inverted through the known cubic
+  segments while the axis moves.
+- **Timestamps:** SocketCAN receive time, or the adapter's hardware timestamp where the gs_usb
+  firmware offers it (`ethtool -T can0`). USB jitter (0.2–1 ms) averages out over minutes to a
+  rate of about 1 ppm and an offset of tens of µs; a fixed latency is calibrated once on the sky.
+- **Gate:** like the clock gate in Timekeeping, a satellite pass needs the model's uncertainty
+  below a limit (about 0.1 ms).
+
+**Bus set-up (SDO at start, all RAM, redone after every drive power-up):**
+
+| Object | Setting |
+|---|---|
+| 0x1017 | producer heartbeat 100 ms |
+| 0x1016 sub 1 | consume the Pi's heartbeat (Pi node id), 250 ms; loss → fault reaction (0x6007) — *check* support |
+| 0x6085, 0x605A | quick-stop deceleration (per axis), option 2 |
+| 0x6065, 0x6066 | following-error window (0.5° during commissioning) and time |
+| 0x607D sub 1/2 | software limits for the session (el's tape blank, az's cable wrap) |
+| current limit | lowered for first tests through the drive's RAM (SATP/SATS) by the Python tools |
+| 0x208E | bit 8 = 0 |
+| 0x6060, 0x60C0 | 7, −1 |
+| 0x2073, 0x2074 | buffer length; clear, integrity check on, counter 0, low threshold |
+| RPDO1 | 0x6040 controlword |
+| RPDO2 | 0x60C1 sub 1 + sub 2: the point |
+| TPDO1 | 0x6041 statusword, 0x2072 PVT status — on change |
+| TPDO2 | 0x6064 position, 0x60F4 following error — event timer 10–20 ms |
+| TPDO3 | 0x6062 demand position, current (*check* object) — event timer 20 ms |
+
+Bus load for two axes: 50 points/s, about 150 TPDOs/s and heartbeats per axis — about 7% at
+1 Mbit/s, leaving room for SDO service traffic.
+
+**Configuration:** `fieldbus: {backend: canopen, interface: can0, bitrate: 1000000, host_node: 127}`
+with per-axis `node`, `pvt: {segment_ms: 20, lead_ms: 80, buffer: 7, low: 2}` and the clock-model
+limits. The drive descriptor gains a CANopen variant (no CSP objects, PDO maps as above).
+
+**Testing without hardware:** the simulated fieldbus gets a PVT drive: a segment buffer with the
+cubic interpolation, a drive clock with an offset and a ppm error, emergencies with injected USB
+jitter, integrity checks, and starvation behaviour. The same tests run against el on the bench:
+a recorded sidereal track and a satellite-like profile, compared with the commanded UTC
+trajectory through the clock model.
+
+**Order of work:**
+1. *Checks* on el, read-only where possible: 0x208E, 0x2073 limit, PDO counts, heartbeat
+   consumer, emergency timing, 24-bit position behaviour, a current object for TPDO3.
+2. The simulated PVT drive and the `PvtStreamer` with its tests.
+3. The SocketCAN backend: NMT, SDO set-up, PDOs, emergencies, heartbeat.
+4. The clock model, first offline from recorded emergencies.
+5. Bench runs on el; az once it is on CAN.
 
 ## Targets and tracking
 
