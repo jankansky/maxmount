@@ -284,8 +284,13 @@ never set — zero-motion points, three runs, all restored):**
   0x60C1 **sub 1** appears to be what loads a point, using whatever sub 2 then holds. So the
   first point went in with the stale sub 2 (counter 0, matching the drive), and each later one
   carried the previous point's counter, again matching. Every later failure fits the same
-  explanation (stale sub 2 ≠ the drive's counter). *Check:* write sub 2 then sub 1 (or send both
-  in one RPDO) with counter = 0x2072 bits 0–6; the backend uses the RPDO, which is atomic.
+  explanation (stale sub 2 ≠ the drive's counter). **Confirmed (2026-12-18, fourth run):** with
+  the check on and the counter set to 0 (0x2074 = 0x2000), SDO points written sub 2 then sub 1
+  with counter = the drive's counter were accepted (0 → 0x0001, … 3 → 0x0004); a deliberately
+  wrong counter (5 with the drive at 4) was refused (0x1004, one 0xFF01 emergency) and the
+  correct one then accepted, clearing the error (0x0005); a clear (0x2074 = 0x8000) emptied the
+  buffer and kept the counter (0x8005); and four points sent as one RPDO each (0x60C1 sub 1 + 2
+  in RPDO4) were accepted in turn (5 → 0x0006 … 8 → 0x0009). The axis held within 0.25″.
 - **0x2074 operations go in separate writes** (clear, then threshold); a combined write acted on
   the clear only.
 - **The low flag (bit 14) never set** with a threshold of 2 and 1–2 points buffered while
@@ -306,8 +311,7 @@ never set — zero-motion points, three runs, all restored):**
   yet the 0xFF01 emergencies arrived, so it governs the TML messages to MASTERID, not CANopen.
 
 **Order of work:**
-1. Remaining *checks* on el, which need motion or an enable: the integrity counter with
-   counter = drive counter (SDO sub 2 then sub 1, and RPDO), life guarding and its fault, the
+1. Remaining *checks* on el, which need motion or an enable: life guarding and its fault, the
    low flag and emergencies while interpolating, the 24-bit position behaviour, and that
    0x1013's ticks time the PVT segments.
 2. The simulated PVT drive and the `PvtStreamer` with its tests.
