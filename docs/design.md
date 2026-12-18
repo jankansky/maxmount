@@ -201,8 +201,8 @@ windowed regression):
   against the GNSS/NTP-disciplined Pi clock, residual 0.29 ms rms — exactly the 1 ms
   quantization (1/√12 ms), so USB jitter (0.57 ms round trip) is negligible and the asynchronous
   reads dither the step away: offset to about 10 µs and rate to about 0.5 ppm per minute.
-  *Check* whether 0x1013 can be mapped into a TPDO, and that its ticks are the ones that time
-  the PVT segments.
+  It maps into a TPDO (checked), so the clock arrives without polling. *Check* that its ticks
+  are the ones that time the PVT segments.
 - **Secondary events:** the 0xFF01 emergencies. With the buffer kept near its low threshold, the
   low flag toggles at known segment boundaries, so each emergency marks a known drive time.
   *Check* that the drive sends it at the boundary, not later in its background loop.
@@ -232,7 +232,7 @@ windowed regression):
 | TPDO1 | 0x6041 statusword, 0x2072 PVT status — on change |
 | TPDO2 | 0x6064 position, 0x60F4 following error — event timer 10–20 ms |
 | TPDO3 | 0x6062 demand position, 0x6077 torque actual (el has no 0x6078) — event timer 20 ms |
-| TPDO4 | 0x1013 drive time, if mappable |
+| TPDO4 | 0x1013 drive time (mappable; rate set by the inhibit time, e.g. 200–500 × 100 µs) |
 | 0x1800–0x1803 sub 3 | inhibit time down from el's 30 ms (300 × 100 µs) |
 
 Bus load for two axes: 50 points/s, about 150 TPDOs/s and heartbeats per axis — about 7% at
@@ -253,10 +253,21 @@ mode / 0x607A / 0x60FF; statusword with mode / position / velocity; TPDO3 and 4 
 0x60C2 = 1 ms; 0x6065/0x6066 and 0x607D exist (software limits at the full range, i.e. off);
 0x6007 = 1, 0x605A = 2, 0x605E = 2; no 0x1016, 0x1012, 0x1015, 0x6078, 0x6079 or 0x607F.
 
+**el write checks (2026-12-18, axis disabled, RAM, all restored and read back):**
+- 0x208E bit 8 clears; 0x6060 = 7 and 0x60C0 = −1 are accepted.
+- 0x2073 accepts every length tried up to 1000 without an abort, so the drive does not validate
+  it; the real capacity needs a fill test (points load only in Operation Enabled).
+- **0x1013 maps into a TPDO** (TPDO4 = 0x1013, 32 bits). With transmission type 255 the drive
+  sends it on every change, i.e. every 1 ms, and the event timer does not slow it: the inhibit
+  time (0x1803 sub 3, accepted at 0 and 10 × 100 µs) sets the rate. Over 3 s, 3001 frames
+  arrived at 0.6–1.1 ms spacing, and host minus drive time stayed within a 1.03 ms band
+  (receive jitter plus the 1 ms step). So a drive-timed 1 kHz stream is possible (also for
+  identification); for the clock model, an inhibit of 20–50 ms gives 20–50 Hz.
+
 **Order of work:**
-1. Remaining *checks* on el, which need writes or motion: clearing 0x208E bit 8, the 0x2073
-   limit, PDO remapping (0x1013 in a TPDO), life guarding and its fault, emergency timing, the
-   24-bit position behaviour.
+1. Remaining *checks* on el, which need motion or an enable: the buffer fill test, life
+   guarding and its fault, emergency timing, the 24-bit position behaviour, and that 0x1013's
+   ticks time the PVT segments.
 2. The simulated PVT drive and the `PvtStreamer` with its tests.
 3. The SocketCAN backend: NMT, SDO set-up, PDOs, emergencies, heartbeat.
 4. The clock model, first offline from recorded emergencies.
