@@ -248,7 +248,7 @@ limiter's piecewise-polynomial output to well under a count).
 |---|---|
 | Trajectory, limiter, jog, slew | unchanged (sampled at t + lead) |
 | Disable (decelerate, then off) | limiter decelerates in command time; disable once drained (≈ lead later) |
-| Quick stop | immediate and drive-side (controlword), not delayed by the lead; 0x605A = 6 holds powered; the backend then clears the buffer and re-anchors before the next enable |
+| Quick stop | immediate and drive-side (controlword), not delayed by the lead; 0x605A = 6 holds powered; the backend then clears the buffer and re-anchors before the next enable. As on every axis, the Controller turns the power stage off after 2 s of held torque (decided 2026-12-18: el is to be balanced, and nothing is in reach if it is not quite) |
 | Following-error trip | against the delayed command; the drive's own following-error protection stays primary |
 | Fault, fault reset | unchanged (statusword/controlword via PDO); emergencies decoded into `error_code` |
 | Force-off after 2 s | unchanged |

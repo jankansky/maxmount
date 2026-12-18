@@ -24,12 +24,39 @@ Controller::Controller(Fieldbus& bus, std::vector<AxisConfig> axes, ControllerCo
         throw std::invalid_argument("Controller: more axes than drives on the bus");
     }
     axes_.reserve(axes.size());
-    for (auto& a : axes) {
+    for (std::size_t i = 0; i < axes.size(); ++i) {
+        AxisConfig& a = axes[i];
         AxisRuntime rt;
         rt.limiter = MotionLimiter(a.limits);
+        rt.caps = bus.caps(i);
+        const nanos base = a.command_lead_ns > 0 ? a.command_lead_ns : cfg_.command_lead_ns;
+        rt.lead = std::max(base, rt.caps.command_lead_ns);
+        if (rt.lead - cfg_.command_lead_ns > kMaxExtraLeadNs) {
+            throw std::invalid_argument("Controller: axis '" + a.name + "' command lead is too long");
+        }
         rt.cfg = std::move(a);
         axes_.push_back(std::move(rt));
     }
+}
+
+int Controller::delay_cycles(const AxisRuntime& ax, double dt) const noexcept {
+    const nanos extra = ax.lead - cfg_.command_lead_ns;
+    if (extra <= 0 || dt <= 0.0) return 0;
+    const auto n = static_cast<long long>(std::llround(static_cast<double>(extra) / (dt * 1e9)));
+    return static_cast<int>(std::clamp(n, 0LL, static_cast<long long>(AxisRuntime::kPast - 1)));
+}
+
+void Controller::remember(AxisRuntime& ax, const LimiterOutput& o) noexcept {
+    ax.past[ax.past_i] = o;
+    ax.past_i = (ax.past_i + 1) % AxisRuntime::kPast;
+    ax.past_n = std::min(ax.past_n + 1, AxisRuntime::kPast);
+}
+
+// The command remembered `delay` cycles ago (the oldest one while fewer are remembered).
+LimiterOutput Controller::due(const AxisRuntime& ax, int delay) noexcept {
+    if (ax.past_n == 0) return {};
+    const int back = std::min(delay, ax.past_n - 1);
+    return ax.past[(ax.past_i - 1 - back + 2 * AxisRuntime::kPast) % AxisRuntime::kPast];
 }
 
 double Controller::to_axis(const AxisRuntime& ax, std::int64_t counts) noexcept {
@@ -113,7 +140,8 @@ void Controller::apply(const Command& c) noexcept {
             if (c.axis < axes_.size()) axes_[c.axis].traj.push(c.point);
             break;
         case CommandType::Excite:
-            if (c.axis < axes_.size()) {
+            // Not through a streaming drive: its points band-limit the multisine (design.md).
+            if (c.axis < axes_.size() && axes_[c.axis].caps.excitation) {
                 axes_[c.axis].excite_pending = true;  // started in cycle(), which knows dt
                 axes_[c.axis].excite_spec = c.excitation;
             }
@@ -129,7 +157,7 @@ void Controller::apply(const Command& c) noexcept {
         case CommandType::Home: {
             if (c.axis >= axes_.size()) break;
             AxisRuntime& ax = axes_[c.axis];
-            if (!ax.cfg.homing.configured) {
+            if (!ax.cfg.homing.configured || !ax.caps.homing) {
                 ax.homing_result = HomingResult::NotConfigured;
                 break;
             }
@@ -503,13 +531,15 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
 
     for (std::size_t i = 0; i < axes_.size(); ++i) {
         AxisRuntime& ax = axes_[i];
+        const int delay = delay_cycles(ax, dt);
         const Cia402Inputs& in = bus_.inputs(i);
         Cia402Outputs& out = bus_.outputs(i);
 
         const std::int64_t counts = ax.unwrap.update(in.position_actual);
         const double act = to_axis(ax, counts);
 
-        // Following-error trip. last_cmd was for (t - dt + lead), so the measured error also
+        // Following-error trip. last_cmd (the command due now, as of the last cycle; for an axis
+        // sampled further ahead, the one sent that much earlier) was for (t - dt + lead), so the measured error also
         // contains velocity x (lead + transport delay), about v x 3 ms: keep the limit well
         // above that at the highest speed. The drive's own following-error protection is the
         // primary guard; this one catches a mis-scaled or mis-signed axis.
@@ -555,6 +585,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             ax.limiter.reset(act);
             o.pos = act;
             flags |= axis_flags::Holding;
+            ax.past_n = 0;  // nothing earlier is still on its way to the drive
             // Homing waits for Operation Enabled; anything else ends it.
             const cia402::State st = ax.master.state();
             if (ax.homing != HomingState::Idle &&
@@ -576,12 +607,16 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         } else if (ax.stopping) {
             o = ax.limiter.stop(dt);
             flags |= axis_flags::Holding;
-            if (o.vel == 0.0) {  // at rest: disable operation from the next cycle
+            // At rest: disable operation from the next cycle; a streaming drive first executes
+            // the points it already holds (the commands of the last `delay` cycles).
+            ax.rest_cycles = o.vel == 0.0 ? ax.rest_cycles + 1 : 0;
+            if (ax.rest_cycles > delay) {
                 ax.stopping = false;
                 ax.enabled = false;
+                ax.rest_cycles = 0;
             }
         } else {
-            const BufferedSample s = ax.traj.sample(t_now + cfg_.command_lead_ns);
+            const BufferedSample s = ax.traj.sample(t_now + ax.lead);
             switch (s.status) {
                 case SampleStatus::Ok:
                     o = ax.limiter.track(s.s.pos, s.s.vel, dt);
@@ -620,7 +655,10 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             }
         }
         o.pos += exc;
-        ax.last_cmd = o.pos;
+        remember(ax, o);
+        const LimiterOutput now_cmd = due(ax, delay);
+        ax.last_cmd = now_cmd.pos;
+        if (!ax.stopping) ax.rest_cycles = 0;
         if (ax.enabled) ts.enabled = true;
 
         out.controlword = controlword;
@@ -628,7 +666,9 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         out.target_position = to_counts(ax, o.pos);
         out.velocity_offset = to_velocity_units(ax, o.vel);
         out.torque_offset = 0;
-        if (cfg_.probe_watch && ax.homing == HomingState::Idle) {
+        out.target_time = t_now + ax.lead;
+        out.target_velocity = o.vel * ax.cfg.counts_per_rad;
+        if (cfg_.probe_watch && ax.caps.touch_probe && ax.homing == HomingState::Idle) {
             // Off until the drive reports the probe off, then armed until it stores a position.
             namespace tp = touch_probe;
             if (!ax.probe_ready) {
@@ -649,8 +689,8 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         if (ax.homed) flags |= axis_flags::Homed;
 
         AxisTelemetry& at = ts.axes[i];
-        at.cmd_pos = o.pos;
-        at.cmd_vel = o.vel;
+        at.cmd_pos = now_cmd.pos;
+        at.cmd_vel = now_cmd.vel;
         at.act_pos = act;
         at.statusword = in.statusword;
         at.error_code = in.error_code;

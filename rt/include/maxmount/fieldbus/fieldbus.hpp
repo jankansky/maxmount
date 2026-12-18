@@ -25,6 +25,11 @@ struct Cia402Outputs {
     std::int32_t velocity_offset = 0;   // 0x60B1, drive velocity units (feedforward)
     std::int16_t torque_offset = 0;     // 0x60B2, per mille of rated torque (feedforward)
     std::uint16_t touch_probe_function = 0;  // 0x60B8 (bit 6, Technosoft: limit switches off)
+    // When target_position is due (host clock, ns) and the velocity there in counts/s (not
+    // drive units). Cyclic backends ignore both; a streaming backend (DriveCaps::streaming)
+    // builds its points from them.
+    nanos target_time = 0;
+    double target_velocity = 0.0;
 };
 
 // Drive -> master (TxPDO).
@@ -59,6 +64,18 @@ inline constexpr std::uint16_t kStored1 = 1u << 1;  // 0x60BA holds a new value
 inline constexpr std::uint16_t kStored2 = 1u << 9;  // 0x60BC holds a new value
 }  // namespace touch_probe
 
+// What a drive on this bus can do, as the Controller needs to know it. The defaults describe a
+// cyclic (CSP) drive with every feature.
+struct DriveCaps {
+    // The drive interpolates time-tagged points itself (CANopen PVT), so it is fed ahead of
+    // time: the Controller samples the axis command_lead_ns ahead instead of its usual lead.
+    bool streaming = false;
+    nanos command_lead_ns = 0;  // 0: the Controller's own lead
+    bool homing = true;         // flag and touch-probe homing (needs fast inputs and probes)
+    bool excitation = true;     // a multisine on the command (identification)
+    bool touch_probe = true;    // probe watch
+};
+
 struct FieldbusStats {
     std::uint64_t cycles = 0;
     std::uint64_t lost_frames = 0;             // no frame returned
@@ -85,6 +102,7 @@ public:
     virtual Cia402Outputs& outputs(std::size_t drive) = 0;
 
     virtual FieldbusStats stats() const = 0;
+    virtual DriveCaps caps(std::size_t /*drive*/) const { return {}; }
     virtual std::string_view name() const = 0;
 
     // Adjustment to add to the next cycle's wake-up time so the host loop stays phase-locked

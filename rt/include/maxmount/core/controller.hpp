@@ -103,7 +103,10 @@ inline constexpr std::uint8_t Homed = 1u << 7;               // the axis frame c
 }  // namespace axis_flags
 
 struct AxisTelemetry {
-    double cmd_pos = 0.0;  // rad, commanded for t + command_lead
+    // rad, commanded for t + ControllerConfig::command_lead_ns. An axis sampled further ahead
+    // (a streaming drive) reports its command from that many cycles ago, so cmd_pos - act_pos
+    // means the same on every axis.
+    double cmd_pos = 0.0;
     double cmd_vel = 0.0;  // rad/s
     double act_pos = 0.0;  // rad, actual at t
     std::uint16_t statusword = 0;
@@ -149,7 +152,9 @@ struct TelemetrySample {
 };
 
 struct ControllerConfig {
-    nanos command_lead_ns = 1'000'000;  // commanded position is for t + lead (bus/drive delay)
+    // Commanded position is for t + lead (bus/drive delay). Per axis, AxisConfig and the drive's
+    // DriveCaps can raise it (a streaming drive is fed ~100 ms ahead).
+    nanos command_lead_ns = 1'000'000;
     std::uint32_t telemetry_decimation = 1;
     // Keep touch probe 2 armed on the encoder's reference mark while an axis is not homing,
     // re-arming after each latch (commissioning: check the mark by turning an axis by hand).
@@ -169,10 +174,25 @@ public:
 
     std::size_t axis_count() const noexcept { return axes_.size(); }
     const AxisConfig& axis_config(std::size_t i) const { return axes_[i].cfg; }
+    // How far ahead of now axis i is sampled, and what its drive can do.
+    nanos axis_lead_ns(std::size_t i) const { return axes_[i].lead; }
+    const DriveCaps& axis_caps(std::size_t i) const { return axes_[i].caps; }
 
 private:
+    // The longest extra lead an axis may have over ControllerConfig::command_lead_ns.
+    static constexpr nanos kMaxExtraLeadNs = 1'000'000'000;
+
     struct AxisRuntime {
         AxisConfig cfg;
+        DriveCaps caps;
+        nanos lead = 0;  // the command is sampled at t + lead
+        // The commands of recent cycles, so the one due now (for t + the Controller's lead) can
+        // be found for an axis sampled further ahead: the following-error trip and telemetry use
+        // it. Emptied whenever the axis is not under position control.
+        static constexpr int kPast = 2048;
+        std::array<LimiterOutput, kPast> past{};
+        int past_n = 0, past_i = 0;
+        int rest_cycles = 0;  // stopping: cycles at rest so far (a streaming drive drains first)
         cia402::Master master;
         TrajectoryBuffer traj;
         MotionLimiter limiter;
@@ -180,7 +200,7 @@ private:
         bool enabled = false;
         bool stopping = false;
         bool tripped = false;  // this axis exceeded max_following_error
-        double last_cmd = 0.0;
+        double last_cmd = 0.0;  // the command due now, as of the last cycle
         Multisine excitation;
         bool excite_pending = false;
         ExcitationSpec excite_spec{};
@@ -233,6 +253,10 @@ private:
                            double dt) noexcept;
     LimiterOutput start_mark_only(AxisRuntime& ax, double act, double dt) noexcept;
     static BrakeState brake_state(const AxisRuntime& ax, const Cia402Inputs& in, double dt) noexcept;
+    // Cycles between the command for t + ax.lead and the one due now.
+    int delay_cycles(const AxisRuntime& ax, double dt) const noexcept;
+    static void remember(AxisRuntime& ax, const LimiterOutput& o) noexcept;
+    static LimiterOutput due(const AxisRuntime& ax, int delay) noexcept;
     static double to_axis(const AxisRuntime& ax, std::int64_t counts) noexcept;
     static std::int32_t to_counts(const AxisRuntime& ax, double rad) noexcept;
     static std::int32_t to_velocity_units(const AxisRuntime& ax, double rad_s) noexcept;

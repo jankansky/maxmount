@@ -7,6 +7,8 @@
 #include <limits>
 #include <string>
 
+#include "maxmount/common/time.hpp"
+
 namespace maxmount {
 
 struct AxisLimits {
@@ -114,6 +116,9 @@ struct AxisConfig {
     HomingConfig homing{};
     BrakeConfig brake{};
     CommutationCheck commutation{};
+    // How far ahead of now the command is sampled (ns); 0: the Controller's command_lead_ns. A
+    // streaming drive's own requirement (DriveCaps::command_lead_ns) raises it.
+    nanos command_lead_ns = 0;
 };
 
 // Extends the drive's 32-bit position to 64 bits across wrap-arounds.
