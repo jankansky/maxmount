@@ -162,9 +162,13 @@ before code depends on them.
   previous one. A 24-bit absolute position covers only ±8.4 M counts (el ±118°, az ±249°), less
   than either axis's travel — *check* how the firmware extends it; relative avoids the question.
   The host computes every displacement as the difference of integer absolute targets, so
-  rounding never accumulates. A lost point is detected, not silently absorbed, from the drive's
-  count of accepted points (0x2072 bits 0–6) and the demand position; the drive's own integrity
-  check proved unreliable on el (see the fill tests below) and is left off. The host also compares the
+  rounding never accumulates. A lost point is detected, not silently absorbed, by the drive's
+  integrity check plus the host comparing the drive's counter (0x2072 bits 0–6) and demand
+  position (0x6062) with its own.
+- **Integrity counter rule (TML help, PVTP / SETPVT / PVTSTS):** a point is accepted only if its
+  counter **equals** the drive's internal counter, which starts at 0 after power-up, is
+  incremented on every accepted point, can be set with 0x2074 bit 13 + bits 0–6, and is reported
+  in 0x2072 bits 0–6. So the next point carries the value 0x2072 reports, not that value + 1. The host also compares the
   drive's demand position (0x6062) with its own running target.
 - **Buffer:** length 0x2073 (default 7; write-only, so the maximum needs a write test), low threshold in 0x2074 bits 8–11.
   0x2072 reports empty / low / full / integrity error and the current counter, and every change
@@ -227,7 +231,7 @@ windowed regression):
 | current limit | lowered for first tests through the drive's RAM (SATP/SATS) by the Python tools |
 | 0x208E | bit 8 = 0 |
 | 0x6060, 0x60C0 | 7, −1 |
-| 0x2073, 0x2074 | buffer length (15 verified); then clear, then low threshold, as separate writes, each with bit 14 = 1 (integrity check off) |
+| 0x2073, 0x2074 | buffer length (15 verified); then clear, set counter, low threshold as separate writes, integrity check on (bit 14 = 0) |
 | RPDO1 | 0x6040 controlword |
 | RPDO2 | 0x60C1 sub 1 + sub 2: the point |
 | TPDO1 | 0x6041 statusword, 0x2072 PVT status — on change |
@@ -273,24 +277,32 @@ never set — zero-motion points, three runs, all restored):**
   15th; points sent while full are refused, each with an 0xFF01 emergency. Lengths above 15 were
   not tried (the drive accepts any 0x2073 value, and a length beyond its RAM could overwrite
   other data while enabled).
-- **0x2072 bits 0–6 count the points the drive accepted** (they kept counting across a length
-  change: 0x8007 after re-sizing, then 8, 9, …), so the host can detect a lost point by
-  comparing that count with its own — without the integrity check.
-- **The integrity check is not usable as documented:** it accepted counters 1–7 once after
-  power-up, but after the first refused or repeated point every counter tried (1, and 2–39 in a
-  sweep) was refused, also after a 0x2074 "set counter" write (which changes the reported value
-  only). The backend therefore runs with the check off (0x2074 bit 14 = 1 in every write to it)
-  and uses the accepted-point count plus the demand position (0x6062).
+- **0x2072 bits 0–6 are the drive's integrity counter,** incremented on every accepted point
+  (they kept counting across a length change: 0x8007 after re-sizing, then 8, 9, …).
+- **The integrity errors were the test scripts' mistake.** They sent the reported counter + 1;
+  the rule is "equal". The only fill that worked fits a further detail: the SDO write to
+  0x60C1 **sub 1** appears to be what loads a point, using whatever sub 2 then holds. So the
+  first point went in with the stale sub 2 (counter 0, matching the drive), and each later one
+  carried the previous point's counter, again matching. Every later failure fits the same
+  explanation (stale sub 2 ≠ the drive's counter). *Check:* write sub 2 then sub 1 (or send both
+  in one RPDO) with counter = 0x2072 bits 0–6; the backend uses the RPDO, which is atomic.
 - **0x2074 operations go in separate writes** (clear, then threshold); a combined write acted on
   the clear only.
 - **The low flag (bit 14) never set** with a threshold of 2 and 1–2 points buffered while
-  inactive, and no emergency came from empty → not empty. Whether low and its emergency work
-  while interpolating is *checked* in the first PVT motion test; the design does not depend on
-  it (the 0x1013 TPDO times the clock; the host tracks the buffer from its own sends and the
-  accepted count).
+  inactive. That is as documented: low is evaluated as points are taken for execution ("set by
+  default when the last PVT point is read and starts to be executed"), and the status message
+  is sent only when empty, low, full, integrity error or "PT point received" (bit 10) goes 0 → 1,
+  not on empty → not empty. To be seen in the first PVT motion test; the design does not depend
+  on it.
+- **Also from the help:** PVT positions are limited to 24 bits in either mode ("values outside
+  this range are truncated causing unpredictable results"), which confirms relative mode; the
+  segment time is 1–511; at least one point must be buffered before interpolation starts; each
+  buffer entry is 9 words (PVTBUFBEGIN / PVTBUFLEN set the RAM area, default 7 points = 63
+  words), so the capacity is a RAM-layout question, not just 0x2073.
 
 **Order of work:**
-1. Remaining *checks* on el, which need motion or an enable: life guarding and its fault, the
+1. Remaining *checks* on el, which need motion or an enable: the integrity counter with
+   counter = drive counter (SDO sub 2 then sub 1, and RPDO), life guarding and its fault, the
    low flag and emergencies while interpolating, the 24-bit position behaviour, and that
    0x1013's ticks time the PVT segments.
 2. The simulated PVT drive and the `PvtStreamer` with its tests.
