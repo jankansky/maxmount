@@ -1,6 +1,7 @@
 # maxmount
 
-An open-source observatory control system for EtherCAT-driven alt-az telescope mounts. It is
+An open-source observatory control system for EtherCAT-driven alt-az telescope mounts (a CANopen
+backend for CAN drives is designed). It is
 built for high-rate tracking of LEO satellites, aircraft and near-Earth objects, as well as stars,
 planets and deep-sky targets.
 
@@ -9,11 +10,22 @@ A browser GUI runs the whole system over the local network.
 
 > **Status:**
 > - **On hardware:** the SOEM EtherCAT backend brings the reference mount's Technosoft iPOS4808
->   BX-CAT drives to OP at 1 kHz with distributed clocks, in monitor mode. Both drives are set up
->   from the Pi over RS-232, without EasyMotion Studio. Powered motion waits for the axes to be
->   commissioned
->   ([`hardware/commissioning.md`](hardware/commissioning.md)). On the bench the ZWO ASI533MM Pro,
->   the ZWO EFW and a colour GigE widefield camera run on the real hardware.
+>   BX-CAT drives to OP at 1 kHz with distributed clocks. Both drives are set up from the Pi over
+>   RS-232, without EasyMotion Studio. Commissioning
+>   ([`hardware/commissioning.md`](hardware/commissioning.md)), with a dummy payload in place of
+>   the C8:
+>   - **az** (BX-CAT, EtherCAT) is powered and moving: motor start, sin/cos encoder, frequency
+>     response at rest and while moving, and a redesigned controller with a plan for the C8.
+>   - **el** is back on its original iPOS4808 **MY-CAN-STO**, run over CANopen from the Pi
+>     through a USB CAN adapter. Tuned to an 8 Hz position loop, it tracks at sidereal rate to
+>     about 0.4″ rms and moves at up to 2 °/s with 11″ rms and 0.3–0.5 s settling. The drive's
+>     own PVT interpolation, streamed from the Pi, works on el (integrity counter, timing by the
+>     drive clock, node guarding, a quick stop that keeps holding).
+>   - The **CANopen backend** that streams PVT points to such drives is designed
+>     ([`docs/design.md`](docs/design.md)) but not yet written; the EtherCAT backend stays.
+>
+>   On the bench the ZWO ASI533MM Pro, the ZWO EFW and a colour GigE widefield camera run on the
+>   real hardware.
 > - **In the simulator:** everything else runs end to end today: a simulated mount with
 >   realistic axis dynamics and simulated cameras. All the screenshots below are from it.
 
@@ -28,7 +40,12 @@ A browser GUI runs the whole system over the local network.
   azimuth cable-wrap accounting, and a following-error trip. Drive faults are decoded,
   including the Technosoft Motion Error Register.
 - **EtherCAT through SOEM**, configured from drive descriptor files: PDO mapping, startup SDOs
-  and diagnostics. Distributed clocks, and a monitor mode that never enables the drives.
+  and diagnostics. Distributed clocks, and a monitor mode that never enables the drives. A drive
+  that drops out of OP is brought back.
+- **CANopen (designed, not yet built):** a SocketCAN backend for CAN drives such as the iPOS
+  MY-CAN-STO. The Pi streams time-tagged PVT points that the drive interpolates itself, timed by
+  the drive's clock, so a USB CAN adapter and a 100–200 Hz loop are enough. The backend is
+  chosen per system (EtherCAT, CANopen or simulator).
 - **Zenoh bridge:** accepts trajectories and commands, and publishes 50 Hz telemetry plus
   every-cycle raw telemetry.
 - **Homing:** to a flag (with the touch probe or polled), or, for an axis with only an encoder
@@ -36,7 +53,9 @@ A browser GUI runs the whole system over the local network.
   Homed positions are kept in the state directory.
 - **Holding brake:** released and applied by the drive (Switch On / power stage off), with a
   manual release for encoder work; STOP brings the axes to rest and applies the brakes before
-  the power stages turn off.
+  the power stages turn off. A stop always ends with the power stage off.
+- **Motor start checks:** the drive's commutation search (`axes[].commutation`) is checked, and
+  inverted axes report speed and torque in the axis's own direction.
 - **Uncommissioned axes:** without `counts_per_rev` an axis reads raw counts; it cannot be
   enabled, and the GUI shows no sky position from it.
 - **Simulator:** each axis can have a rigid inertia plus mechanical modes, or a two-mass belt
@@ -124,7 +143,12 @@ drive's RS-232 port and verified against what the drive reads back.
   `tools/tml_serial_read.py`) and a setup-table writer with verification and limits
   (`tools/tml_eeprom_write.py`), using Technosoft's binary serial protocol.
 - **Setup builder:** `hardware/easymotion/build_bxcat_setup.py` builds an iPOS BX-CAT setup table
-  (motor, encoders, start method, brake, protections), here from an archived CAN setup.
+  (motor, encoders, start method, brake, protections), here from an archived CAN setup;
+  `tools/setup_table_edit.py` builds a changed table (gains, BiQuad filters) offline.
+- **Faster link:** `--fast` switches the RS-232 link from 9600 to 115200 baud for the session.
+- **Diagnostics:** logging of the drive's motor-start search (`tools/search_log.py`) with a fit
+  of inertia and friction to its swings (`tools/search_swing_fit.py`), and sin/cos encoder level
+  logging and plots (`tools/sincos_log.py`, `tools/sincos_plot.py`).
 - See [`hardware/commissioning.md`](hardware/commissioning.md).
 
 ### Drive tuning
@@ -135,6 +159,11 @@ drive's RS-232 port and verified against what the drive reads back.
   designs gains and filters for the highest bandwidth that meets phase margin, gain margin,
   peak sensitivity and torque-noise limits. In the simulator a design can be loaded and
   measured again: the measurement matches the prediction.
+- **Measuring while moving:** frequency response can be taken during a slow move, which keeps
+  the axis out of its friction band; the simulator models friction too.
+- **The iPOS controller as it really is:** the drive's gain registers convert to SI units and
+  back, including the position-loop integral and speed feedforward. `tools/plot_ident.py` plots
+  a measurement.
 
 ## The GUI
 
@@ -390,7 +419,8 @@ A custom alt-az mount:
 - **Azimuth:** an Aerotech ADRT150-115 direct-drive rotary stage.
 - **Elevation:** a Teknic Hudson motor driving a Bell-Everman ServoBelt 5:1 stage, with a
   Renishaw RGH41 tape encoder on the load.
-- **Drives:** two Technosoft iPOS4808 BX-CAT, on a 48 V bus.
+- **Drives:** Technosoft iPOS4808, on a 48 V bus: BX-CAT (EtherCAT) on az; el currently on its
+  original MY-CAN-STO (CANopen, through an Innomaker USB2CAN adapter on the Pi).
 - **Computer:** a Raspberry Pi 4 with a u-blox GPS.
 - **Telescope and cameras:** a Celestron C8 with a Starizona SCT Corrector IV (0.63×); a ZWO
   ASI533MM Pro with a ZWO EFW 8 × 1.25″ (filters and a Star Analyser 200 grating); a GigE widefield

@@ -177,10 +177,10 @@ before code depends on them.
   drive quick-stops by itself (0x2072 bit 11); a last point with velocity 0 holds position.
 
 **Host side (`mount-rt`):**
-- **Interface change:** `Fieldbus` today is cyclic (`outputs()` every cycle). Add a second kind,
-  a point-streaming backend, with `capabilities()` telling the `Controller` which one it has.
-  Per axis, a `PvtStreamer` takes points from the existing `TrajectoryBuffer` (fed by
-  `mount-svc` at 20–50 Hz, already buffered 0.5–2 s ahead) instead of sampling it at "now".
+- **Interface change:** see *Integration with the Controller* below (2026-12-18). It
+  supersedes the first sketch, in which a `PvtStreamer` read the `TrajectoryBuffer` itself: the
+  `Controller` keeps producing one limited command per cycle, sampled a per-axis lead ahead,
+  and the CAN backend turns that stream into PVT points.
 - **Fixed grid in drive time:** segments of T = 10 or 20 ms (whole samples), so the drive's
   timeline is regular. The k-th point ends at drive time t₀ + kT; the clock model (below) maps
   that to UTC, the Hermite spline is sampled there (position and velocity), the limiter clamps
@@ -196,6 +196,122 @@ before code depends on them.
 - **Identification** stays outside the point stream: multisine excitation through PVT is band-
   limited by T. On CAN it uses the drive's data logger (being decoded) or 1 kHz TPDO streaming,
   driven by the Python tools.
+
+**Integration with the Controller (mixed EtherCAT + CAN; design, 2026-12-18).** Reviewed
+against `rt/src/core/controller.cpp`. Goal: az on EtherCAT (CSP, 1 kHz) and el on CAN (PVT) in
+one `mount-rt`, all-CAN and all-EtherCAT as special cases, and the simulator beside either.
+
+*How the Controller works today.* One `cycle()` per bus period: `receive()`; drain commands;
+per axis: unwrap the position, the following-error trip, the CiA 402 state machine
+(`cia402::Master`, controlword every cycle), force-off after 2 s of unwanted torque, commutation
+checks, brake state, then one command source — hold (glued to the actual position), brake hold,
+homing, stopping (limiter decelerates, then disable), or the trajectory sampled at
+`t_now + command_lead` and passed through the `MotionLimiter`; excitation added; outputs
+(controlword, mode 8, target, velocity offset, probe bits); telemetry; `send()`.
+
+*The key choice: a per-axis command lead.* A CAN axis is sampled `lead = L + T` ahead
+(≈ 100 ms: 60–100 ms of drive buffer plus one 20 ms segment) instead of 1 ms. Everything that
+produces the command — limiter, trajectory, stopping, holding — then works unchanged: its
+output is still "where the axis should be at time τ = t_now + lead". The backend keeps the last
+few (τ, pos, vel) samples per streaming axis and, whenever the next grid point's time (drive
+time t₀ + kT, mapped to the Pi's clock by the clock model) is covered, evaluates the cubic
+Hermite between the bracketing samples and sends that point. Points therefore leave about L
+before they execute, with no separate streamer reading the `TrajectoryBuffer`, and one code
+path serves both kinds of axis. In an all-CAN system the loop can run at 100–200 Hz with the
+same code (the samples are then 5–10 ms apart; the Hermite through them is still exact for the
+limiter's piecewise-polynomial output to well under a count).
+
+*Changes in the Controller (small):*
+- `AxisConfig.command_lead_ns` (per axis; default from `realtime.command_lead_us`), and the
+  backend reports the lead it needs (`Fieldbus::command_lead_ns(drive)`), which wins.
+- **A per-axis command delay line** (ring of the last `lead / dt` commands): the
+  following-error trip compares the actual position with the command *due now*, not the one
+  for t + lead (otherwise v × 100 ms ≈ 0.2° at 2 °/s would trip it); telemetry `cmd_pos`
+  /`cmd_vel` also report the command due now, so `mount-svc`, the GUI's error display and
+  `tracker.py` keep their meaning. The lead command is added to telemetry as `cmd_lead_pos`.
+- **Stopping waits for the stream to drain:** "at rest → disable" becomes "limiter at rest and
+  `lead` elapsed since" (the drive is still executing buffered points until then).
+- **Outputs carry the time:** `Cia402Outputs` gains `target_time` (ns, the τ the target is for)
+  and `target_velocity` (counts/s, not drive units); cyclic backends ignore both. The
+  `Controller` keeps writing mode 8; a streaming backend maps it to mode 7 / −1 itself and adds
+  controlword bit 6 (relative) and bit 4 (start interpolation, set by the backend only once
+  the first points are buffered, cleared when the axis leaves Operation Enabled).
+- **Per-drive input freshness:** `Cia402Inputs.rx_time` (ns of the newest frame). CAN inputs
+  arrive every 2–10 ms, so a CAN axis's checks must not assume a new sample every cycle; a
+  stale CAN axis (> 3 TPDO periods) is treated like a lost EtherCAT frame.
+- **Capabilities per drive** (`Fieldbus::caps(drive)`): `streaming`, `touch_probe`,
+  `excitation_max_hz`, `brake`. The `Controller` refuses what an axis cannot do instead of
+  doing it badly.
+
+*What each feature does on a streaming (CAN) axis:*
+| Feature | On a CAN/PVT axis |
+|---|---|
+| Trajectory, limiter, jog, slew | unchanged (sampled at t + lead) |
+| Disable (decelerate, then off) | limiter decelerates in command time; disable once drained (≈ lead later) |
+| Quick stop | immediate and drive-side (controlword), not delayed by the lead; 0x605A = 6 holds powered; the backend then clears the buffer and re-anchors before the next enable |
+| Following-error trip | against the delayed command; the drive's own following-error protection stays primary |
+| Fault, fault reset | unchanged (statusword/controlword via PDO); emergencies decoded into `error_code` |
+| Force-off after 2 s | unchanged |
+| Homing | refused at first (`NotConfigured`): el has no reference mark; az homes on EtherCAT. Later possible with the touch probe (latched drive-side, exact) at slow speeds |
+| Excitation (identification) | refused at first. Not a PVT limit as such: each point carries its own segment time (1–511 samples), so the backend could switch to 1–2 ms points while exciting (≈ 50–125 Hz usable, 7–13 % bus load, a deeper buffer against USB stalls). The harder part is the response at 1 kHz with exact timing: TPDOs carry Pi-side (USB-jittered) timestamps, so the drive's data logger is the clean source (its set-up still to be decoded from an EasyMotion capture). Until then identification on CAN stays with the Python tools |
+| Brake | unchanged logic; el has none |
+| Commutation checks | search watch unchanged. The runaway check differences positions twice over 10 ms windows; with USB-jittered CAN timestamps that is noise (1 ms at 1 °/s ≈ 20 °/s² of false acceleration). Later: torque and velocity (0x6077, 0x606C) in one TPDO with the drive clock, over 30–50 ms windows (slower, ≈ 50–100 ms). Off for now (el: not configured) |
+| Probe watch | off on CAN axes |
+| Telemetry | as today, plus `buffered` = drive buffer points, PVT status (0x2072), clock offset and its uncertainty |
+
+*The bus side:*
+- **`MultiFieldbus`** generalises `HybridFieldbus`: N member buses (soem, canopen, sim), each
+  axis mapped to (bus, drive). `receive()` / `send()` call every member; freshness is per
+  drive; `cycle_correction_ns()` comes from the one bus with distributed clocks (EtherCAT if
+  present); `stats()` aggregates, with per-bus counters in telemetry (EtherCAT lost frames and
+  working counter; CAN rx overruns, tx retries, emergencies, guard misses). SDOs route per drive.
+  `HybridFieldbus` becomes the two-member case.
+- **`CanopenFieldbus` (SocketCAN):** an RT socket filtered to the PDO, emergency, guard and NMT
+  ids, used non-blocking from `receive()` (drain everything queued, never wait) and `send()`
+  (controlword RPDO on change and at 10 Hz; due PVT points; guard RTR every 50 ms; ENOBUFS →
+  retry next cycle, counted); a second socket for SDOs from the non-RT thread (start-up table,
+  fault diagnosis, buffer clear and counter set on re-anchor, queued from RT and executed
+  there). `start()`: NMT pre-operational, the start-up SDO table (PDO maps, mode 7, buffer,
+  0x605A = 6, 0x6007, guarding), NMT operational. `supervise()`: guard state, drive
+  power-cycle detection (a boot-up message or the RAM settings gone → re-run the table, and
+  the gains too, see below).
+- **Loop timing in a mixed system:** one 1 kHz loop, phase-locked to EtherCAT's DC as today;
+  the CAN work per cycle is a few non-blocking syscalls (µs). The acceptance test gains a CAN
+  axis: jitter and lost frames must stay as specified.
+- **Relative anchoring:** at interpolation start the backend reads the demand position
+  (0x6062, in a TPDO) and sends deltas from it; it tracks the absolute position it has sent,
+  so rounding never accumulates, and checks it against 0x6062 continuously.
+- **Clock coherence between axes:** az is timed by DC (locked to the Pi's clock), el by its
+  drive crystal through the clock model. At 2 °/s 1 ms of skew is 7″, so the clock model must
+  hold el's segment times to ≲ 0.2 ms of the Pi's clock; its uncertainty is gated like the Pi's
+  own clock error.
+
+*Configuration:* buses become a list; axes name their bus.
+```yaml
+fieldbus:
+  - {name: ecat, backend: soem, interface: eth0, cycle_us: 1000}
+  - {name: can, backend: canopen, interface: can0, bitrate: 1000000, segment_ms: 20, buffer_ms: 80}
+axes:
+  - {name: az, bus: ecat, drive: technosoft_ipos4808_bx_cat, bus_position: 0, ...}
+  - {name: el, bus: can, drive: technosoft_ipos4808_my_can_sto, node: 2, ...}
+```
+The old single-map form stays valid (one bus). A CANopen drive descriptor
+(`config/drives/technosoft_ipos4808_my_can_sto.yaml`) holds the PDO maps, the start-up table and
+the PVT parameters; the loader refuses an EtherCAT descriptor on a CAN bus and vice versa.
+
+*Gains on CAN drives:* mount-rt does not write gains. el's 8 Hz set must be stored in the
+drive's EEPROM (RS-232 tool) before el is run by `mount-rt`; `start()` checks a configured
+signature (e.g. KPP/KIP/KDP read by SDO through the drive-memory objects if the MY-CAN-STO
+supports them, else 0x6081-style sentinels) and refuses to enable an axis whose gains differ.
+
+*Simulator:* `SimFieldbus` gains streaming drives: a PVT buffer with the integrity counter,
+low/empty flags and starvation quick stop, a drive clock with configurable ppm offset and
+1 ms tick, and the cubic interpolation feeding the existing plant model. A `sim-altaz` variant
+with el streaming tests the whole path on the Mac.
+
+*First version (scope):* trajectory/jog/slew, disable, quick stop, fault and reset, life
+guarding, telemetry, mixed buses, the simulator. Not yet: homing, excitation and runaway
+checks on streaming axes.
 
 **Time: the drive clock model.** The drive counts segments on its own crystal (ppm-level, up to
 ms over a pass, 3.6″ per ms at 1 °/s), and CAN has no distributed clocks. `mount-rt` fits drive
@@ -360,10 +476,12 @@ buffer. Results:
 **Order of work:**
 1. Remaining *checks* on el: communication loss with 0x6007 = 3 and 0x605A = 6 (powered hold),
    and a repeat imbalance sweep after rebalancing.
-2. The simulated PVT drive and the `PvtStreamer` with its tests.
-3. The SocketCAN backend: NMT, SDO set-up, PDOs, emergencies, heartbeat.
-4. The clock model, first offline from recorded emergencies.
-5. Bench runs on el; az once it is on CAN.
+2. Controller changes (per-axis lead, delay line, drain-before-disable, time-tagged outputs,
+   capabilities) and `MultiFieldbus`, with tests; nothing changes for existing systems.
+3. The simulated PVT drive, the grid/Hermite point generator and the clock model, with tests;
+   a `sim-altaz` system with el streaming.
+4. The SocketCAN backend: start-up table, PDOs, emergencies, guarding, re-anchoring.
+5. Bench runs: az on EtherCAT and el on CAN, as wired; then the acceptance test.
 
 ## Targets and tracking
 
