@@ -145,13 +145,16 @@ The iPOS4808 MY-CAN-STO drives (el now, az after its swap from the BX-CAT) have 
 firmware F514K offers profile position, profile velocity, homing and interpolated position
 (0x6502 = 0x001F0065). `mount-rt` therefore gets a second motion path in which the drive
 interpolates, and `mount-rt` streams points ahead of time instead of a set-point every cycle.
-Nothing here is built yet. The objects are from Technosoft's iPOS CoE manual (P091.064,
+**The EtherCAT path stays:** the SOEM CSP backend and the BX-CAT descriptors remain supported and
+tested, `fieldbus.backend` (`soem`, `canopen`, `sim`) selects the bus per system, and the
+`Controller` drives cyclic and point-streamed axes side by side, so a mixed mount (one axis on
+each bus) is possible. Nothing here is built yet. The objects are from Technosoft's iPOS CoE manual (P091.064,
 chapter 8), which the CANopen firmware shares; the items marked *check* are verified on el
 before code depends on them.
 
 **Drive side (Technosoft interpolated position, mode 7, sub-mode PVT):**
-- **Mode:** 0x6060 = 7, 0x60C0 = −1 (PVT, cubic). Legacy PT/PVT needs 0x208E bit 8 = 0 (the
-  template default is 1) — *check* el's value.
+- **Mode:** 0x6060 = 7, 0x60C0 = −1 (PVT, cubic). Legacy PT/PVT needs 0x208E bit 8 = 0; el
+  reads 0x0100, so the start-up set clears it (a RAM write).
 - **Point format (0x60C1 sub 1 + 2, 64 bits, one RxPDO):** position 24-bit, velocity 24-bit
   fixed 16.8 in counts per slow-loop sample, segment time 9-bit in samples (≤ 511 ms), a 7-bit
   integrity counter. The drive interpolates a cubic per segment on its 1 ms slow loop.
@@ -162,7 +165,7 @@ before code depends on them.
   rounding never accumulates, and the integrity counter (drive-checked, 0x2074 bit 14 = 0) means
   a lost point is detected rather than silently shifting the axis. The host also compares the
   drive's demand position (0x6062) with its own running target.
-- **Buffer:** length 0x2073 (default 7, *check* the maximum), low threshold in 0x2074 bits 8–11.
+- **Buffer:** length 0x2073 (default 7; write-only, so the maximum needs a write test), low threshold in 0x2074 bits 8–11.
   0x2072 reports empty / low / full / integrity error and the current counter, and every change
   of it sends an emergency message (code 0xFF01, 0x2072 in bytes 3–4).
 - **Starvation is safe by design:** if the buffer empties with a non-zero last velocity, the
@@ -188,11 +191,19 @@ before code depends on them.
   limited by T. On CAN it uses the drive's data logger (being decoded) or 1 kHz TPDO streaming,
   driven by the Python tools.
 
-**Time: the drive clock model.** The drive counts segments on its own crystal (tens of ppm, up
-to tens of ms over a pass, 3.6″ per ms at 1 °/s), and CAN has no distributed clocks. `mount-rt`
-fits drive time against the PPS-disciplined system clock continuously (offset and rate, a
-Kalman or windowed regression):
-- **Primary events:** the 0xFF01 emergencies. With the buffer kept near its low threshold, the
+**Time: the drive clock model.** The drive counts segments on its own crystal (ppm-level, up to
+ms over a pass, 3.6″ per ms at 1 °/s), and CAN has no distributed clocks. `mount-rt` fits drive
+time against the PPS-disciplined system clock continuously (offset and rate, a Kalman or
+windowed regression):
+- **Primary: the drive's clock itself.** 0x1013 (high-resolution timestamp) is a free-running
+  counter in µs with 1 ms steps (the slow loop), wrapping every 71.6 min. Read by SDO at 20 Hz
+  for 60 s on el (2026-12-18), with the request/reply midpoint as host time: rate −3.7 ppm
+  against the GNSS/NTP-disciplined Pi clock, residual 0.29 ms rms — exactly the 1 ms
+  quantization (1/√12 ms), so USB jitter (0.57 ms round trip) is negligible and the asynchronous
+  reads dither the step away: offset to about 10 µs and rate to about 0.5 ppm per minute.
+  *Check* whether 0x1013 can be mapped into a TPDO, and that its ticks are the ones that time
+  the PVT segments.
+- **Secondary events:** the 0xFF01 emergencies. With the buffer kept near its low threshold, the
   low flag toggles at known segment boundaries, so each emergency marks a known drive time.
   *Check* that the drive sends it at the boundary, not later in its background loop.
 - **Secondary:** the demand position (0x6062) in a TPDO, inverted through the known cubic
@@ -207,8 +218,8 @@ Kalman or windowed regression):
 
 | Object | Setting |
 |---|---|
-| 0x1017 | producer heartbeat 100 ms |
-| 0x1016 sub 1 | consume the Pi's heartbeat (Pi node id), 250 ms; loss → fault reaction (0x6007) — *check* support |
+| 0x1017 | producer heartbeat 100 ms (the Pi watches the drive) |
+| 0x100C, 0x100D | node guarding / life guarding, e.g. 100 ms × 3: the drive watches the Pi (el has no heartbeat consumer, 0x1016); loss → 0x6007 = 1 (fault) — *check* the reaction on el |
 | 0x6085, 0x605A | quick-stop deceleration (per axis), option 2 |
 | 0x6065, 0x6066 | following-error window (0.5° during commissioning) and time |
 | 0x607D sub 1/2 | software limits for the session (el's tape blank, az's cable wrap) |
@@ -220,7 +231,9 @@ Kalman or windowed regression):
 | RPDO2 | 0x60C1 sub 1 + sub 2: the point |
 | TPDO1 | 0x6041 statusword, 0x2072 PVT status — on change |
 | TPDO2 | 0x6064 position, 0x60F4 following error — event timer 10–20 ms |
-| TPDO3 | 0x6062 demand position, current (*check* object) — event timer 20 ms |
+| TPDO3 | 0x6062 demand position, 0x6077 torque actual (el has no 0x6078) — event timer 20 ms |
+| TPDO4 | 0x1013 drive time, if mappable |
+| 0x1800–0x1803 sub 3 | inhibit time down from el's 30 ms (300 × 100 µs) |
 
 Bus load for two axes: 50 points/s, about 150 TPDOs/s and heartbeats per axis — about 7% at
 1 Mbit/s, leaving room for SDO service traffic.
@@ -235,9 +248,15 @@ jitter, integrity checks, and starvation behaviour. The same tests run against e
 a recorded sidereal track and a satellite-like profile, compared with the commanded UTC
 trajectory through the clock model.
 
+**el survey (2026-12-18, read-only SDO):** 4 RPDOs and 4 TPDOs (default maps: controlword with
+mode / 0x607A / 0x60FF; statusword with mode / position / velocity; TPDO3 and 4 disabled);
+0x60C2 = 1 ms; 0x6065/0x6066 and 0x607D exist (software limits at the full range, i.e. off);
+0x6007 = 1, 0x605A = 2, 0x605E = 2; no 0x1016, 0x1012, 0x1015, 0x6078, 0x6079 or 0x607F.
+
 **Order of work:**
-1. *Checks* on el, read-only where possible: 0x208E, 0x2073 limit, PDO counts, heartbeat
-   consumer, emergency timing, 24-bit position behaviour, a current object for TPDO3.
+1. Remaining *checks* on el, which need writes or motion: clearing 0x208E bit 8, the 0x2073
+   limit, PDO remapping (0x1013 in a TPDO), life guarding and its fault, emergency timing, the
+   24-bit position behaviour.
 2. The simulated PVT drive and the `PvtStreamer` with its tests.
 3. The SocketCAN backend: NMT, SDO set-up, PDOs, emergencies, heartbeat.
 4. The clock model, first offline from recorded emergencies.
