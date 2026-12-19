@@ -1207,8 +1207,55 @@ rehearsal passed; `monitor` clean; `moves` from −2.11°: following error (0x60
 friction 0.93 A and imbalance −0.69 A (−0.71 A near −4.5° before). After removing trends
 over 0.6°, the current pattern (0.10–0.12 A rms, peaks 0.5–0.7 A) **repeats between up and down
 with the same sign** (correlation +0.88): a position-dependent torque, not a drag. Its strongest
-period is **0.37°** (then 0.68°). One session only: repeat with `--compare` before building a
-table. el's direction (`invert:`) is still to check by eye.
+period is **0.37°** (then 0.68°). el's direction (`invert:`) is still to check by eye.
+
+**Repeatability, same day** (drive logger through mount-rt at 1 kHz ÷ 5 or ÷ 25: APOS, IQ,
+IQREF, POSERR; −6.5° to −2.0°, 900″/s and 180″/s, up and down, twice each; then the sweep
+again with `--compare`):
+- **Within a series it repeats closely:** records minutes apart correlate +0.92 to +0.98, up vs
+  down included (the same sign: a torque set by position, not a drag). The position error's
+  pattern does not repeat (0.15–0.4″ rms, mostly noise).
+- **Between series it repeats only in part:** +0.4 to +0.8. The second sweep against the first
+  over the 19°: +0.77 up, +0.75 down. Used as a table, the first would cut the second's
+  pattern from 0.167 to 0.107 A rms (35 %).
+- **The largest features are where el has rested.** Pattern rms in 0.5° bins:
+  - −2.0° (where el was parked most of the day): 0.37 A in the first sweep, 0.50 A in the
+    second;
+  - −6.5° (where the logged passes stopped and disabled el, between the sweeps): a new 0.28 A
+    feature;
+  - away from rest positions: 0.03–0.07 A, correlating only +0.4 to +0.7 between sweeps.
+
+  The sweep ends (±9.5°) are larger too, but they include the turn-around. So most of the
+  "position-dependent" torque looks like a rest mark: something that builds up where el sits,
+  such as lubricant squeezed out of a contact or the belt taking a set. A fixed table would
+  not track it. **To confirm:** park el at a fresh angle (e.g. +5°) for a set time, then sweep
+  through it.
+- Mount-rt's position and the drive's APOS differ by 0.064° (mount-rt −2.4099° vs APOS
+  −2.3463°): shift one to compare the logger with telemetry.
+- **Disabling el away from horizontal can let it slide.** Disabled at −6.5°, el slid 1.38° in
+  under 1 s once, and another time 0.26°, then on to about 1.5° in the next minute. Two other
+  times it slid 0.10°. At −2.0° it slid ≤ 0.03°. The imbalance (−0.69 A) is close to the
+  friction (0.93 A), so stiction decides. Disable only near −2°, and rebalance.
+
+## Next bench session: az and el together (bench-mixed), az braked
+
+`config/systems/bench-mixed/system.yaml`: az on the BX-CAT over EtherCAT (eth0), el on the
+MY-CAN-STO over CAN (can0), one mount-rt. az stays **disabled with its brake on**: the steps
+below never enable it (enabling releases the brake, so az's own steps come later, each with a
+go-ahead). `tools/bench_el_can.py` with `--system config/systems/bench-mixed/system.yaml`:
+
+| # | Step | Drive | Pass when |
+|---|---|---|---|
+| 1 | `preflight` | reads only | the EtherCAT link has carrier; can0 as before |
+| 2 | `monitor --yes` (**go-ahead**) | start-up tables to RAM on both drives; never enabled | az at OP with distributed clocks, el operational; no lost frames, no alarms; az brake engaged (0x2102) |
+| 3 | `SYS=… tools/mm start`, level el with a bubble level, then `zero --yes` (or Drives → Reference → Set position here) | none (mount-rt only) | el reads 0.000° |
+| 4 | `moves --yes` (**go-ahead**) | enables el only | as on bench-el-can, with EtherCAT cycling: no lost frames or overruns |
+
+**el's zero** is a manual reference (mount-rt's SetPosition): el has no reference mark. It
+lasts until mount-rt restarts or the drive restarts (then mount-rt drops it and el reports not
+homed). The phasing search at the first enable moves el, but the encoder counts it, so a zero
+latched before then stays right. The pointing model refines the zero later; a bubble level
+puts it within a few arcminutes.
 
 ## After commissioning, in maxmount
 

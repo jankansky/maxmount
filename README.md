@@ -21,8 +21,10 @@ A browser GUI runs the whole system over the local network.
 >     about 0.4″ rms and moves at up to 2 °/s with 11″ rms and 0.3–0.5 s settling. The drive's
 >     own PVT interpolation, streamed from the Pi, works on el (integrity counter, timing by the
 >     drive clock, node guarding, a quick stop that keeps holding).
->   - The **CANopen backend** that streams PVT points to such drives is designed
->     ([`docs/design.md`](docs/design.md)) but not yet written; the EtherCAT backend stays.
+>   - mount-rt's **CANopen backend** streams PVT points to el over SocketCAN, alone or next to
+>     EtherCAT axes in one mount-rt. On el (2026-12-19) it tracks 0.16–0.2″ rms at 15″/s and
+>     0.25″ rms at 180″/s across ±9.5°. The drive's own data logger runs through it while el
+>     moves. The EtherCAT backend stays.
 >
 >   On the bench the ZWO ASI533MM Pro, the ZWO EFW and a colour GigE widefield camera run on the
 >   real hardware.

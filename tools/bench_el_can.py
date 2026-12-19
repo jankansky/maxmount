@@ -135,9 +135,18 @@ def listen(iface: str, seconds: float) -> dict[int, int]:
 
 
 def cmd_preflight(a) -> int:
-    doc, el = load_system(SYS_CAN)
-    iface = doc["fieldbus"].get("interface", "can0")
+    system = Path(a.system)
+    doc, el = load_system(system)
+    fb = doc["fieldbus"]
+    # el's CAN interface: fieldbus.canopen.interface on a mixed system (EtherCAT on
+    # fieldbus.interface), else fieldbus.interface itself.
+    iface = (fb.get("canopen") or {}).get("interface") or fb.get("interface", "can0")
     checks: list[tuple[str, bool, str]] = []
+    if fb.get("backend") == "soem":
+        ec = fb.get("interface", "eth0")
+        li = link_info(ec)
+        carrier = li is not None and "LOWER_UP" in li.get("flags", [])
+        checks.append((f"EtherCAT {ec} link (az)", carrier, "" if carrier else "no carrier: check the cable and the az drive's power"))
 
     li = link_info(iface)
     if li is None:
@@ -178,7 +187,8 @@ def cmd_preflight(a) -> int:
     lim = el["limits"]
     checks.append(("bench limits", lim["min_deg"] >= -10 and lim["max_deg"] <= 10 and lim["max_vel_deg_s"] <= 2,
                    f"{lim}"))
-    checks.append(("el direction verified", "VERIFY" not in (SYS_CAN.read_text().split("invert:")[1].split("\n")[0]),
+    el_text = system.read_text().split("- name: el", 1)[-1]
+    checks.append(("el direction verified", "VERIFY" not in el_text.split("invert:")[1].split("\n")[0],
                    "invert: still marked VERIFY: check that el increases upward in `moves`"))
     ok = True
     for name, good, note in checks:
@@ -569,8 +579,8 @@ def compare_sweeps(arr: dict, segs: list[dict], other: Path) -> dict:
             a_, b_ = np.interp(k, g1, y1), np.interp(k, g2, y2)
             out[name] = {"corr": float(np.corrcoef(a_, b_)[0, 1]), "rms": float(a_.std()),
                          "rms_after_table": float((a_ - b_).std())}
-            print(f'{name:16s} vs {other.name}: corr {out[name]["corr"]:+.2f}, pattern rms {a_.std():.2f} -> '
-                  f'{(a_ - b_).std():.2f} with the earlier one as a table')
+            print(f'{name:16s} vs {other.name}: corr {out[name]["corr"]:+.2f}, pattern rms {a_.std() / IQ_PER_A:.3f} -> '
+                  f'{(a_ - b_).std() / IQ_PER_A:.3f} A with the earlier one as a table')
     return out
 
 
@@ -636,6 +646,33 @@ def cmd_range(a) -> int:
     print(f"  svc/.venv/bin/python tools/bench_el_can.py moves --system {rel} --yes")
     print(f"  svc/.venv/bin/python tools/bench_el_can.py sweep --system {rel} --yes   # the whole range; --from/--to for part")
     print("el has no brake and is not balanced: the imbalance torque changes with el (measured only near horizontal).")
+    return 0
+
+
+# ---- zero: el's manual reference -----------------------------------------------------------
+
+def cmd_zero(a) -> int:
+    """Latches el's current position as --deg (default 0): level el with a bubble level first.
+    el has no reference mark, so this lasts until mount-rt or the drive restarts (mount-rt's
+    SetPosition; the GUI's Drives panel has the same button)."""
+    need_yes(a, f"zero: el's current position becomes {a.deg:+g} deg (mount-rt only; nothing is written to the drive). "
+                "el must be disabled and level.")
+    if not mount_rt_running():
+        raise SystemExit(f"mount-rt is not running: SYS={a.system} tools/mm start rt")
+    s = Session(a, Path(a.system))
+    try:
+        before, st = s.pos_deg(), s.state()
+        ok, msg = s.c.set_position(AXIS, math.radians(a.deg))
+        if not ok:
+            raise SystemExit(f"refused: {msg}")
+        time.sleep(0.3)
+        after = s.pos_deg()
+        print(f"el ({st}) read {before:+.4f} deg, now {after:+.4f} deg (offset {after - before:+.4f})")
+        save(out_path(a, "zero"), {"system": a.system, "deg": a.deg, "before_deg": before, "after_deg": after})
+        if not (s.lo <= after <= s.hi):
+            print(f"warning: el is outside {s.lo:+.2f}..{s.hi:+.2f} deg in the new frame: moves and sweep will refuse")
+    finally:
+        s.close()
     return 0
 
 
@@ -772,6 +809,12 @@ def main(argv: list[str]) -> int:
     rp = sub.add_parser("range", help="this session's el limits (after checking the mount by eye)")
     rp.add_argument("lo", type=float, help="lowest el, deg")
     rp.add_argument("hi", type=float, help="highest el, deg")
+    zp = sub.add_parser("zero", help="latch el's current position (level it with a bubble level first)")
+    zp.add_argument("--deg", type=float, default=0.0, help="what el reads now, deg (default 0: level)")
+    zp.add_argument("--yes", action="store_true")
+    zp.add_argument("--system", default=str(SYS_CAN))
+    zp.add_argument("--abort-arcsec", type=float, default=120.0)
+    zp.add_argument("--out")
     for name in ("preflight", "rehearse", "monitor", "moves", "sweep", "logger"):
         p = sub.add_parser(name)
         p.add_argument("--out", help="output base path (no suffix)")
@@ -788,7 +831,7 @@ def main(argv: list[str]) -> int:
         p.add_argument("--system", default=str(SYS_CAN),
                        help="moves/sweep: the running mount-rt's system file (after `range`: its session file)")
     a = ap.parse_args(argv)
-    return {"range": cmd_range, "preflight": cmd_preflight, "rehearse": cmd_rehearse, "monitor": cmd_monitor, "moves": cmd_moves,
+    return {"range": cmd_range, "zero": cmd_zero, "preflight": cmd_preflight, "rehearse": cmd_rehearse, "monitor": cmd_monitor, "moves": cmd_moves,
             "sweep": cmd_sweep, "logger": cmd_logger}[a.step](a)
 
 
