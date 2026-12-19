@@ -3,6 +3,7 @@
 // settings and, per axis, its drive descriptor, bus position, scaling and limits.
 #pragma once
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -54,8 +55,25 @@ struct ZenohConfig {
     bool publish_raw = true;            // every-cycle telemetry on mount/telemetry/raw
 };
 
+// Sun keep-out zone in mount-rt (docs/design.md, "Safety and autonomy"): `sun_keepout:` switches
+// it (on unless `enabled: false`), the radius is tracking.sun_min_sep_deg (the value mount-svc
+// plans with), the site comes from `site:`.
+struct SunKeepoutSettings {
+    bool enabled = true;
+    double radius = 30.0 * 3.14159265358979323846 / 180.0;  // rad
+    bool has_site = false;        // site.latitude_deg / site.longitude_deg
+    double latitude = 0.0;        // rad
+    double longitude = 0.0;       // rad, east positive
+    // site.source: gpsd: the position mount-svc caches from the GNSS receiver (gnss.py), read
+    // from gnss_cache (sun_keepout.site_file; empty = default_gnss_cache_path()).
+    bool site_from_gnss = false;
+    std::string gnss_cache;
+};
+
 struct SystemConfig {
     std::string name;
+    std::string kinematics;       // e.g. altaz_over_the_top; empty if not given
+    SunKeepoutSettings sun_keepout;
     std::string backend = "sim";  // "sim", "soem" or "canopen"
     std::string interface;        // the backend's interface (EtherCAT: eth0; CANopen: can0)
     // A CAN bus beside EtherCAT (fieldbus.canopen.interface), or the backend's when canopen.
@@ -76,6 +94,18 @@ struct SystemConfig {
 // (config/systems/<name>/system.yaml -> config/drives).
 SystemConfig parse_system_config(const std::string& yaml_text, const std::string& drives_dir);
 SystemConfig load_system_config(const std::string& path, std::string drives_dir = {});
+
+// mount-svc's cached GNSS position (svc gnss.py: $XDG_CACHE_HOME/maxmount/site-gnss.json, else
+// ~/.cache/maxmount/site-gnss.json), a JSON object with latitude_deg, longitude_deg and
+// time_unix.
+struct GnssSite {
+    double latitude = 0.0;   // rad
+    double longitude = 0.0;  // rad, east positive
+    double time_unix = 0.0;  // when the fix was averaged
+};
+std::string default_gnss_cache_path();
+// nullopt if the file is missing, unreadable or out of range.
+std::optional<GnssSite> load_gnss_site(const std::string& path);
 
 // Keeps only the named axes (in system order), e.g. a test bench with one drive connected.
 // Throws if a name is unknown. Bus positions are left as configured.

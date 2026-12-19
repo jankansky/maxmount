@@ -211,7 +211,28 @@ COMMUTATION_FAULTS = ("", "the motor-start search hardly moved the axis",
                       "the drive's commutation angle is outside the Hall sector")
 HOMING_STATES = ("idle", "starting", "seek", "back off", "approach", "seek reference mark", "stopping")
 HOMING_RESULTS = ("", "homed", "aborted", "flag not found", "reference mark not found", "no homing section",
-                  "no position hint", "reference mark not where expected (axis moved?)")
+                  "no position hint", "reference mark not where expected (axis moved?)",
+                  "stopped short of the Sun keep-out zone")
+# mount-rt's Sun keep-out (mount.proto SunKeepout.state / stop_reason).
+KEEPOUT_STATES = ("off", "no site", "no az/el axis", "active")
+KEEPOUT_STOPS = ("", "trajectory cut off", "homing aborted", "excitation stopped")
+
+def _keepout_json(k) -> dict:
+    """mount-rt's Sun keep-out for the GUI (mount.proto SunKeepout)."""
+    def name(names, i):
+        return names[i] if i < len(names) else str(i)
+
+    return {
+        "state": name(KEEPOUT_STATES, k.state),
+        "radius_deg": math.degrees(k.radius_rad),
+        "sun_az_deg": math.degrees(k.sun_az_rad) if k.has_sun else None,
+        "sun_el_deg": math.degrees(k.sun_el_rad) if k.has_sun else None,
+        "separation_deg": math.degrees(k.separation_rad) if k.has_separation else None,
+        "inside": k.inside,
+        "stop": name(KEEPOUT_STOPS, k.stop_reason),
+        "stop_t_ns": k.stop_t_ns,
+    }
+
 
 class TleCache:
     """CelesTrak element sets by group, cached on disk for offline use."""
@@ -769,6 +790,7 @@ class Gateway:
             "axes": axes,
             "loop": {"max_lat_us": m.loop.max_wake_latency_ns / 1000, "overruns": m.loop.overruns, "cycles": m.loop.cycles},
             "bus": {"lost": m.bus.lost_frames, "wkc": m.bus.working_counter_errors},
+            "sun_keepout": _keepout_json(m.sun_keepout),
         }
         if "az" in pos and "el" in pos:
             msg["sky"] = self._sky(pos["az"], pos["el"], m.t_ns)

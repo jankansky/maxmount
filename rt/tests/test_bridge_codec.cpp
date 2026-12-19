@@ -97,6 +97,9 @@ TEST(BridgeCodec, EncodesTelemetryAndBatches) {
     EXPECT_EQ(m.axes(1).digital_inputs(), 0x80000004u);
     EXPECT_EQ(m.axes(1).vendor_error_register(), 0x0108u);
 
+    EXPECT_EQ(m.sun_keepout().state(), 0u);  // off by default
+    EXPECT_FALSE(m.sun_keepout().has_separation());
+
     BatchEncoder b(kAxes);
     b.add(s);
     s.cycle = 43;
@@ -113,4 +116,35 @@ TEST(BridgeCodec, EncodesTelemetryAndBatches) {
     ASSERT_TRUE(r.ParseFromString(encode_reply(false, "nope")));
     EXPECT_FALSE(r.accepted());
     EXPECT_EQ(r.message(), "nope");
+}
+
+TEST(BridgeCodec, EncodesTheSunKeepout) {
+    TelemetrySample s;
+    s.n_axes = 2;
+    s.axes[0].flags = axis_flags::SunKeepout | axis_flags::Holding;
+    s.axes[0].homing_result = HomingResult::SunKeepout;
+    s.keepout.state = KeepoutState::Active;
+    s.keepout.radius = 0.5;
+    s.keepout.has_sun = true;
+    s.keepout.sun_az = 1.25;
+    s.keepout.sun_el = -0.1;
+    s.keepout.separation = 0.52;
+    s.keepout.inside = false;
+    s.keepout.stop = KeepoutStop::Trajectory;
+    s.keepout.stop_t = 1'800'000'000'000'000'123;
+    mpb::MountTelemetry m;
+    ASSERT_TRUE(m.ParseFromString(encode_telemetry(s, kAxes)));
+    const mpb::SunKeepout& k = m.sun_keepout();
+    EXPECT_EQ(k.state(), 3u);
+    EXPECT_DOUBLE_EQ(k.radius_rad(), 0.5);
+    EXPECT_TRUE(k.has_sun());
+    EXPECT_DOUBLE_EQ(k.sun_az_rad(), 1.25);
+    EXPECT_DOUBLE_EQ(k.sun_el_rad(), -0.1);
+    EXPECT_TRUE(k.has_separation());
+    EXPECT_DOUBLE_EQ(k.separation_rad(), 0.52);
+    EXPECT_FALSE(k.inside());
+    EXPECT_EQ(k.stop_reason(), 1u);
+    EXPECT_EQ(k.stop_t_ns(), s.keepout.stop_t);
+    EXPECT_EQ(m.axes(0).flags(), 0x104u);
+    EXPECT_EQ(m.axes(0).homing_result(), 8u);
 }

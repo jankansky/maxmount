@@ -15,6 +15,7 @@
 #include "maxmount/common/spsc_ring.hpp"
 #include "maxmount/common/time.hpp"
 #include "maxmount/core/excitation.hpp"
+#include "maxmount/core/sun_keepout.hpp"
 #include "maxmount/fieldbus/fieldbus.hpp"
 #include "maxmount/trajectory/trajectory.hpp"
 
@@ -40,6 +41,7 @@ enum class CommandType : std::uint8_t {
     CommutationFault, // axis = index: the non-RT Hall sector check failed (power stage off)
     SetPosition,      // axis = index, disabled: the current position becomes hint_rad (a manual
                       // reference, e.g. el levelled with a bubble level); marks the axis homed
+    SetSite,          // site_lat / site_lon (rad): the site for the Sun keep-out (e.g. a GNSS fix)
 };
 
 // Inputs' error_code when the fieldbus saw the drive restart (CanopenFieldbus::kDriveRestarted):
@@ -88,6 +90,7 @@ enum class HomingResult : std::uint8_t {
     NotConfigured,  // the axis has no homing section
     NoHint,         // mark only: no position hint (none saved, none given)
     HintMismatch,   // mark only: the mark is not where the hint puts it (the axis moved?)
+    SunKeepout,     // stopped short of the Sun keep-out zone
 };
 
 struct Command {
@@ -96,17 +99,20 @@ struct Command {
     TrajPoint point{};
     ExcitationSpec excitation{};  // Excite
     double hint_rad = std::numeric_limits<double>::quiet_NaN();  // Home, SetHomeHint, SetPosition
+    double site_lat = 0.0;  // SetSite: rad, geodetic
+    double site_lon = 0.0;  // SetSite: rad, east positive
 };
 
 namespace axis_flags {
-inline constexpr std::uint8_t Limited = 1u << 0;
-inline constexpr std::uint8_t Starved = 1u << 1;
-inline constexpr std::uint8_t Holding = 1u << 2;
-inline constexpr std::uint8_t BeforeStart = 1u << 3;
-inline constexpr std::uint8_t FollowingErrorTrip = 1u << 4;  // this axis caused the trip
-inline constexpr std::uint8_t Exciting = 1u << 5;            // a multisine is being added
-inline constexpr std::uint8_t Homing = 1u << 6;              // homing in progress
-inline constexpr std::uint8_t Homed = 1u << 7;               // the axis frame comes from homing
+inline constexpr std::uint16_t Limited = 1u << 0;
+inline constexpr std::uint16_t Starved = 1u << 1;
+inline constexpr std::uint16_t Holding = 1u << 2;
+inline constexpr std::uint16_t BeforeStart = 1u << 3;
+inline constexpr std::uint16_t FollowingErrorTrip = 1u << 4;  // this axis caused the trip
+inline constexpr std::uint16_t Exciting = 1u << 5;            // a multisine is being added
+inline constexpr std::uint16_t Homing = 1u << 6;              // homing in progress
+inline constexpr std::uint16_t Homed = 1u << 7;               // the axis frame comes from homing
+inline constexpr std::uint16_t SunKeepout = 1u << 8;          // the keep-out cut this cycle's motion
 }  // namespace axis_flags
 
 struct AxisTelemetry {
@@ -139,8 +145,23 @@ struct AxisTelemetry {
     std::uint32_t searches = 0;        // motor-start searches seen since mount-rt started
     double search_move = 0.0;          // rad: how far the last search moved the axis (max - min)
     cia402::State state = cia402::State::Unknown;
-    std::uint8_t flags = 0;
+    std::uint16_t flags = 0;
     std::uint32_t buffered = 0;
+};
+
+// The Sun keep-out zone (see sun_keepout.hpp).
+struct KeepoutTelemetry {
+    KeepoutState state = KeepoutState::Off;
+    double radius = 0.0;      // rad
+    bool has_sun = false;     // the site is known
+    double sun_az = 0.0;      // rad, observed
+    double sun_el = 0.0;
+    // From the commanded az/el direction (the actual one for a disabled axis) to the Sun, rad;
+    // NaN without the Sun or without az and el axes.
+    double separation = std::numeric_limits<double>::quiet_NaN();
+    bool inside = false;      // separation < radius: the Sun has come to a held mount
+    KeepoutStop stop = KeepoutStop::None;  // latched: the last motion cut off; FaultReset clears
+    nanos stop_t = 0;
 };
 
 struct TelemetrySample {
@@ -156,6 +177,7 @@ struct TelemetrySample {
     int bus_wkc_last = 0;       // working counter of the last frame
     int bus_wkc_expected = 0;   // what a frame with every slave in OP returns
     std::array<AxisTelemetry, kMaxAxes> axes{};
+    KeepoutTelemetry keepout{};
 };
 
 struct ControllerConfig {
@@ -166,6 +188,7 @@ struct ControllerConfig {
     // Keep touch probe 2 armed on the encoder's reference mark while an axis is not homing,
     // re-arming after each latch (commissioning: check the mark by turning an axis by hand).
     bool probe_watch = false;
+    SunKeepoutConfig keepout{};  // off unless enabled here (mount-rt: system.yaml sun_keepout)
 };
 
 class Controller {
@@ -212,6 +235,7 @@ private:
         bool tripped = false;  // this axis exceeded max_following_error
         double last_cmd = 0.0;  // the command due now, as of the last cycle
         Multisine excitation;
+        double excite_amp = 0.0;  // the running excitation's amplitude
         bool excite_pending = false;
         ExcitationSpec excite_spec{};
         // Homing (see home_cycle). home_offset shifts the configured frame once homed.
@@ -252,7 +276,31 @@ private:
         int runaway_cycles = 0;
     };
 
+    // What moved an axis's command this cycle, for the keep-out.
+    enum class Source : std::uint8_t {
+        None,   // not under position control (the command follows the actual position)
+        Hold,   // decelerating or at rest: always allowed
+        Track,  // following the trajectory
+        Home,   // a homing move
+    };
+    // One axis's cycle between computing its command and sending it.
+    struct AxisStep {
+        LimiterOutput o{};
+        std::uint16_t flags = 0;
+        std::uint16_t controlword = 0;
+        double act = 0.0;
+        BrakeState brake = BrakeState::None;
+        bool brake_ok = false;
+        Source source = Source::None;
+        MotionLimiter prev;  // the limiter that produced o, as it was before this cycle
+        bool homing = false; // o came from the homing limiter (other bounds than the soft limits)
+    };
+
     void apply(const Command& c) noexcept;
+    // Cuts off motion of the az and el axes that could no longer stop outside the Sun keep-out
+    // zone, and excitation near it.
+    void keepout_guard(std::array<AxisStep, kMaxAxes>& steps, nanos t, double dt) noexcept;
+    KeepoutAxis keepout_axis(std::size_t i, const AxisStep& s, bool before) const noexcept;
     // One cycle of homing for an axis under position control; returns the command.
     LimiterOutput home_cycle(AxisRuntime& ax, const Cia402Inputs& in, std::int64_t counts, double act,
                              double dt) noexcept;
@@ -277,6 +325,9 @@ private:
     std::vector<AxisRuntime> axes_;
     bool quick_stop_ = false;
     bool trip_latched_ = false;
+    SunKeepout keepout_;
+    KeepoutStop keepout_stop_ = KeepoutStop::None;
+    nanos keepout_stop_t_ = 0;
     std::uint64_t cycle_ = 0;
     SpscRing<Command, 4096> commands_;
     SpscRing<TelemetrySample, 4096> telemetry_;

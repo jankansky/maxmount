@@ -25,7 +25,7 @@ const SW_BITS = [
 
 // Controller flags from mount-rt.
 const FLAGS = [[0, 'limited'], [1, 'starved'], [2, 'holding'], [3, 'before start'], [4, 'FE trip'], [5, 'exciting'],
-  [6, 'homing'], [7, 'homed']];
+  [6, 'homing'], [7, 'homed'], [8, 'sun keep-out']];
 
 // 0x60FD digital inputs: bits 0-2 are standard; 16-31 are manufacturer-specific.
 const DI_BITS = [[0, 'neg. limit'], [1, 'pos. limit'], [2, 'home']];
@@ -193,7 +193,7 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
         </div>
         ${cfg.commissioned && html`<${RangeBar} min=${lim.min_deg} max=${lim.max_deg} value=${a?.act_deg} cmd=${a?.cmd_deg} />`}
         <h3>Controller</h3>
-        <div class="leds">${FLAGS.map(([b, n]) => html`<${Led} on=${a && bit(a.flags, b)} kind=${b === 4 ? 'fault' : 'on'}>${n}<//>`)}</div>
+        <div class="leds">${FLAGS.map(([b, n]) => html`<${Led} on=${a && bit(a.flags, b)} kind=${b === 4 || b === 8 ? 'fault' : 'on'}>${n}<//>`)}</div>
         <h3>Inputs <span class="mono small">0x60FD ${a ? hex(di, 8) : ''}</span></h3>
         <div class="leds">${DI_BITS.map(([b, n]) => html`<${Led} on=${a && bit(di, b)} kind=${b < 2 ? 'fault' : 'on'}>${n}<//>`)}</div>
       </div>

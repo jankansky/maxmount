@@ -2,7 +2,7 @@
 """mount-svc settings from the shared system file (config/systems/<name>/system.yaml).
 
 mount-svc reads the sections it needs: site, tracking, axes (names and limits), zenoh and
-time. mount-rt ignores site and tracking.
+time. mount-rt reads site and tracking.sun_min_sep_deg only for its Sun keep-out (sun_keepout).
 """
 from __future__ import annotations
 

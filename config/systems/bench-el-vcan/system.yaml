@@ -36,6 +36,11 @@ site:
   humidity: 0.5
   dut1_s: auto            # UT1-UTC from IERS Bulletin A (cached weekly), or seconds
 
+# Sun keep-out in mount-rt (see the reference system). Off: a rehearsal on vcan0 with a
+# simulated drive.
+sun_keepout:
+  enabled: false
+
 # mount-svc tracking and safety settings.
 tracking:
   horizon_min_el_deg: 10

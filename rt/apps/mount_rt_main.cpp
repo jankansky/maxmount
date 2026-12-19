@@ -168,6 +168,7 @@ config::SystemConfig builtin_simulation() {
     config::SystemConfig s;
     s.name = "builtin-sim";
     s.backend = "sim";
+    s.sun_keepout.enabled = false;  // no site, no optics: pure simulation
     const double counts_per_rad = 16777216.0 / (2 * kPi);
     const char* names[] = {"az", "el"};
     const AxisLimits limits[] = {{-270 * kDeg, 270 * kDeg, 30 * kDeg, 20 * kDeg, 1 * kDeg},
@@ -239,6 +240,7 @@ public:
         ControllerConfig cc;
         cc.command_lead_ns = sys_.command_lead;
         cc.probe_watch = opt_.probe_watch;
+        cc.keepout = keepout_config();
         controller_ = std::make_unique<Controller>(*bus_, axes, cc);
         // The last position of each homed axis: the hint for homing on a reference mark.
         if (std::any_of(sys_.axes.begin(), sys_.axes.end(), [](const config::AxisEntry& a) {
@@ -278,6 +280,135 @@ public:
 
 private:
     bool hardware() const { return sys_.backend != "sim"; }
+
+    // The Sun keep-out (system.yaml sun_keepout; docs/design.md, "Safety and autonomy"), with
+    // loud start-up messages when it is off or cannot work yet. The site's coordinates are not
+    // printed.
+    SunKeepoutConfig keepout_config() {
+        const config::SunKeepoutSettings& k = sys_.sun_keepout;
+        SunKeepoutConfig c;
+        c.enabled = k.enabled;
+        c.radius = k.radius;
+        for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
+            if (sys_.axes[i].axis.name == "az") c.az_axis = static_cast<int>(i);
+            if (sys_.axes[i].axis.name == "el") c.el_axis = static_cast<int>(i);
+        }
+        keepout_az_ = c.az_axis;
+        keepout_el_ = c.el_axis;
+        if (!k.enabled) {
+            std::printf(
+                "!! ============================================================================\n"
+                "!! SUN KEEP-OUT IS OFF (system file: sun_keepout: {enabled: false}).\n"
+                "!! mount-rt will point the axes at the Sun if told to. Only for systems without\n"
+                "!! optics or cameras on the mount.\n"
+                "!! ============================================================================\n");
+            return c;
+        }
+        if (c.az_axis < 0 || c.el_axis < 0) {
+            std::printf("!! sun keep-out: no axis named %s, so the pointing direction is unknown: the %s axis cannot be "
+                        "enabled or homed (sun_keepout: {enabled: false} for a bench without optics)\n",
+                        c.az_axis < 0 ? "az" : "el", c.az_axis < 0 ? "el" : "az");
+        }
+        if (hardware()) {
+            for (int i : {c.az_axis, c.el_axis}) {
+                if (i >= 0 && sys_.axes[static_cast<std::size_t>(i)].simulated) {
+                    std::printf("!! sun keep-out: axis '%s' is simulated: the keep-out takes the simulator's angle for "
+                                "it, not where the real optics point\n",
+                                sys_.axes[static_cast<std::size_t>(i)].axis.name.c_str());
+                }
+            }
+        }
+        if (k.has_site) {
+            c.has_site = true;
+            c.latitude = k.latitude;
+            c.longitude = k.longitude;
+            std::printf("sun keep-out: %.0f deg around the Sun, site from the system file\n", k.radius / kDeg);
+        } else if (k.site_from_gnss) {
+            gnss_cache_ = k.gnss_cache.empty() ? config::default_gnss_cache_path() : k.gnss_cache;
+            if (const auto g = fresh_gnss_site()) {
+                c.has_site = true;
+                c.latitude = g->latitude;
+                c.longitude = g->longitude;
+                gnss_time_ = g->time_unix;
+                std::printf("sun keep-out: %.0f deg around the Sun, site from the GNSS fix in %s (%.1f days old)\n",
+                            k.radius / kDeg, gnss_cache_.c_str(), (ns_to_s(realtime_ns()) - g->time_unix) / 86400.0);
+            } else {
+                std::printf("!! sun keep-out: no GNSS position in %s yet (mount-svc saves it from gpsd): az and el "
+                            "cannot be enabled until it is there (checked every %d s)\n",
+                            gnss_cache_.c_str(), kGnssPollS);
+            }
+        } else {
+            std::printf("!! sun keep-out: the system file has no site (site: latitude_deg/longitude_deg, or source: "
+                        "gpsd): az and el cannot be enabled\n");
+        }
+        return c;
+    }
+
+    // mount-svc's cached GNSS fix, if there is one no older than mount-svc accepts (30 days).
+    std::optional<config::GnssSite> fresh_gnss_site() const {
+        auto g = config::load_gnss_site(gnss_cache_);
+        if (g && ns_to_s(realtime_ns()) - g->time_unix > kGnssMaxAgeDays * 86400.0) {
+            if (!gnss_stale_warned_) {
+                gnss_stale_warned_ = true;
+                std::printf("!! sun keep-out: the GNSS position in %s is more than %d days old: not used\n",
+                            gnss_cache_.c_str(), kGnssMaxAgeDays);
+            }
+            return std::nullopt;
+        }
+        return g;
+    }
+
+    // Non-RT, from pump(): a new GNSS fix goes to the controller; keep-out stops are reported.
+    void keepout_housekeeping() {
+        if (!gnss_cache_.empty() && monotonic_ns() >= next_gnss_poll_) {
+            next_gnss_poll_ = monotonic_ns() + kGnssPollS * kSecond;
+            if (const auto g = fresh_gnss_site(); g && g->time_unix != gnss_time_) {
+                const bool first = gnss_time_ == 0.0;
+                gnss_time_ = g->time_unix;
+                Command c{CommandType::SetSite, 0, {}};
+                c.site_lat = g->latitude;
+                c.site_lon = g->longitude;
+                controller_->post(c);
+                std::printf("sun keep-out: %s GNSS fix in %s\n", first ? "site from the" : "site updated to a new",
+                            gnss_cache_.c_str());
+            }
+        }
+        if (!have_telemetry_) return;
+        const KeepoutTelemetry& k = last_.keepout;
+        if (k.stop != KeepoutStop::None && k.stop_t != keepout_reported_t_) {
+            keepout_reported_t_ = k.stop_t;
+            const char* what = k.stop == KeepoutStop::Trajectory ? "the trajectory was cut off; az and el hold at the edge"
+                               : k.stop == KeepoutStop::Homing   ? "homing was aborted at the edge"
+                                                                 : "excitation was refused or stopped";
+            std::printf("!! sun keep-out: %s (%.1f deg from the Sun, zone %.0f deg)\n", what, k.separation / kDeg,
+                        k.radius / kDeg);
+        }
+        if (k.inside != keepout_inside_reported_) {
+            keepout_inside_reported_ = k.inside;
+            if (k.inside) {
+                std::printf("!! sun keep-out: the mount points %.1f deg from the Sun, inside the %.0f deg zone: only "
+                            "moves away from the Sun are allowed\n",
+                            k.separation / kDeg, k.radius / kDeg);
+            } else {
+                std::printf("sun keep-out: the mount points outside the zone again\n");
+            }
+        }
+    }
+
+    // Why the keep-out refuses to enable or home an axis now (empty = it does not).
+    std::string keepout_refusal(std::size_t i, const TelemetrySample& last) const {
+        if (static_cast<int>(i) != keepout_az_ && static_cast<int>(i) != keepout_el_) return {};
+        switch (last.keepout.state) {
+            case KeepoutState::NoSite:
+                return "Sun keep-out: the site is unknown (no GNSS position yet, or none in the system file)";
+            case KeepoutState::NoAxes:
+                return "Sun keep-out: the system has no az or no el axis, so the pointing direction is unknown";
+            case KeepoutState::Off:
+            case KeepoutState::Active:
+                break;
+        }
+        return {};
+    }
     double dt() const { return ns_to_s(sys_.cycle); }
 
     int check_mode() {
@@ -528,6 +659,7 @@ private:
                 }
                 if (last.axes[c.axis].homing != HomingState::Idle) return "already homing";
                 if (std::string why = commutation_refusal(c.axis, last); !why.empty()) return why;
+                if (std::string why = keepout_refusal(c.axis, last); !why.empty()) return why;
                 if (!h.flag && std::isnan(c.hint_rad) && !(last.axes[c.axis].flags & axis_flags::Homed) &&
                     std::isnan(last.axes[c.axis].home_hint)) {
                     return "axis '" + sys_.axes[c.axis].axis.name +
@@ -573,6 +705,7 @@ private:
             for (std::size_t i = 0; i < sys_.axes.size(); ++i) {
                 if (c.axis != kAllAxes && c.axis != i) continue;
                 if (std::string why = enable_refusal(i); !why.empty()) return why;
+                if (std::string why = keepout_refusal(i, last); !why.empty()) return why;
                 if (last.axes[i].state == cia402::State::Fault) {
                     return "axis '" + sys_.axes[i].axis.name + "' is in Fault; send FaultReset first";
                 }
@@ -706,6 +839,7 @@ private:
             }
         }
         for (std::size_t i = 0; i < last_.n_axes; ++i) check_commutation(i);
+        keepout_housekeeping();
         if (last_.tripped && !trip_reported_) {
             trip_reported_ = true;
             for (std::size_t i = 0; i < last_.n_axes; ++i) {
@@ -933,6 +1067,11 @@ private:
             }
         }
 
+        if (std::string why = keepout_refusal(j, last_); !why.empty()) {
+            std::fprintf(stderr, "jog: %s\n", why.c_str());
+            return 1;
+        }
+
         const double start = last_.axes[j].act_pos;
         const double target = start + *opt_.jog_by_deg * kDeg;
         if (target < l.min_pos || target > l.max_pos) {
@@ -1102,6 +1241,16 @@ private:
     }
     std::array<std::uint32_t, kMaxAxes> fault_vendor_{};
     bool trip_reported_ = false;
+    // Sun keep-out (keepout_config, keepout_housekeeping).
+    static constexpr int kGnssPollS = 10;
+    static constexpr int kGnssMaxAgeDays = 30;  // as mount-svc (gnss.site_fix)
+    int keepout_az_ = -1, keepout_el_ = -1;
+    std::string gnss_cache_;  // empty unless site.source is gpsd
+    double gnss_time_ = 0.0;  // time_unix of the fix the controller has
+    nanos next_gnss_poll_ = 0;
+    mutable bool gnss_stale_warned_ = false;
+    nanos keepout_reported_t_ = 0;
+    bool keepout_inside_reported_ = false;
 };
 
 }  // namespace

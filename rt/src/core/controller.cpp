@@ -37,6 +37,15 @@ Controller::Controller(Fieldbus& bus, std::vector<AxisConfig> axes, ControllerCo
         rt.cfg = std::move(a);
         axes_.push_back(std::move(rt));
     }
+    const SunKeepoutConfig& k = cfg_.keepout;
+    if (k.az_axis >= static_cast<int>(axes_.size()) || k.el_axis >= static_cast<int>(axes_.size()) ||
+        (k.az_axis >= 0 && k.az_axis == k.el_axis)) {
+        throw std::invalid_argument("Controller: keepout az/el axis indices out of range");
+    }
+    if (k.enabled && !(k.radius > 0.0 && k.radius < 1.5)) {
+        throw std::invalid_argument("Controller: keepout radius must be in (0, 86) deg");
+    }
+    keepout_.configure(k);
 }
 
 nanos Controller::extra_lead(const AxisRuntime& ax) const noexcept {
@@ -102,6 +111,8 @@ void Controller::apply(const Command& c) noexcept {
             quick_stop_ = false;
             for (std::size_t i = 0; i < axes_.size(); ++i) {
                 if (axes_[i].commutation == CommutationState::Fault) continue;  // off until restart
+                // Sun keep-out on but unable to check (no site, no az or el axis): az and el stay off.
+                if (keepout_.blocks() && keepout_.is_role_axis(i)) continue;
                 if (c.axis == kAllAxes || c.axis == i) {
                     axes_[i].enabled = true;
                     axes_[i].stopping = false;
@@ -149,6 +160,7 @@ void Controller::apply(const Command& c) noexcept {
                 ax.tripped = false;
             }
             trip_latched_ = false;
+            keepout_stop_ = KeepoutStop::None;
             break;
         case CommandType::ClearTrajectory:
             for (std::size_t i = 0; i < axes_.size(); ++i) {
@@ -181,6 +193,7 @@ void Controller::apply(const Command& c) noexcept {
                 break;
             }
             if (trip_latched_ || ax.homing != HomingState::Idle || ax.commutation == CommutationState::Fault) break;
+            if (keepout_.blocks() && keepout_.is_role_axis(c.axis)) break;
             quick_stop_ = false;
             ax.enabled = true;
             ax.stopping = false;
@@ -215,6 +228,11 @@ void Controller::apply(const Command& c) noexcept {
             break;
         case CommandType::CommutationFault:
             if (c.axis < axes_.size()) commutation_trip(axes_[c.axis], CommutationFault::HallSector);
+            break;
+        case CommandType::SetSite:
+            if (std::isfinite(c.site_lat) && std::isfinite(c.site_lon) && std::abs(c.site_lat) <= 1.5707963267948966) {
+                keepout_.set_site(c.site_lat, c.site_lon);  // the Sun follows in cycle()
+            }
             break;
     }
 }
@@ -533,6 +551,98 @@ LimiterOutput Controller::home_cycle(AxisRuntime& ax, const Cia402Inputs& in, st
     return ax.home_limiter.stop(dt);
 }
 
+KeepoutAxis Controller::keepout_axis(std::size_t i, const AxisStep& s, bool before) const noexcept {
+    const AxisRuntime& ax = axes_[i];
+    if (s.source == Source::None) return {s.act, 0.0, 1.0};  // not commanded: where it is
+    const bool moving = s.source == Source::Track || s.source == Source::Home;
+    const AxisLimits& l = s.homing ? ax.home_limiter.limits() : ax.limiter.limits();
+    KeepoutAxis k{s.o.pos, s.o.vel, ax.cfg.limits.max_acc, l.min_pos, l.max_pos};
+    if (before && moving) {
+        k.pos = s.prev.position();
+        k.vel = s.prev.velocity();
+    }
+    return k;
+}
+
+// The Sun keep-out, once per cycle after every axis has its command and before any is sent.
+// Invariant: from every command sent, the az and el axes can stop (each at its max_acc) without
+// the pointing direction entering the zone. A new command that breaks it is replaced by a stop
+// from the previous command, whose stop was checked last cycle, so the axes come to rest just
+// outside the zone. Stops and holds are never refused. A trajectory that is cut off is cleared
+// (the axes hold until new points come; they are checked the same way); homing is aborted.
+//
+// When the direction is already inside (the Sun drifted on to a held mount, or the axes were
+// enabled there), moves that take it away from the Sun are allowed, and nothing else: no
+// automatic escape. Telemetry shows the separation and `inside`.
+void Controller::keepout_guard(std::array<AxisStep, kMaxAxes>& st, nanos t, double dt) noexcept {
+    if (!keepout_.active()) return;
+    const auto ia = static_cast<std::size_t>(keepout_.config().az_axis);
+    const auto ie = static_cast<std::size_t>(keepout_.config().el_axis);
+    const std::size_t role[2] = {ia, ie};
+    const auto latch = [&](KeepoutStop why) {
+        keepout_stop_ = why;
+        keepout_stop_t_ = t;
+    };
+    const double need = keepout_.config().radius + SunKeepout::kMargin;
+
+    // Excitation adds up to about its amplitude to the command (the peak can exceed it a
+    // little): it must keep twice that from the zone, or it is refused / stopped.
+    double exc = 0.0;
+    for (std::size_t i : role) {
+        const AxisRuntime& ax = axes_[i];
+        if (ax.excitation.running()) exc += 2.0 * ax.excite_amp;
+        if (ax.excite_pending) exc += 2.0 * std::abs(ax.excite_spec.amplitude);
+    }
+    if (exc > 0.0) {
+        const KeepoutAxis a = keepout_axis(ia, st[ia], false), e = keepout_axis(ie, st[ie], false);
+        if (keepout_.stop_path(a, e, dt, need + exc).bound < need + exc) {
+            for (std::size_t i : role) {
+                AxisRuntime& ax = axes_[i];
+                if (ax.excitation.running() || ax.excite_pending) st[i].flags |= axis_flags::SunKeepout;
+                ax.excitation.stop();
+                ax.excite_pending = false;
+            }
+            latch(KeepoutStop::Excitation);
+        }
+    }
+
+    const auto moving = [&](std::size_t i) { return st[i].source == Source::Track || st[i].source == Source::Home; };
+    if (!moving(ia) && !moving(ie)) return;
+    const KeepoutAxis a = keepout_axis(ia, st[ia], false), e = keepout_axis(ie, st[ie], false);
+    const SunKeepout::StopPath path = keepout_.stop_path(a, e, dt, need);
+    if (path.bound >= need) return;
+    // Near the edge or inside (the bound is conservative): allowed if neither the new command
+    // nor any sampled point of its stop is closer to the Sun than the previous command, so a
+    // move away from the Sun always runs. Between samples a path can come closer only by about
+    // L^2 / (8 x separation) for a segment of length L, a few thousandths of a degree.
+    const KeepoutAxis a0 = keepout_axis(ia, st[ia], true), e0 = keepout_axis(ie, st[ie], true);
+    const double s0 = keepout_.separation(a0.pos, e0.pos);
+    if (path.sampled && path.nearest >= s0) return;
+
+    for (std::size_t i : role) {
+        AxisRuntime& ax = axes_[i];
+        AxisStep& s = st[i];
+        if (s.source == Source::Track) {
+            ax.limiter = s.prev;
+            s.o = ax.limiter.stop(dt);
+            ax.traj.clear();
+            latch(KeepoutStop::Trajectory);
+        } else if (s.source == Source::Home) {
+            ax.home_limiter = s.prev;
+            s.o = ax.home_limiter.stop(dt);
+            ax.homing = HomingState::Stopping;
+            ax.homing_pending = HomingResult::SunKeepout;
+            ax.probe = 0;
+            ax.limiter.reset(s.o.pos);
+            latch(KeepoutStop::Homing);
+        } else {
+            continue;
+        }
+        s.source = Source::Hold;
+        s.flags = static_cast<std::uint16_t>((s.flags & ~axis_flags::Limited) | axis_flags::SunKeepout);
+    }
+}
+
 void Controller::cycle(nanos t_now, double dt) noexcept {
     const bool inputs_fresh = bus_.receive();
     for (int n = 0; n < 256; ++n) {
@@ -540,6 +650,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         if (!c) break;
         apply(*c);
     }
+    keepout_.update(t_now);  // the Sun's direction, once a second (at once after SetSite)
 
     TelemetrySample ts;
     ts.t = t_now;
@@ -552,11 +663,13 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
     ts.bus_wkc_last = bs.last_working_counter;
     ts.bus_wkc_expected = bs.expected_working_counter;
 
+    // First every axis's command; the keep-out then sees them all before any is sent.
+    std::array<AxisStep, kMaxAxes> steps;
     for (std::size_t i = 0; i < axes_.size(); ++i) {
         AxisRuntime& ax = axes_[i];
         const nanos extra = extra_lead(ax);
+        AxisStep& step = steps[i];
         const Cia402Inputs& in = bus_.inputs(i);
-        Cia402Outputs& out = bus_.outputs(i);
 
         const std::int64_t counts = ax.unwrap.update(in.position_actual);
         if (in.error_code == kDriveRestartedError && ax.homed && !ax.cfg.homing.configured) {
@@ -574,6 +687,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             ax.set_pos = std::numeric_limits<double>::quiet_NaN();
         }
         const double act = to_axis(ax, counts);
+        step.act = act;
 
         // Following-error trip. last_cmd (the command due now, as of the last cycle; for an axis
         // sampled further ahead, the one sent that much earlier) was for (t - dt + lead), so the measured error also
@@ -613,9 +727,13 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
                            : 0;
         const BrakeState brake = brake_state(ax, in, dt);
         const bool brake_ok = brake == BrakeState::None || brake == BrakeState::Released;
+        step.controlword = controlword;
+        step.brake = brake;
+        step.brake_ok = brake_ok;
 
         LimiterOutput o{};
-        std::uint8_t flags = ax.tripped ? axis_flags::FollowingErrorTrip : 0;
+        std::uint16_t flags = ax.tripped ? axis_flags::FollowingErrorTrip : 0;
+        step.prev = ax.limiter;
         if (ax.master.state() != cia402::State::OperationEnabled || !ax.enabled) {
             // Not under position control: keep the command glued to the actual position so
             // enabling never causes a jump.
@@ -623,6 +741,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             o.pos = act;
             flags |= axis_flags::Holding;
             ax.past_n = 0;  // nothing earlier is still on its way to the drive
+            step.source = Source::None;
             // Homing waits for Operation Enabled; anything else ends it.
             const cia402::State st = ax.master.state();
             if (ax.homing != HomingState::Idle &&
@@ -637,13 +756,20 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             // and its feedforward from the target's changes then feeds the motion back.
             o = ax.limiter.stop(dt);
             flags |= axis_flags::Holding;
+            step.source = Source::Hold;
         } else if (ax.homing != HomingState::Idle) {
+            // Starting and Stopping only hold or decelerate; the other states move the axis.
+            const bool homing_move = ax.homing != HomingState::Starting && ax.homing != HomingState::Stopping;
+            step.prev = ax.home_limiter;
+            step.homing = true;
             o = home_cycle(ax, in, counts, act, dt);
             o.limited = false;
             ax.limiter.reset(o.pos);  // hand over without a jump in position
+            step.source = homing_move && ax.homing != HomingState::Idle ? Source::Home : Source::Hold;
         } else if (ax.stopping) {
             o = ax.limiter.stop(dt);
             flags |= axis_flags::Holding;
+            step.source = Source::Hold;
             // At rest: disable operation from the next cycle; a streaming drive first executes
             // the points it already holds (the commands of the last `extra` nanoseconds).
             if (o.vel != 0.0) ax.rest_since = -1;
@@ -655,9 +781,11 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             }
         } else {
             const BufferedSample s = ax.traj.sample(t_now + ax.lead);
+            step.source = Source::Hold;
             switch (s.status) {
                 case SampleStatus::Ok:
                     o = ax.limiter.track(s.s.pos, s.s.vel, dt);
+                    step.source = Source::Track;
                     break;
                 case SampleStatus::Starved:
                     flags |= axis_flags::Starved;
@@ -674,6 +802,21 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             }
         }
         if (o.limited) flags |= axis_flags::Limited;
+        step.o = o;
+        step.flags = flags;
+    }
+
+    keepout_guard(steps, t_now, dt);
+
+    for (std::size_t i = 0; i < axes_.size(); ++i) {
+        AxisRuntime& ax = axes_[i];
+        AxisStep& step = steps[i];
+        const Cia402Inputs& in = bus_.inputs(i);
+        Cia402Outputs& out = bus_.outputs(i);
+        LimiterOutput& o = step.o;
+        std::uint16_t flags = step.flags;
+        const bool brake_ok = step.brake_ok;
+        const nanos extra = extra_lead(ax);
 
         // Excitation rides on the command only while the axis is following under position
         // control; anything else (disable, stop, trip, fault) ends it.
@@ -681,7 +824,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
                                 ax.master.state() == cia402::State::OperationEnabled;
         if (ax.excite_pending) {
             ax.excite_pending = false;
-            if (can_excite) ax.excitation.start(ax.excite_spec, dt);
+            if (can_excite && ax.excitation.start(ax.excite_spec, dt)) ax.excite_amp = std::abs(ax.excite_spec.amplitude);
         }
         double exc = 0.0;
         if (ax.excitation.running()) {
@@ -699,7 +842,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         if (!ax.stopping) ax.rest_since = -1;
         if (ax.enabled) ts.enabled = true;
 
-        out.controlword = controlword;
+        out.controlword = step.controlword;
         out.mode = static_cast<std::int8_t>(cia402::Mode::CyclicSyncPosition);
         out.target_position = to_counts(ax, o.pos);
         out.velocity_offset = to_velocity_units(ax, o.vel);
@@ -729,7 +872,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         AxisTelemetry& at = ts.axes[i];
         at.cmd_pos = now_cmd.pos;
         at.cmd_vel = now_cmd.vel;
-        at.act_pos = act;
+        at.act_pos = step.act;
         at.statusword = in.statusword;
         at.error_code = in.error_code;
         at.following_error = in.following_error;
@@ -751,7 +894,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         at.homing_result = ax.homing_result;
         at.home_offset = ax.home_offset;
         at.home_hint = ax.hint_saved;
-        at.brake = brake;
+        at.brake = step.brake;
         at.brake_free = ax.free;
         at.commutation = ax.commutation;
         at.commutation_fault = ax.commutation_fault;
@@ -763,6 +906,22 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
     }
 
     ts.tripped = trip_latched_;
+    KeepoutTelemetry& kt = ts.keepout;
+    kt.state = keepout_.state();
+    kt.radius = keepout_.config().radius;
+    kt.has_sun = keepout_.has_sun();
+    kt.stop = keepout_stop_;
+    kt.stop_t = keepout_stop_t_;
+    if (kt.has_sun) {
+        kt.sun_az = keepout_.sun_azel().az;
+        kt.sun_el = keepout_.sun_azel().el;
+        const int ia = keepout_.config().az_axis, ie = keepout_.config().el_axis;
+        if (ia >= 0 && ie >= 0) {
+            kt.separation = keepout_.separation(ts.axes[static_cast<std::size_t>(ia)].cmd_pos,
+                                                ts.axes[static_cast<std::size_t>(ie)].cmd_pos);
+            kt.inside = kt.separation < kt.radius;
+        }
+    }
 
     if (cfg_.telemetry_decimation <= 1 || cycle_ % cfg_.telemetry_decimation == 0) {
         telemetry_.try_push(ts);  // dropped if the consumer falls behind

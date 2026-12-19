@@ -2,6 +2,7 @@
 #include <yaml-cpp/yaml.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <fstream>
@@ -263,7 +264,63 @@ sim::SimPlantParams parse_sim(const YAML::Node& n, const std::string& axis, cons
     return s;
 }
 
+// `sun_keepout:` (on by default), its radius from tracking.sun_min_sep_deg and its site from
+// `site:` (the sections mount-svc reads; mount-rt only takes what the keep-out needs).
+void parse_sun_keepout(const YAML::Node& root, SystemConfig& sys) {
+    SunKeepoutSettings& k = sys.sun_keepout;
+    if (const YAML::Node n = root["sun_keepout"]; n && !n.IsNull()) {
+        if (!n.IsMap()) fail("sun_keepout must be a mapping (enabled, site_file)");
+        if (n["enabled"]) k.enabled = n["enabled"].as<bool>();
+        if (n["site_file"] && !n["site_file"].IsNull()) k.gnss_cache = to_string(n["site_file"], "sun_keepout.site_file");
+    }
+    if (const YAML::Node t = root["tracking"]; t && t.IsMap() && t["sun_min_sep_deg"]) {
+        k.radius = to_double(t["sun_min_sep_deg"], "tracking.sun_min_sep_deg") * kDeg;
+    }
+    if (!(k.radius > 0.0) || !(k.radius <= 80.0 * kDeg)) fail("tracking.sun_min_sep_deg must be in (0, 80]");
+    if (const YAML::Node s = root["site"]; s && s.IsMap()) {
+        if (s["source"] && s["source"].IsScalar() && s["source"].Scalar() == "gpsd") {
+            k.site_from_gnss = true;  // as mount-svc: a fix from gpsd replaces any coordinates given
+        } else if (s["latitude_deg"] && !s["latitude_deg"].IsNull() && s["longitude_deg"] &&
+                   !s["longitude_deg"].IsNull()) {
+            const double lat = to_double(s["latitude_deg"], "site.latitude_deg");
+            const double lon = to_double(s["longitude_deg"], "site.longitude_deg");
+            if (!(std::abs(lat) <= 90.0) || !(std::abs(lon) <= 360.0)) fail("site latitude/longitude out of range");
+            k.has_site = true;
+            k.latitude = lat * kDeg;
+            k.longitude = lon * kDeg;
+        }
+    }
+    if (k.enabled && !sys.kinematics.empty() && sys.kinematics != "altaz" && sys.kinematics != "altaz_over_the_top") {
+        fail("sun_keepout supports kinematics altaz and altaz_over_the_top, not '" + sys.kinematics +
+             "' (sun_keepout: {enabled: false} to run without it)");
+    }
+}
+
 }  // namespace
+
+std::string default_gnss_cache_path() {
+    if (const char* x = std::getenv("XDG_CACHE_HOME"); x && *x) return std::string(x) + "/maxmount/site-gnss.json";
+    if (const char* h = std::getenv("HOME"); h && *h) return std::string(h) + "/.cache/maxmount/site-gnss.json";
+    return {};
+}
+
+std::optional<GnssSite> load_gnss_site(const std::string& path) {
+    if (path.empty()) return std::nullopt;
+    try {
+        const YAML::Node n = YAML::LoadFile(path);  // JSON is YAML
+        if (!n.IsMap() || !n["latitude_deg"] || !n["longitude_deg"]) return std::nullopt;
+        GnssSite g;
+        const double lat = n["latitude_deg"].as<double>();
+        const double lon = n["longitude_deg"].as<double>();
+        if (!(std::abs(lat) <= 90.0) || !(std::abs(lon) <= 360.0)) return std::nullopt;
+        g.latitude = lat * kDeg;
+        g.longitude = lon * kDeg;
+        g.time_unix = n["time_unix"] ? n["time_unix"].as<double>() : 0.0;
+        return g;
+    } catch (const YAML::Exception&) {
+        return std::nullopt;
+    }
+}
 
 const AxisEntry* SystemConfig::find_axis(const std::string& axis_name) const {
     for (const auto& a : axes) {
@@ -333,6 +390,9 @@ SystemConfig parse_system_config(const std::string& yaml_text, const std::string
         if (z["multicast_scouting"]) zc.multicast_scouting = z["multicast_scouting"].as<bool>();
         if (z["publish_raw"]) zc.publish_raw = z["publish_raw"].as<bool>();
     }
+
+    if (root["kinematics"]) sys.kinematics = to_string(root["kinematics"], "kinematics");
+    parse_sun_keepout(root, sys);
 
     const YAML::Node axes = root["axes"];
     if (!axes || !axes.IsSequence() || axes.size() == 0) fail("axes must be a non-empty list");

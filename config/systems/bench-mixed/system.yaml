@@ -34,6 +34,11 @@ site:
   humidity: 0.5
   dut1_s: auto            # UT1-UTC from IERS Bulletin A (cached weekly), or seconds
 
+# Sun keep-out in mount-rt (see the reference system): radius tracking.sun_min_sep_deg, site above.
+# On: the C8 goes on with this system.
+sun_keepout:
+  enabled: true
+
 # mount-svc tracking and safety settings.
 tracking:
   horizon_min_el_deg: 10

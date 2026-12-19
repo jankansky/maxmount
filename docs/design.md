@@ -68,6 +68,7 @@ low correction latency (~1–2 ms vs. 60 ms+) and direct alignment of motion to 
 - **Trajectory input:** time-tagged (t, position, velocity) points at 20–50 Hz from `mount-svc`, buffered about 0.5–2 s ahead.
 - **Interpolation:** cubic Hermite per 1 ms cycle, giving the same smoothness as drive-side PVT. Velocity feedforward via 0x60B1 and torque feedforward via 0x60B2 where the drive supports them.
 - **Limits:** soft position limits with a braking envelope, azimuth cable-wrap accounting, velocity and acceleration clamps per axis.
+- **Sun keep-out:** no command takes the telescope within `tracking.sun_min_sep_deg` of the Sun, whatever moves the axes (see [Sun keep-out in mount-rt](#sun-keep-out-in-mount-rt)).
 - **Fault handling:** CiA 402 state machine per drive; faults are never reset automatically; quick stop on fault, trajectory starvation or lost heartbeat.
 - **Telemetry:** a lock-free ring carries per-cycle commanded and actual positions to a bridge thread, which publishes on Zenoh. A timestamped encoder history lets camera frames be matched to true pointing.
 - **Backends:** a `Fieldbus` interface with a SOEM CSP backend and a simulated backend for development and CI. A CANopen backend with drive-side PVT is designed for the MY-CAN-STO drives (see below).
@@ -1400,10 +1401,76 @@ instead align the frame with the direction of motion.
 | Hardware | E-stop opens the drives' hardware enable inputs (J9 ENA1/ENA2 on the plain BX-CAT, which has no STO) and the az brake supply; hardware limit switches; az holding brake |
 | Drive | EtherCAT sync-manager watchdog triggers quick stop on lost communication |
 | `mount-rt` | Soft limits, cable wrap, rate clamps, trajectory-starvation stop, heartbeat timeout |
-| `mount-rt` (planned) | Sun keep-out zone enforced on every motion (slews, camera-loop corrections, hand offsets), required before any daytime imaging |
+| `mount-rt` | Sun keep-out zone enforced on every motion (slews, tracking, camera-loop corrections, hand offsets, jogs, homing, excitation); required before any daytime imaging (below) |
 | `mount-svc` | Horizon mask, sun avoidance as a hard veto on plans, clock-quality gate, pass feasibility checks |
 | Safety supervisor | Weather, UPS and heartbeat inputs trigger park (and close, once an enclosure exists); independent of GUI and network |
 | Remote access | WireGuard or Tailscale, no open ports; network power switch; full logging |
+
+### Sun keep-out in mount-rt
+
+`mount-svc` vetoes plans that pass within `tracking.sun_min_sep_deg` of the Sun, but it checks
+only the target's path, not the slews between targets, and it is one process among several
+sending motion. `mount-rt` therefore enforces the same cone itself, on every command it sends,
+whatever produced it. Implemented in `rt/src/core/sun_keepout.cpp`, `sun.cpp` and
+`Controller::keepout_guard`; tests in `rt/tests/test_sun_keepout.cpp`.
+
+- **The Sun:** computed in `mount-rt` from the site and UTC alone, with no `mount-svc` or
+  network. The Astronomical Almanac's low-precision solar formulae and a mean sidereal time
+  give its position to about 0.01° (tests compare with ERFA's `epv00` + `atco13` at made-up
+  sites: within 0.015°); refraction is a standard-atmosphere term above −1° elevation. It is
+  recomputed once a second inside the cycle (about twenty trigonometric calls), so the loop
+  neither blocks nor allocates. The Sun moves 0.004° in that second.
+- **The site:** `site.latitude_deg` / `longitude_deg` from the system file; with
+  `site.source: gpsd`, the position `mount-svc` caches from the GNSS receiver
+  (`~/.cache/maxmount/site-gnss.json`, or `sun_keepout.site_file`), at most 30 days old as for
+  `mount-svc`. `mount-rt` re-reads that file every 10 s, so a fix that arrives after it starts
+  is taken up. Without a site, or without both an `az` and an `el` axis, the keep-out cannot
+  check, and `mount-rt` refuses to enable or home az and el (Enable and Home are rejected with
+  the reason; telemetry `sun_keepout.state` says which).
+- **The pointing direction:** the commanded az and el axis angles through the alt-az kinematics,
+  over the top included (past the zenith the sky azimuth is A + 180° and the elevation
+  180° − E; the unit vector (cos E sin A, cos E cos A, sin E) covers both branches). In the
+  axes' current frame: before homing, that is the configured offset (or the last homing's), so
+  the zone is only as right as the frame. The pointing model (arcminutes) is ignored. A
+  simulated az or el axis beside a real one (the bench systems) gives the simulator's angle,
+  and `mount-rt` says so at start-up.
+- **The zone:** a cone of radius `tracking.sun_min_sep_deg` around the Sun's observed
+  direction, also when the Sun is below the horizon (the same rule as `mount-svc`; it costs
+  only some pointing below the horizon toward the Sun at night).
+- **The rule:** every cycle, after every axis has its new command and before any is sent, the
+  guard checks the path az and el would take if they began a stop now (one more cycle at their
+  speed, then each decelerating at its `max_acc`). It must stay at least the radius + 0.1° from
+  the Sun. A quick bound (the direction moves at most |Δaz| + |Δel|) settles almost every cycle;
+  near the zone the path is sampled in segments of at most 0.5°, with a bound for the points
+  between samples. A new command that fails is replaced by a stop from the previous command,
+  whose own stop passed the same check a cycle earlier, so the axes come to rest just outside
+  the edge, and no command inside the zone is ever sent. Because the check looks exactly as far
+  ahead as a stop needs, the buffered trajectory (about 2 s of points) is in effect checked
+  ahead of the axes: a trajectory aimed through the Sun is cut off where a stop at full
+  deceleration ends at the edge, not stopped inside. A stop or a hold is never refused.
+- **What is cut off, and how it is reported:** a trajectory is cleared and az and el
+  decelerate to a hold (still enabled) at the edge; homing is aborted the same way
+  (`homing_result` 8, "stopped short of the Sun keep-out zone"); an excitation (system
+  identification) must keep its peak twice over from the zone or is refused, and a running one
+  is stopped. Telemetry carries the cause and time (`MountTelemetry.sun_keepout.stop_reason`,
+  `stop_t_ns`), latched until FaultReset, plus `flags` bit 8 on each axis in the cycles the
+  guard acts. New trajectory points are accepted afterwards and checked the same way, so a
+  plan into the zone just holds at the edge, and one away from it runs. `mount-svc`'s tracker
+  ends a track whose motion the keep-out stopped, and the GUI shows the state, the separation
+  and the last stop beside the trip LED.
+- **When the Sun comes to the mount:** a mount held still, or tracking something slow, can be
+  overtaken by the Sun (15°/h). `mount-rt` does not move on its own: telemetry shows
+  `inside` (separation below the radius) and `mount-rt` logs it. From inside (or right at the
+  edge) a command is allowed only if neither it nor any sampled point of its stop is closer to
+  the Sun than the previous command, so moves away from the Sun always run and nothing goes
+  deeper. *Proposed, not implemented:* an automatic escape (a slew straight away from the Sun
+  when the separation falls below the radius + a margin while the mount holds), and a warning
+  in `mount-svc` when a hold is predicted to be overtaken within the next few minutes. A slew
+  planner in `mount-svc` that routes around the zone would also avoid cut-off slews.
+- **Switching it off:** `sun_keepout: {enabled: false}` in the system file, for a system with no
+  optics or cameras on the mount; `mount-rt` then prints a loud banner at start-up, and the GUI
+  shows "SUN KEEP-OUT OFF". It is on in every system in the repository. `mount-rt` without a
+  system file (its built-in simulation) runs without it.
 
 ## Operations and GUI
 
@@ -1497,7 +1564,7 @@ GPL-3.0-or-later, matching SOEM 2.x. Summary, not legal advice:
 8. **Interoperability:** ASCOM Alpaca/INDI mount driver. *Gate:* an Ekos or N.I.N.A. sequence runs end to end.
 9. **Closed loop:** camera service with calibrated geometry, widefield acquisition, ZWO ROI tracking, offset corrections. *Gate:* target held in the C8 field for a full pass.
 10. **Recording and processing:** SER recording with sidecar telemetry, replay and movie export, camera characterisation and calibration library, automatic exposure and gain, planetary and satellite processing modes. *Gate:* a processed ISS pass movie with windows set from the pose rate, calibrated from the library.
-11. **Daytime safety:** Sun keep-out in `mount-rt` for all motion. *Gate:* no motion command, slew or offset can enter the zone.
+11. **Daytime safety:** Sun keep-out in `mount-rt` for all motion. *Gate:* no motion command, slew or offset can enter the zone. Implemented 2026-12-19 and tested in simulation ([Sun keep-out in mount-rt](#sun-keep-out-in-mount-rt)); still to check on the mount with the C8 capped.
 12. **Sequencer and campaigns:** astrophotography sequences, SOCRATES campaigns. *Gate:* a full night without intervention.
 13. **Fast movers:** ADS-B source; visual tracking with widefield detection. *Gate:* an aircraft and a bird held in the C8 field.
 14. **Observatory:** focuser and autofocus, weather, power, safety supervisor. *Gate:* fault-injection suite passes.

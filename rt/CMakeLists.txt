@@ -27,6 +27,8 @@ add_library(maxmount_rt
         src/trajectory/trajectory.cpp
         src/axis/limiter.cpp
         src/core/controller.cpp
+        src/core/sun.cpp
+        src/core/sun_keepout.cpp
         src/core/realtime.cpp
 )
 add_library(maxmount::rt ALIAS maxmount_rt)
@@ -218,6 +220,7 @@ if (MAXMOUNT_BUILD_TESTS)
             tests/test_limiter.cpp
             tests/test_spsc_ring.cpp
             tests/test_controller.cpp
+            tests/test_sun_keepout.cpp
             tests/test_homing.cpp
             tests/test_brake.cpp
             tests/test_commutation.cpp

@@ -46,6 +46,17 @@ void fill(pb::MountTelemetry& m, const TelemetrySample& s, const std::vector<std
     m.set_inputs_fresh(s.inputs_fresh);
     m.mutable_bus()->set_lost_frames(s.bus_lost_frames);
     m.mutable_bus()->set_working_counter_errors(s.bus_wkc_errors);
+    pb::SunKeepout* k = m.mutable_sun_keepout();
+    k->set_state(static_cast<std::uint32_t>(s.keepout.state));
+    k->set_radius_rad(s.keepout.radius);
+    k->set_has_sun(s.keepout.has_sun);
+    k->set_sun_az_rad(s.keepout.sun_az);
+    k->set_sun_el_rad(s.keepout.sun_el);
+    k->set_has_separation(std::isfinite(s.keepout.separation));
+    if (std::isfinite(s.keepout.separation)) k->set_separation_rad(s.keepout.separation);
+    k->set_inside(s.keepout.inside);
+    k->set_stop_reason(static_cast<std::uint32_t>(s.keepout.stop));
+    k->set_stop_t_ns(s.keepout.stop_t);
     for (std::size_t i = 0; i < s.n_axes; ++i) {
         const AxisTelemetry& a = s.axes[i];
         pb::AxisTelemetry* p = m.add_axes();

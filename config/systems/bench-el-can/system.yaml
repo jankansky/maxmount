@@ -34,6 +34,11 @@ site:
   humidity: 0.5
   dut1_s: auto            # UT1-UTC from IERS Bulletin A (cached weekly), or seconds
 
+# Sun keep-out in mount-rt (see the reference system). Off: az is simulated (its angle is not
+# the mount's) and no optics are on el. Use bench-mixed once the C8 is on.
+sun_keepout:
+  enabled: false
+
 # mount-svc tracking and safety settings.
 tracking:
   horizon_min_el_deg: 10

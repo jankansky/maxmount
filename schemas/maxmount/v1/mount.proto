@@ -180,7 +180,8 @@ message AxisTelemetry {
   uint32 error_code = 7;                // 0x603F; read by SDO while the drive is in Fault
                                         // when the drive cannot map it into a PDO
   // bit0 limited, bit1 starved, bit2 holding, bit3 before-start,
-  // bit4 this axis caused a following-error trip, bit5 exciting, bit6 homing, bit7 homed
+  // bit4 this axis caused a following-error trip, bit5 exciting, bit6 homing, bit7 homed,
+  // bit8 the Sun keep-out cut this axis's motion (this cycle)
   uint32 flags = 8;
   uint32 buffered_points = 9;
   int32 following_error_counts = 10;  // drive-reported (0x60F4), if mapped
@@ -200,8 +201,9 @@ message AxisTelemetry {
   // Homing (flags bit6 = homing, bit7 = homed): state 0 idle, 1 starting, 2 seek, 3 back off,
   // 4 approach, 5 seek reference mark, 6 stopping; result 0 none, 1 homed, 2 aborted,
   // 3 flag not found, 4 reference mark not found, 5 no homing section, 6 no position hint,
-  // 7 the mark is not where the hint puts it. home_offset_rad is what homing added to the
-  // configured axis frame; home_hint_rad the position saved while the axis was last homed.
+  // 7 the mark is not where the hint puts it, 8 stopped short of the Sun keep-out zone.
+  // home_offset_rad is what homing added to the configured axis frame; home_hint_rad the
+  // position saved while the axis was last homed.
   uint32 homing_state = 17;
   uint32 homing_result = 18;
   double home_offset_rad = 19;
@@ -243,6 +245,29 @@ message MountTelemetry {
   bool tripped = 6;     // following-error trip latched; FaultReset clears it
   bool inputs_fresh = 7;
   BusStats bus = 8;
+  SunKeepout sun_keepout = 9;
+}
+
+// The Sun keep-out zone in mount-rt (system.yaml sun_keepout; radius tracking.sun_min_sep_deg):
+// no command takes the az/el pointing direction (alt-az kinematics, over the top included; no
+// pointing model) inside the cone. Motion that could no longer stop outside it is cut off: a
+// trajectory is cleared and az/el decelerate to a hold at the edge, homing is aborted
+// (homing_result 8), excitation is refused or stopped; stop_reason says which (latched until
+// FaultReset). If the Sun comes to a held mount (inside = true), only moves away from it are
+// accepted; mount-rt does not move on its own.
+message SunKeepout {
+  // 0 off (disabled in the system file), 1 no site (az and el may not be enabled or homed),
+  // 2 no az or no el axis (likewise), 3 active.
+  uint32 state = 1;
+  double radius_rad = 2;
+  bool has_sun = 3;             // the site is known
+  double sun_az_rad = 4;        // observed, low-precision ephemeris (~0.01 deg)
+  double sun_el_rad = 5;
+  bool has_separation = 6;
+  double separation_rad = 7;    // the commanded az/el direction to the Sun
+  bool inside = 8;              // separation < radius
+  uint32 stop_reason = 9;       // 0 none, 1 trajectory cut off, 2 homing aborted, 3 excitation stopped
+  int64 stop_t_ns = 10;
 }
 
 // High-rate telemetry is published in batches to keep message rates reasonable.

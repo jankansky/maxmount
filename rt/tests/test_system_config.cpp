@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
 
 #include "maxmount/config/system_config.hpp"
@@ -120,6 +122,75 @@ TEST(SystemConfig, RepositorySystemsLoad) {
         EXPECT_EQ(b.find_axis("el")->node, 2) << name;
     }
     EXPECT_EQ(load_system_config(MAXMOUNT_CONFIG_DIR "/systems/bench-el-vcan/system.yaml").can_interface, "vcan0");
+}
+
+TEST(SystemConfig, SunKeepout) {
+    // Default: on, 30 deg, no site.
+    const SystemConfig plain = parse_system_config(kTwoAxes, kDrives);
+    EXPECT_TRUE(plain.sun_keepout.enabled);
+    EXPECT_NEAR(plain.sun_keepout.radius, 30 * kPi / 180, 1e-12);
+    EXPECT_FALSE(plain.sun_keepout.has_site);
+    EXPECT_FALSE(plain.sun_keepout.site_from_gnss);
+
+    // Made-up site; radius from tracking.sun_min_sep_deg.
+    const SystemConfig fixed = parse_system_config(
+        std::string(kTwoAxes) + "kinematics: altaz_over_the_top\nsite: {latitude_deg: -12.5, longitude_deg: 33.0}\n"
+                                "tracking: {sun_min_sep_deg: 40}\n",
+        kDrives);
+    EXPECT_EQ(fixed.kinematics, "altaz_over_the_top");
+    EXPECT_TRUE(fixed.sun_keepout.has_site);
+    EXPECT_NEAR(fixed.sun_keepout.latitude, -12.5 * kPi / 180, 1e-12);
+    EXPECT_NEAR(fixed.sun_keepout.longitude, 33.0 * kPi / 180, 1e-12);
+    EXPECT_NEAR(fixed.sun_keepout.radius, 40 * kPi / 180, 1e-12);
+
+    const SystemConfig gnss = parse_system_config(
+        std::string(kTwoAxes) + "site: {source: gpsd, gpsd_host: localhost}\nsun_keepout: {site_file: /x/site.json}\n",
+        kDrives);
+    EXPECT_TRUE(gnss.sun_keepout.site_from_gnss);
+    EXPECT_FALSE(gnss.sun_keepout.has_site);
+    EXPECT_EQ(gnss.sun_keepout.gnss_cache, "/x/site.json");
+
+    const SystemConfig off = parse_system_config(std::string(kTwoAxes) + "sun_keepout: {enabled: false}\n", kDrives);
+    EXPECT_FALSE(off.sun_keepout.enabled);
+
+    EXPECT_THROW(parse_system_config(std::string(kTwoAxes) + "kinematics: equatorial\n", kDrives), std::runtime_error);
+    EXPECT_NO_THROW(parse_system_config(std::string(kTwoAxes) + "kinematics: equatorial\nsun_keepout: {enabled: false}\n",
+                                        kDrives));
+    EXPECT_THROW(parse_system_config(std::string(kTwoAxes) + "tracking: {sun_min_sep_deg: 0}\n", kDrives),
+                 std::runtime_error);
+    EXPECT_THROW(parse_system_config(std::string(kTwoAxes) + "site: {latitude_deg: 95, longitude_deg: 0}\n", kDrives),
+                 std::runtime_error);
+
+    // Every system in the repository has a site or gpsd, and the keep-out on.
+    for (const char* name : {"maxmount-reference", "bench-az", "bench-el", "bench-optics", "sim-altaz"}) {
+        const SystemConfig s = load_system_config(std::string(MAXMOUNT_CONFIG_DIR "/systems/") + name + "/system.yaml");
+        EXPECT_TRUE(s.sun_keepout.enabled) << name;
+        EXPECT_TRUE(s.sun_keepout.has_site || s.sun_keepout.site_from_gnss) << name;
+        EXPECT_NEAR(s.sun_keepout.radius, 30 * kPi / 180, 1e-12) << name;
+    }
+}
+
+TEST(SystemConfig, GnssSiteCache) {
+    const auto dir = std::filesystem::temp_directory_path() / "maxmount-test-gnss";
+    std::filesystem::create_directories(dir);
+    const std::string path = (dir / "site-gnss.json").string();
+    {
+        std::ofstream f(path);
+        f << R"({"latitude_deg": 12.5, "longitude_deg": -45.25, "height_m": 3.0, "n_fixes": 10,
+                 "eph_m": 2.5, "time_unix": 1800000000.5, "source": "gpsd"})";
+    }
+    const auto g = load_gnss_site(path);
+    ASSERT_TRUE(g.has_value());
+    EXPECT_NEAR(g->latitude, 12.5 * kPi / 180, 1e-12);
+    EXPECT_NEAR(g->longitude, -45.25 * kPi / 180, 1e-12);
+    EXPECT_DOUBLE_EQ(g->time_unix, 1800000000.5);
+    EXPECT_FALSE(load_gnss_site((dir / "missing.json").string()).has_value());
+    {
+        std::ofstream f(path);
+        f << "{\"latitude_deg\": 123, \"longitude_deg\": 0}";
+    }
+    EXPECT_FALSE(load_gnss_site(path).has_value());
+    std::filesystem::remove_all(dir);
 }
 
 TEST(SystemConfig, ParsesZenohSection) {

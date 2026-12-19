@@ -208,6 +208,7 @@ def track(
                 check_stop()
                 time.sleep(0.2)
 
+        started_ns = time.time_ns()
         for axis in AXES:
             ok, msg = client.enable(axis)
             if not ok:
@@ -266,6 +267,12 @@ def track(
                 planned = {"az": pa[0] + d_az, "el": pe[0] + d_el}
             if tel.tripped:
                 raise TrackAborted("following-error trip in mount-rt")
+            k = tel.sun_keepout
+            if k.stop_reason and k.stop_t_ns >= started_ns:
+                # mount-rt cut the motion off at the zone's edge and holds az/el there.
+                sep = f" {np.degrees(k.separation_rad):.1f} deg from the Sun" if k.has_separation else ""
+                raise TrackAborted(f"mount-rt's Sun keep-out stopped the mount{sep} "
+                                   f"(zone {np.degrees(k.radius_rad):.0f} deg)")
             for a in tel.axes:
                 if a.axis not in AXES:
                     continue

@@ -170,6 +170,7 @@ function MountPanel({ tel, act }) {
       ${led('az', 'az')} ${led('el', 'el')}
       <span class=${'led ' + (tel?.enabled ? 'on' : '')}><i></i>enabled</span>
       <span class=${'led ' + (tel?.tripped ? 'fault' : '')}><i></i>${tel?.tripped ? 'TRIPPED' : 'no trip'}</span>
+      ${keepoutLed(tel?.sun_keepout)}
     </div>
     <button class="btn stop" onClick=${() => act('stop')} title="decelerate every axis to rest, apply the brakes and disable">STOP</button>
     <div class="grid2">
@@ -177,6 +178,18 @@ function MountPanel({ tel, act }) {
       <button class="btn" onClick=${() => act('park')}>Park</button>
     </div>
   </section>`;
+}
+
+// mount-rt's Sun keep-out (gateway _keepout_json): red when it cannot check (no site), has cut
+// a motion off (latched until a fault reset) or the Sun has come within the zone.
+function keepoutLed(k) {
+  if (!k) return null;
+  if (k.state === 'off') return html`<span class="led fault" title="sun_keepout disabled in the system file"><i></i>SUN KEEP-OUT OFF</span>`;
+  if (k.state !== 'active') return html`<span class="led fault" title="az and el cannot be enabled"><i></i>keep-out: ${k.state}</span>`;
+  const sep = k.separation_deg == null ? '' : ` ${k.separation_deg.toFixed(0)}°`;
+  const bad = k.inside || k.stop;
+  const tip = `Sun keep-out ${k.radius_deg.toFixed(0)}°` + (k.stop ? `; last: ${k.stop} (fault reset clears)` : '');
+  return html`<span class=${'led ' + (bad ? 'fault' : 'on')} title=${tip}><i></i>${k.inside ? 'IN SUN ZONE' : k.stop ? 'sun stop' : 'sun'}${sep}</span>`;
 }
 
 function TargetCard({ status, openDialog, now }) {
@@ -1453,6 +1466,11 @@ function noteEvents(prev, m, events, faults) {
     }
   }
   if (prev && !prev.tripped && m.tripped) push('following-error trip: all axes quick-stopped', true);
+  const k = m.sun_keepout, pk = prev?.sun_keepout;
+  if (k?.stop && pk && pk.stop_t_ns !== k.stop_t_ns) {
+    push(`Sun keep-out: ${k.stop}, ${k.separation_deg?.toFixed(1)}° from the Sun (zone ${k.radius_deg.toFixed(0)}°)`, true);
+  }
+  if (k?.inside && pk && !pk.inside) push(`pointing inside the Sun keep-out zone (${k.separation_deg?.toFixed(1)}° from the Sun)`, true);
   if (prev && prev.tripped && !m.tripped) push('trip cleared');
 }
 

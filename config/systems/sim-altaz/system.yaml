@@ -12,7 +12,7 @@ realtime:
   priority: 80
   command_lead_us: 1000
 
-# Observatory site (mount-svc): East Arlington, MA (neighbourhood centre), for simulation.
+# Site (mount-svc, Sun keep-out): East Arlington, MA (neighbourhood centre), for simulation.
 site:
   latitude_deg: 42.405
   longitude_deg: -71.135
@@ -95,6 +95,10 @@ optics:
 
 pointing_run:
   settle_s: 1
+
+# Sun keep-out in mount-rt (see the reference system): radius tracking.sun_min_sep_deg, site above.
+sun_keepout:
+  enabled: true
 
 tracking:
   horizon_min_el_deg: 10

@@ -25,7 +25,7 @@ time:
   pps_device: /dev/pps0      # GNSS module with PPS on a GPIO pin
   max_clock_error_us: 10     # refuse satellite passes above this
 
-# Observatory site (mount-svc). source: gpsd takes latitude, longitude and ellipsoidal height
+# Site (mount-svc, Sun keep-out). source: gpsd takes latitude, longitude and ellipsoidal height
 # from the GNSS receiver (averaged, cached for when there is no fix). To set them by hand instead,
 # remove `source` and give latitude_deg, longitude_deg (east positive) and height_m (WGS84).
 site:
@@ -35,6 +35,10 @@ site:
   temperature_c: 10
   humidity: 0.5
   dut1_s: auto            # UT1-UTC from IERS Bulletin A (cached weekly), or seconds
+
+# Sun keep-out in mount-rt (see the reference system): radius tracking.sun_min_sep_deg, site above.
+sun_keepout:
+  enabled: true
 
 # mount-svc tracking and safety settings.
 tracking:
