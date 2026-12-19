@@ -173,6 +173,10 @@ TEST_F(ControllerTest, FollowingErrorFaultNeedsReset) {
     EXPECT_EQ(s.axes[1].state, cia402::State::OperationEnabled);
     ctl->post({CommandType::FaultReset, 0, {}});
     s = step(50);
+    EXPECT_EQ(s.axes[0].state, cia402::State::SwitchOnDisabled);  // reset, but not re-enabled
+    EXPECT_EQ(s.axes[1].state, cia402::State::OperationEnabled);  // untouched
+    ctl->post({CommandType::Enable, 0, {}});
+    s = step(50);
     EXPECT_EQ(s.axes[0].state, cia402::State::OperationEnabled);
 }
 

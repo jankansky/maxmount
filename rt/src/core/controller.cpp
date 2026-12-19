@@ -136,6 +136,15 @@ void Controller::apply(const Command& c) noexcept {
             break;
         case CommandType::FaultReset:
             for (auto& ax : axes_) {
+                // A faulted or tripped axis comes back disabled: it is enabled again only by a
+                // new Enable, never by the reset itself (an axis without a brake would otherwise
+                // start holding wherever it sagged to, with no one asking).
+                if (ax.tripped || ax.master.state() == cia402::State::Fault ||
+                    ax.master.state() == cia402::State::FaultReactionActive) {
+                    ax.enabled = false;
+                    ax.stopping = false;
+                    ax.free = false;
+                }
                 ax.master.request_fault_reset();
                 ax.tripped = false;
             }

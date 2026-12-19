@@ -27,7 +27,8 @@ enum class CommandType : std::uint8_t {
     Enable,           // axis = index or kAllAxes: Operation Enabled, follow the trajectory
     Disable,          // axis = index or kAllAxes: decelerate to rest, then disable
     QuickStop,        // all axes: drive-side quick stop
-    FaultReset,       // all axes: request a fault reset; also clears a following-error trip
+    FaultReset,       // all axes: request a fault reset; also clears a following-error trip.
+                      // Faulted or tripped axes come back disabled (a new Enable re-enables).
     ClearTrajectory,  // axis = index or kAllAxes
     PushPoint,        // append point to axis
     Excite,           // axis = index: add a multisine to the axis's command (system identification)
