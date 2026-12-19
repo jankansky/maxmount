@@ -88,7 +88,10 @@ startup_sdo:           # written at PRE-OP -> SAFE-OP, before the PDO mapping
 # the axis disabled. Changes stay in RAM: a drive reset reloads the setup from EEPROM.
 service_sdo:
   - {index: 0x2064, size: 4, access: rw, mask: 0x0000000C, equals: 0x00000004}
-  - {index: 0x2065, size: 4, access: w, disabled_only: true}
+  # While enabled, only to start or stop the drive's data logger: 0x2064 last set to LOG_PTR
+  # (0x0365 on F510-F515 firmware), data memory, 16-bit, no auto-increment
+  # (hardware/commissioning.md, "The drive's data logger").
+  - {index: 0x2065, size: 4, access: w, disabled_only: true, while_enabled: {after: 0x2064, values: [0x03650084]}}
   - {index: 0x2066, size: 4, access: r}
 
 # TML variables in the drive's data memory (16-bit word addresses). P091.064 does not list

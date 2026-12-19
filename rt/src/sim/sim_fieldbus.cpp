@@ -259,6 +259,15 @@ bool SimFieldbus::send() {
     for (std::size_t i = 0; i < drives_.size(); ++i) {
         drives_[i].step(outputs_[i], cycle_s_);
     }
+    {
+        // Drive memory (the logger and the variables it samples): one position-loop period.
+        std::lock_guard lock(mem_mu_);
+        for (std::size_t i = 0; i < drives_.size(); ++i) {
+            if (!mem_[i]) continue;
+            const Cia402Inputs& in = drives_[i].inputs();
+            mem_[i]->step(in.position_actual, outputs_[i].target_position, in.torque_actual);
+        }
+    }
     ++stats_.cycles;
     return true;
 }

@@ -24,3 +24,6 @@ build-*/
 
 # Manufacturer manuals and CAD (copyrighted; see hardware/README.md)
 hardware/vendor/
+
+# Per-session system file written by tools/bench_el_can.py range
+config/systems/bench-el-can-session/

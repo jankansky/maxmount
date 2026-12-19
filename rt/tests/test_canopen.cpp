@@ -403,3 +403,57 @@ TEST_F(CanopenTest, ServiceSdoFromAnotherThreadWhileRunning) {
     EXPECT_EQ(got, 71333u);
     EXPECT_EQ(step(1).axes[0].state, cia402::State::OperationEnabled);
 }
+
+// The drive's data logger over CAN while the axis moves (service SDOs from another thread, as
+// svc drivemem does them): the samples are the drive's own positions, one per drive period.
+TEST_F(CanopenTest, DataLoggerOverServiceSdoWhileMoving) {
+    make();
+    ASSERT_TRUE(start()) << fb->last_error();
+    make_controller();
+    const Profile p{0.01, 2 * kPi / 4.0};
+    push_profile(p, 0.0, 8.0);
+    ctl->post({CommandType::Enable, kAllAxes, {}});
+    step(2000);
+    constexpr std::uint16_t b = 0xC100, n = 400;
+    const std::uint16_t hdr[] = {n, 1, 1, static_cast<std::uint16_t>(b + 5 + 4), 0x02C0, 0x02C1, 0x0228, 0x0229, 0};
+    auto sel = [](std::uint16_t a, bool b32) {
+        return static_cast<std::uint32_t>(a) << 16 | 0x84u | (b32 ? 1u : 0u);
+    };
+    std::vector<std::uint32_t> raw;
+    std::atomic<bool> done{false};
+    bool ok = true;
+    std::thread svc([&] {
+        auto put = [&](std::uint16_t a, std::uint16_t v) {
+            ok = ok && fb->write_sdo(0, 0x2064, 0, sel(a, false), 4) && fb->write_sdo(0, 0x2065, 0, v, 4);
+        };
+        for (std::uint16_t k = 0; k < 9; ++k) put(static_cast<std::uint16_t>(b + k), hdr[k]);
+        put(0x0365, b + 1);  // start (position-loop source)
+        for (int tries = 0; tries < 10'000 && ok; ++tries) {
+            ok = fb->write_sdo(0, 0x2064, 0, sel(b, false), 4);
+            const auto left = fb->read_sdo(0, 0x2066, 0, 4);
+            if (!left || (*left & 0xFFFF) == 0) break;
+        }
+        put(0x0365, 0);  // stop
+        for (std::uint16_t a = hdr[3]; a < hdr[3] + 4 * n && ok; a += 2) {
+            ok = fb->write_sdo(0, 0x2064, 0, sel(a, true), 4);
+            const auto v = fb->read_sdo(0, 0x2066, 0, 4);
+            ok = ok && v.has_value();
+            if (v) raw.push_back(*v);
+        }
+        done = true;
+    });
+    for (int i = 0; i < 2'000'000 && !done; ++i) {
+        const TelemetrySample s = step(1);
+        ASSERT_EQ(s.axes[0].state, cia402::State::OperationEnabled);
+    }
+    svc.join();
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(raw.size(), 2u * n);
+    double moved = 0;
+    for (std::size_t i = 1; i < n; ++i) {
+        EXPECT_EQ(raw[2 * i] - raw[2 * (i - 1)], 1u) << i;  // ATIME: one sample per drive period
+        moved += std::abs(static_cast<double>(static_cast<std::int32_t>(raw[2 * i + 1]) -
+                                              static_cast<std::int32_t>(raw[2 * i - 1])));
+    }
+    EXPECT_GT(moved, 100.0);  // APOS changed while it logged: the axis was moving
+}

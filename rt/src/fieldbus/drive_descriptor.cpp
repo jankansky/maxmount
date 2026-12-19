@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "maxmount/fieldbus/drive_descriptor.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <set>
 
@@ -236,7 +237,8 @@ void PdoCodec::decode(const std::uint8_t* src, Cia402Inputs& in) const noexcept 
 }
 
 std::string check_service_sdo(const DriveDescriptor& d, std::uint16_t index, std::uint8_t subindex,
-                              std::uint8_t size, bool write, std::uint32_t value, bool axis_enabled) {
+                              std::uint8_t size, bool write, std::uint32_t value, bool axis_enabled,
+                              const std::function<std::optional<std::uint32_t>(std::uint16_t)>& last_written) {
     char obj[24];
     std::snprintf(obj, sizeof(obj), "0x%04X:%02X", index, subindex);
     for (const ServiceSdo& e : d.service_sdo) {
@@ -249,7 +251,13 @@ std::string check_service_sdo(const DriveDescriptor& d, std::uint16_t index, std
             std::snprintf(why, sizeof(why), "%s: value & 0x%X must be 0x%X", obj, e.mask, e.equals);
             return why;
         }
-        if (e.disabled_only && axis_enabled) return std::string(obj) + " may be written only with the axis disabled";
+        if (e.disabled_only && axis_enabled) {
+            const auto sel = e.while_enabled_after && last_written ? last_written(e.while_enabled_after)
+                                                                   : std::optional<std::uint32_t>{};
+            const bool allowed = sel && std::find(e.while_enabled_values.begin(), e.while_enabled_values.end(), *sel) !=
+                                            e.while_enabled_values.end();
+            if (!allowed) return std::string(obj) + " may be written only with the axis disabled";
+        }
         return {};
     }
     return std::string(obj) + " is not in the drive descriptor's service_sdo list";

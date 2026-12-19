@@ -1004,9 +1004,28 @@ command = drive demand 0x6062, following error 0x60F4 at 2 ms):
 | 1 °/s | 8° | 6.4–8.1″ | 26–50″ | 0.31–0.38 s | ≤ 0.06″ |
 | 2 °/s | 10° | 10.9–11.8″ | 45–56″ | 0.33–0.43 s | ≤ 0.07″ |
 
-At 60–900″/s the error is dominated by a **position-periodic disturbance with a period of about
-0.33° of el** (20 s at 60″/s, 7 s at 180″/s): likely motor cogging or belt/pulley mesh; a
-candidate for a feedforward table. At 1–2 °/s short 20–50″ spikes appear during cruise.
+**Position-dependent error.** At 60–900″/s most of the error is a bumpy pattern tied to el
+position, with bumps roughly 0.3–0.4° apart (20 s at 60″/s, 7 s at 180″/s). It is not a clean
+periodic signal: fitted one period at a time over the 0.25 °/s cruise, the best period is
+0.38°, and the phase wanders by about 120°.
+
+Within this session the pattern repeats by position:
+- **Up against down at the same speed,** with slow trends removed and multiplied by the
+  direction of travel, the patterns correlate +0.83 at 60″/s, +0.88 at 180″/s and +0.87 at
+  900″/s.
+- **Subtracting the up run's pattern** from the down run takes it from 0.76″ to 0.43″ rms at
+  60″/s, and from 3.1″ to 1.7″ at 900″/s.
+- **It flips sign with direction.** That suggests drag that changes with position (belt mesh,
+  pulley runout) rather than cogging, which would push the same way in both directions.
+- **At 1–2 °/s** the pattern is at 3–6 Hz, near the loop bandwidth. The loop's lag shifts it in
+  opposite directions going up and going down, and the two no longer match (correlation +0.03
+  and −0.62). So a correction table must hold torque, applied as current feedforward. A table
+  of following error would not work.
+
+The pattern costs under about 2″ rms up to 180″/s. It is a candidate for a torque table only if
+full-range current sweeps (60–180″/s, both directions) agree across days and with the C8 on.
+At 1–2 °/s short 20–50″ spikes also appear during cruise. (Analysis: offline, from this log,
+2026-12-18.)
 
 **PVT over CAN** (host-streamed, relative, 20 ms points, +0.3° and back at 0.2 °/s): all points
 accepted with the integrity check on; demand matches the plan to 1.2 counts rms in drive-clock
@@ -1027,9 +1046,169 @@ returned to exactly 0 counts of demand.
   2.5 s); 0x0F resumes. Use this for host aborts. Faults and STO always release the axis.
 
 **Open for el:** rebalance and repeat the imbalance sweep; communication loss with 0x6007 = 3
-(quick stop, holding); friction feedforward and the 0.33° periodic term; C8 attach with session
+(quick stop, holding); friction feedforward; full-range current sweeps to test whether the position-dependent error repeats; C8 attach with session
 limits (software limits, following-error abort 0.5°, current limit 4 A); store the 8 Hz gains in
 EEPROM once settled for the C8.
+
+## The drive's data logger (decoded 2026-12-18, not yet run)
+
+The iPOS drives can record chosen variables into their own RAM, sampled by the drive at the
+position-loop rate (1 kHz) or the current-loop rate (10 kHz). Read back afterwards, the record has exact
+timing, which neither CAN TPDOs nor RS-232 polling give. EasyMotion's Logger view uses this.
+
+**How the procedure was decoded:** static reading of EasyMotion Studio II's `ESM_Model.dll`
+(`LoggerHelper`: StartLoggerRecord, EndRecord, ReadLoggerPoint, GetCurvePoints,
+ChangeMemBufferSettings), the TML help (the STARTLOG/STOPLOG binary-code tables) and the F514K
+variable table. No vendor code was run.
+
+**The procedure:**
+
+- **Buffer.** A block of drive RAM starting at B, with B a multiple of 4. It holds a header,
+  then the samples:
+
+  | Word | Content |
+  |---|---|
+  | B+0 | points still to take: N when set up, **counted down by the drive** |
+  | B+1 | 1 (meaning unknown; EasyMotion always writes 1) |
+  | B+2 | skip: one sample every *skip* loop periods |
+  | B+3 | B + 5 + nw: where the samples start (nw = words per point) |
+  | B+4 … | the address of each logged word (a 32-bit variable takes addr and addr+1), then 0 |
+  | B+5+nw … | the samples, point after point: point i at B + 5 + nw + i·nw |
+
+- **Start.** Write `LOG_PTR` (0x0365) = B + source, where source 1 is the position/speed loop
+  (1 kHz) and source 2 the current loop (10 kHz). This was measured on el on 2026-12-19; the
+  decode had guessed them the other way round. TML's `STARTLOG n` is the same operation: its binary code
+  is SRB 0x0365, AND 0x7FFC, OR n. So `LOG_PTR` is EasyMotion's (name-obfuscated) variable.
+- **Progress.** Read B+0: N − [B+0] points are done. EasyMotion reads points while logging
+  runs and finishes at [B+0] = 0.
+- **Stop.** Write `LOG_PTR` = 0. EasyMotion's EndRecord does this, and so does STOPLOG
+  (SRB 0x0365, 0x7FFC, 0).
+- **Time axis.** EasyMotion's "AquisitionTime" (address 0xFFFF in its logger files) is computed
+  on the host as i × skip × loop period. It is not logged.
+
+**Where the buffer goes on el (F514K):**
+
+- RAM is 0xC000–0xFFFF; EasyMotion's product file gives RAMStart 0xC000 and RAMSize 0x4000.
+- No firmware variables are at 0xC000 or above.
+- The PVT buffer is at 0xC000 and takes 9 words × 0x2073 points, which is 0xC000–0xC086 at
+  mount-rt's capacity of 15.
+- The cam area starts at 0xCE00; el uses no cams.
+- So B = 0xC100 leaves about 16,100 words. EasyMotion's own default for this drive is 2600 points
+  of 6 words, which spans the same area.
+- At 1 kHz this gives about 3.2 s of 5 words (ATIME, APOS, IQREF) or 5.4 s of 3 words
+  (APOS, IQREF).
+
+**Tool:** `tools/tml_logger.py` (RS-232, F514K only).
+- Without `--yes` it only reads: `LOG_PTR`, `PVTBUFBEGIN` (0x0864) and `PVTBUFLEN` (0x0865), and
+  prints the plan.
+- With `--yes` it:
+  - checks that the buffer is aligned, lies in RAM and misses the PVT buffer, and refuses if
+    `LOG_PTR` is not 0;
+  - writes and reads back the header;
+  - starts the logger and follows the countdown;
+  - writes `LOG_PTR` = 0 and reads the samples.
+- It has been tested only against a simulated drive that behaves as decoded above.
+
+**First test (reads, then RAM writes only; axis disabled; no motion; needs a go-ahead):**
+`--vars ATIME APOS --points 200 --yes`, then the same with `--source current`. This should
+answer five questions:
+1. Does the header take?
+2. Does B+0 count down?
+3. Does the drive clear `LOG_PTR` by itself at the end?
+4. Do the ATIME steps equal skip at source 2?
+5. At source 1, the steps give the current-loop rate as a fraction of the position loop.
+
+**Results, 2026-12-19** (el; logger output in `hardware/vendor/technosoft/logger_20261219-*`):
+- **Disabled:** the header takes and `LOG_PTR` reads back B+2 (or B+1), but the drive takes **no
+  samples** at either source: B+0 stays 200. The logger runs only with the power stage on.
+- **Enabled, holding** (at source 2, 200 points): over RS-232, and through mount-rt over CAN
+  (header written while disabled, started while enabled). Both took 200 points.
+  1. The header takes.
+  2. B+0 counts down.
+  3. The drive does **not** clear `LOG_PTR` at the end: the tools stop it with `LOG_PTR` = 0.
+  4. **ATIME steps 1 every 10 samples** (179 zeros, 20 ones). ATIME counts about 1 ms (248
+     counts in about 0.24 s, read over RS-232). So source 2 samples at about **10 kHz**: the
+     current loop. 200 points is 20 ms.
+  5. **Source 1** (second hold, same two paths): ATIME steps exactly 1 per point, so source 1 is
+     the **1 kHz position loop**. The decode had the two the other way round: fixed in
+     `drivelog.py` (`SOURCES`, `PERIOD_S`) and the tools. No phasing search at this enable (el
+     −2.1178° before and after; −2.1176° after disabling).
+- 32-bit samples are low word first: ATIME and APOS read sensibly (APOS −167,373 counts, about
+  −2.35° on the load scale; mount-rt showed −2.41° with its own zero).
+- The enable started el's **a/b phasing search** (first enable after the drive powered up):
+  el went from −0.06° to +3.54°, then to −2.41° in about 3 s before OperationEnabled. Holding
+  error after that was 0.25–0.5″. After disabling, el sagged 0.29° in 1 s and kept creeping
+  (about 0.002°/10 s): imbalance, no brake. `bench_el_can.py` now reads el's position after
+  enabling and aborts if the search left it outside the window.
+
+**Not yet known:**
+- what B+1 means;
+
+**Through mount-rt (EtherCAT or CAN):** `tools/drive_logger.py`. It uses
+`svc/src/maxmount_svc/drivelog.py`, which `tools/tml_logger.py` shares, and drivemem's
+0x2064/0x2065/0x2066 service SDOs.
+- **Header:** written only with the axis disabled, as for any drive-memory write.
+- **Start and stop:** allowed while the axis is enabled, through the drive descriptors' service
+  rule `while_enabled: {after: 0x2064, values: [0x03650084]}`. mount-rt accepts a 0x2065 write
+  on an enabled axis only if the last 0x2064 it wrote there selects `LOG_PTR`, as a 16-bit data
+  word with no auto-increment. Because mount-rt checks the selection it actually last wrote, a
+  select from another client between the two SDOs gets the write refused, not misdirected.
+  For writes with the axis disabled the old hazard remains (Hall check notes above): the two
+  SDOs are still separate requests.
+- **So a record can start in the middle of a move:** set up while disabled (`--setup-only`),
+  enable and move, then `--start-only`.
+- **Tested in simulation:** the simulated drive memory and the simulated CANopen node implement
+  the logger as decoded above. Tested over the CAN backend while moving (rt test
+  `DataLoggerOverServiceSdoWhileMoving`) and end to end through mount-rt
+  (`svc/tests/test_drivelog.py`).
+- **Read-back cost on CAN:** two SDOs per two words, so about 15–30 s per 10,000 words.
+  Auto-increment reads would halve that, but they are not yet tried on the drive.
+
+## First bench session: el on CAN (mount-rt's CANopen backend)
+
+Each step is one `tools/bench_el_can.py` command, run on the Pi from the repository with
+`svc/.venv/bin/python`. Results are saved in `~/.local/state/maxmount/bench/` (JSON, and NPZ for
+traces). Steps marked **go-ahead** write to the drive or move el: run them only with the user's
+explicit go-ahead for that step, with the E-stop at hand.
+
+| # | Step | Drive | Pass when |
+|---|---|---|---|
+| 0 | Build on the Pi: mount-rt (with Zenoh and the capabilities), `canopen-node-sim`, tests | — | builds; `preflight` lists them |
+| 1 | `preflight` | reads only (listens on can0) | can0 up, 1 Mbit/s, ERROR-ACTIVE, txqueuelen ≥ 100; no mount-rt running |
+| 2 | `rehearse --setup-vcan` | **none**: vcan0 and `canopen-node-sim` | SocketCAN tests pass; moves and a ±2° sweep complete without an abort; a simulated drive power cycle while enabled faults el, and FaultReset clears the fault and leaves el disabled (mount-rt never re-enables an axis by itself) |
+| 3 | `logger --yes` (**go-ahead given 2026-12-18; done 2026-12-19**: no samples while disabled; run again enabled, see the results under "The drive's data logger") | RAM 0xC100–0xC17C and `LOG_PTR`; disabled | the five questions in "The drive's data logger" answered |
+| 4 | `monitor --yes` (**go-ahead**) | start-up table into RAM (PDOs, mode 7, PVT, 0x605A = 6, 0x6007 = 1, guarding); never enabled | no alarm lines; statusword and position plausible |
+| 4a | `range LO HI` (optional; after checking the mount by eye) | none: writes `config/systems/bench-el-can-session/system.yaml` (git-ignored), bench-el-can with el limited to LO..HI | the range keeps the readhead off the tape blank; then use that file below (`SYS=…` and `--system …`) |
+| 5 | `SYS=config/systems/bench-el-can/system.yaml tools/mm start rt`, then `moves --yes` (**go-ahead**) | enables el; moves of ±0.1° and ±0.5°, then constant rates of 15–900″/s, up to 2° from where el stands | no abort; **el went up on the first +0.1° move** (else `invert: true`); following errors close to the profile-position table above |
+| 6 | `sweep --yes` (**go-ahead**; default 180″/s over the whole range: about 13 min at ±9.5°, about 1 h for 90°; `--from`/`--to` for part, `--speeds 900` for a quick survey) | enables el, full-range constant-speed passes recording motor current | no abort; friction and imbalance agree with the earlier sweep |
+| 7 | Later sessions: `sweep --yes --compare <earlier output>` | as 6 | the torque patterns correlate across sessions: only then is a position-indexed torque table worth building |
+
+Not in the script (manual, separate go-aheads): communication loss with 0x6007 = 3; the
+imbalance sweep after rebalancing; the 8 Hz gains into EEPROM.
+
+**Aborts:** `moves` and `sweep` quick-stop el if any of these happen:
+- a mount-rt following-error trip;
+- a drive fault;
+- a drive following error over `--abort-arcsec` (120″).
+
+**First enable after the drive powers up:** the a/b phasing search moves el, up to 9° at the
+load (2026-12-19: +3.5°, then −2.4°). Keep clear of el and start well inside the range.
+Later enables keep the phasing until the drive resets.
+
+After a quick stop el stays powered and holding (0x605A = 6). The scripts disable el only at
+rest. Every commanded position stays 0.5° inside the system's el limits: ±10° in
+bench-el-can, or the session range from `range`.
+
+**Bench session 2026-12-19 (mount-rt on CAN, `tools/bench_el_can.py`):** preflight and the vcan
+rehearsal passed; `monitor` clean; `moves` from −2.11°: following error (0x60F4) rms 0.16–0.20″ at
+15″/s, 0.32–0.38″ at 180″/s, 0.7″ at 900″/s, peaks ≤ 3.1″; ±0.5° steps 0.7–0.8″ rms. `sweep`
+−9.5° to +9.5° and back at 180″/s, no abort: following error 0.25″ rms, peak 1.3″. Motor current
+(0x6077 is drive units, 1638 per A, not per mille of rated): up +0.24 A, down −1.62 A, so
+friction 0.93 A and imbalance −0.69 A (−0.71 A near −4.5° before). After removing trends
+over 0.6°, the current pattern (0.10–0.12 A rms, peaks 0.5–0.7 A) **repeats between up and down
+with the same sign** (correlation +0.88): a position-dependent torque, not a drag. Its strongest
+period is **0.37°** (then 0.68°). One session only: repeat with `--compare` before building a
+table. el's direction (`invert:`) is still to check by eye.
 
 ## After commissioning, in maxmount
 

@@ -195,7 +195,7 @@ before code depends on them.
   abort is a CiA 402 quick stop (0x6085 decelerates, 0x605A = 6: the axis stays powered and
   holding); a fault is the drive's own.
 - **Identification** stays outside the point stream: multisine excitation through PVT is band-
-  limited by T. On CAN it uses the drive's data logger (being decoded) or 1 kHz TPDO streaming,
+  limited by T. On CAN it uses the drive's data logger (decoded, `hardware/commissioning.md`; not yet run) or 1 kHz TPDO streaming,
   driven by the Python tools.
 
 **Integration with the Controller (mixed EtherCAT + CAN; design, 2026-12-18).** Reviewed
@@ -255,7 +255,7 @@ limiter's piecewise-polynomial output to well under a count).
 | Fault, fault reset | unchanged (statusword/controlword via PDO); emergencies decoded into `error_code` |
 | Force-off after 2 s | unchanged |
 | Homing | refused at first (`NotConfigured`): el has no reference mark; az homes on EtherCAT. Later possible with the touch probe (latched drive-side, exact) at slow speeds |
-| Excitation (identification) | refused at first. Not a PVT limit as such: each point carries its own segment time (1–511 samples), so the backend could switch to 1–2 ms points while exciting (≈ 50–125 Hz usable, 7–13 % bus load, a deeper buffer against USB stalls). The harder part is the response at 1 kHz with exact timing: TPDOs carry Pi-side (USB-jittered) timestamps, so the drive's data logger is the clean source (its set-up still to be decoded from an EasyMotion capture). Until then identification on CAN stays with the Python tools |
+| Excitation (identification) | refused at first. Not a PVT limit as such: each point carries its own segment time (1–511 samples), so the backend could switch to 1–2 ms points while exciting (≈ 50–125 Hz usable, 7–13 % bus load, a deeper buffer against USB stalls). The harder part is the response at 1 kHz with exact timing: TPDOs carry Pi-side (USB-jittered) timestamps, so the drive's data logger is the clean source (decoded from EasyMotion II; `tools/tml_logger.py` over RS-232, `tools/drive_logger.py` through mount-rt, which may start it while the axis moves; first drive test pending). Until then identification on CAN stays with the Python tools |
 | Brake | unchanged logic; el has none |
 | Commutation checks | search watch unchanged. The runaway check differences positions twice over 10 ms windows; with USB-jittered CAN timestamps that is noise (1 ms at 1 °/s ≈ 20 °/s² of false acceleration). Later: torque and velocity (0x6077, 0x606C) in one TPDO with the drive clock, over 30–50 ms windows (slower, ≈ 50–100 ms). Off for now (el: not configured) |
 | Probe watch | off on CAN axes |

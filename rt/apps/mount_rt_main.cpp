@@ -21,7 +21,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -588,12 +590,17 @@ private:
             const auto st = last.axes[axis].state;
             const bool enabled = st == cia402::State::OperationEnabled || st == cia402::State::QuickStopActive ||
                                  st == cia402::State::FaultReactionActive;
-            const std::string why = check_service_sdo(sys_.axes[axis].descriptor, r.index, r.subindex, r.size, r.write,
-                                                      r.value, enabled);
-            if (!why.empty()) return {false, "Sdo: " + why, {}};
             const auto i = static_cast<std::size_t>(axis);
+            std::lock_guard<std::mutex> lk(sdo_mu_);
+            const auto last_written = [&](std::uint16_t index) -> std::optional<std::uint32_t> {
+                const auto it = sdo_written_[i].find(index);
+                return it == sdo_written_[i].end() ? std::nullopt : std::optional<std::uint32_t>(it->second);
+            };
+            const std::string why = check_service_sdo(sys_.axes[axis].descriptor, r.index, r.subindex, r.size, r.write,
+                                                      r.value, enabled, last_written);
+            if (!why.empty()) return {false, "Sdo: " + why, {}};
             if (r.write) {
-                if (!bus_->write_sdo(i, r.index, r.subindex, r.value, r.size)) return {false, "Sdo: the write failed", {}};
+                if (!service_write(i, r.index, r.subindex, r.value, r.size)) return {false, "Sdo: the write failed", {}};
                 return {true, "written", {}};
             }
             const auto v = bus_->read_sdo(i, r.index, r.subindex, r.size);
@@ -737,12 +744,15 @@ private:
             return;
         }
         // Technosoft drive memory: the address (and 16-bit, data memory, no auto-increment) to
-        // 0x2064, then the word from 0x2066, as svc/drivemem.py does it. A tool doing the same
-        // through mount-rt's service SDO at this moment could interleave; it is one read per search.
+        // 0x2064, then the word from 0x2066, as svc/drivemem.py does it; both under the service
+        // lock, so a tool's access through mount-rt's service SDO cannot come between them.
         constexpr std::uint32_t kCfgData = 0x04, kCfgNoInc = 0x80;
         const std::uint32_t cfg = (static_cast<std::uint32_t>(cc.theta_address) << 16) | kCfgNoInc | kCfgData;
         std::optional<std::uint32_t> v;
-        if (bus_->write_sdo(i, 0x2064, 0, cfg, 4)) v = bus_->read_sdo(i, 0x2066, 0, 4);
+        {
+            std::lock_guard<std::mutex> lk(sdo_mu_);
+            if (service_write(i, 0x2064, 0, cfg, 4)) v = bus_->read_sdo(i, 0x2066, 0, 4);
+        }
         if (!v) {
             fail("cannot read the commutation angle (drive memory 0x" + hex4(cc.theta_address) + ")");
             return;
@@ -1060,6 +1070,22 @@ private:
     std::array<CommutationState, kMaxAxes> commutation_seen_{};
     std::array<std::uint32_t, kMaxAxes> hall_checked_{};  // search count last Hall-checked
     std::array<std::uint16_t, kMaxAxes> fault_code_{};
+    // Service SDO access (Zenoh thread, and the Hall check): one SDO at a time, with the last
+    // value written to each object per axis kept consistent with what the drive holds
+    // (check_service_sdo's while_enabled: a data write on an enabled axis is checked against
+    // the address select actually in the drive). A client's select-then-access pair is still
+    // two requests: another client may come between them.
+    std::mutex sdo_mu_;
+    std::array<std::map<std::uint16_t, std::uint32_t>, kMaxAxes> sdo_written_{};
+
+    // Under sdo_mu_: a service write, remembered (forgotten if it failed: the drive's value is
+    // then unknown).
+    bool service_write(std::size_t i, std::uint16_t index, std::uint8_t sub, std::uint32_t value, std::uint8_t size) {
+        const bool ok = bus_->write_sdo(i, index, sub, value, size);
+        if (sub == 0 && ok) sdo_written_[i][index] = value;
+        else if (sub == 0) sdo_written_[i].erase(index);
+        return ok;
+    }
     std::array<std::uint32_t, kMaxAxes> fault_vendor_{};
     bool trip_reported_ = false;
 };

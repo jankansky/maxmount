@@ -182,6 +182,14 @@ if (MAXMOUNT_WITH_ZENOH)
     target_compile_options(mount-ctl PRIVATE ${MAXMOUNT_WARNINGS})
 endif ()
 
+# The simulated CANopen PVT drive on a real SocketCAN interface (vcan0): a rehearsal partner
+# for mount-rt on the Pi (tools/bench_el_can.py). Linux only.
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(canopen-node-sim apps/canopen_node_sim_main.cpp)
+    target_link_libraries(canopen-node-sim PRIVATE maxmount::rt)
+    target_compile_options(canopen-node-sim PRIVATE ${MAXMOUNT_WARNINGS})
+endif ()
+
 # Linking replaces the binary and drops its file capabilities. With MAXMOUNT_SETCAP=ON they
 # are re-applied after every link via passwordless sudo (sudo -n); if that is not available
 # the build prints the command to run instead of failing.
@@ -226,6 +234,7 @@ if (MAXMOUNT_BUILD_TESTS)
             tests/test_pvt.cpp
             tests/test_streaming_sim.cpp
             tests/test_canopen.cpp
+            tests/test_socketcan.cpp
     )
     target_link_libraries(maxmount_rt_tests PRIVATE maxmount::config GTest::gtest_main)
     if (MAXMOUNT_WITH_ZENOH)

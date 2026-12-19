@@ -183,6 +183,14 @@ DriveDescriptor parse_drive_descriptor(const std::string& yaml_text) {
                 if (e["mask"]) x.mask = to_uint<std::uint32_t>(e["mask"], "service_sdo mask");
                 if (e["equals"]) x.equals = to_uint<std::uint32_t>(e["equals"], "service_sdo equals");
                 if (e["disabled_only"]) x.disabled_only = e["disabled_only"].as<bool>();
+                if (const auto w = e["while_enabled"]) {  // {after: index, values: [...]}
+                    if (!x.disabled_only) fail("service_sdo while_enabled needs disabled_only: true");
+                    x.while_enabled_after = to_uint<std::uint16_t>(w["after"], "service_sdo while_enabled after");
+                    if (!w["values"] || !w["values"].IsSequence() || w["values"].size() == 0)
+                        fail("service_sdo while_enabled needs a list of values");
+                    for (const auto& v : w["values"])
+                        x.while_enabled_values.push_back(to_uint<std::uint32_t>(v, "service_sdo while_enabled value"));
+                }
                 d.service_sdo.push_back(x);
             }
         }

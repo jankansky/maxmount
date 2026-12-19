@@ -244,3 +244,48 @@ service_sdo:
     EXPECT_NE(check_service_sdo(d, 0x2067, 0, 4, true, 0, false), "");   // not listed
     EXPECT_NE(check_service_sdo(d, 0x6040, 0, 2, true, 0, false), "");
 }
+
+TEST(ServiceSdo, WhileEnabledOnlyAfterTheListedSelect) {
+    const DriveDescriptor d = config::parse_drive_descriptor(R"(
+descriptor_version: 1
+profile: cia402
+pdo_mapping: {configure: false}
+service_sdo:
+  - {index: 0x2064, size: 4, access: rw, mask: 0x0C, equals: 0x04}
+  - {index: 0x2065, size: 4, access: w, disabled_only: true, while_enabled: {after: 0x2064, values: [0x03650084]}}
+)");
+    std::map<std::uint16_t, std::uint32_t> written;
+    const auto last = [&](std::uint16_t i) -> std::optional<std::uint32_t> {
+        const auto it = written.find(i);
+        return it == written.end() ? std::nullopt : std::optional<std::uint32_t>(it->second);
+    };
+    // Nothing selected yet, or no history at all: refused while enabled, allowed disabled.
+    EXPECT_NE(check_service_sdo(d, 0x2065, 0, 4, true, 0xC102, true, last), "");
+    EXPECT_NE(check_service_sdo(d, 0x2065, 0, 4, true, 0xC102, true), "");
+    EXPECT_EQ(check_service_sdo(d, 0x2065, 0, 4, true, 0xC102, false, last), "");
+    // LOG_PTR selected exactly as listed: allowed while enabled.
+    written[0x2064] = 0x03650084;
+    EXPECT_EQ(check_service_sdo(d, 0x2065, 0, 4, true, 0xC102, true, last), "");
+    // Another address, auto-increment, or 32-bit access: refused.
+    for (const std::uint32_t sel : {0x025E0084u, 0x03650004u, 0x03650085u}) {
+        written[0x2064] = sel;
+        EXPECT_NE(check_service_sdo(d, 0x2065, 0, 4, true, 0xC102, true, last), "") << std::hex << sel;
+    }
+    // while_enabled without disabled_only, or without values, is a mistake.
+    EXPECT_THROW(config::parse_drive_descriptor(R"(
+descriptor_version: 1
+profile: cia402
+pdo_mapping: {configure: false}
+service_sdo:
+  - {index: 0x2065, size: 4, access: w, while_enabled: {after: 0x2064, values: [1]}}
+)"),
+                 std::exception);
+    EXPECT_THROW(config::parse_drive_descriptor(R"(
+descriptor_version: 1
+profile: cia402
+pdo_mapping: {configure: false}
+service_sdo:
+  - {index: 0x2065, size: 4, access: w, disabled_only: true, while_enabled: {after: 0x2064, values: []}}
+)"),
+                 std::exception);
+}

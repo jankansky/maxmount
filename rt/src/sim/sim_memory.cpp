@@ -78,13 +78,47 @@ bool SimDriveMemory::write_sdo(std::uint16_t index, std::uint8_t subindex, std::
     const std::uint16_t a = address();
     words_[a] = static_cast<std::uint16_t>(value & 0xFFFF);
     changed = is_servo(a);
+    bool logger = a == kLogPtr;
     if (cfg_ & 1) {
         const std::uint16_t a2 = static_cast<std::uint16_t>(a + 1);
         words_[a2] = static_cast<std::uint16_t>(value >> 16);
         changed = changed || is_servo(a2);
+        logger = logger || a2 == kLogPtr;
     }
+    if (logger) arm_logger();
     advance();
     return true;
+}
+
+void SimDriveMemory::put32(std::uint16_t addr, std::uint32_t v) {
+    words_[addr] = static_cast<std::uint16_t>(v & 0xFFFF);
+    words_[static_cast<std::uint16_t>(addr + 1)] = static_cast<std::uint16_t>(v >> 16);
+}
+
+void SimDriveMemory::arm_logger() {
+    log_ptr_ = word(kLogPtr);
+    log_sub_ = 0;
+    if (log_ptr_ & 3) log_wp_ = word(static_cast<std::uint16_t>((log_ptr_ & 0xFFFC) + 3));
+}
+
+void SimDriveMemory::step(std::int32_t apos, std::int32_t tpos, std::int16_t iqref) {
+    put32(kAtime, ++atime_);
+    put32(kApos, static_cast<std::uint32_t>(apos));
+    put32(kTpos, static_cast<std::uint32_t>(tpos));
+    words_[kIqref] = static_cast<std::uint16_t>(iqref);
+    if (word(kLogPtr) != log_ptr_) arm_logger();
+    if (!(log_ptr_ & 3)) return;
+    const auto b = static_cast<std::uint16_t>(log_ptr_ & 0xFFFC);
+    const std::uint16_t left = word(b);
+    if (left == 0) return;
+    if (++log_sub_ < std::max<std::uint16_t>(1, word(static_cast<std::uint16_t>(b + 2)))) return;
+    log_sub_ = 0;
+    for (std::uint16_t k = static_cast<std::uint16_t>(b + 4); k < b + 4 + 64; ++k) {
+        const std::uint16_t addr = word(k);
+        if (addr == 0) break;
+        words_[log_wp_++] = word(addr);
+    }
+    words_[b] = static_cast<std::uint16_t>(left - 1);
 }
 
 SimServoUpdate SimDriveMemory::servo() const {

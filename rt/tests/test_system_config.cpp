@@ -114,11 +114,12 @@ TEST(SystemConfig, RepositorySystemsLoad) {
     const SystemConfig sim = load_system_config(MAXMOUNT_CONFIG_DIR "/systems/sim-altaz/system.yaml");
     EXPECT_EQ(sim.backend, "sim");
     EXPECT_TRUE(sim.axes[0].scaled);
-    for (const char* name : {"bench-el-can", "bench-mixed"}) {
+    for (const char* name : {"bench-el-can", "bench-el-vcan", "bench-mixed"}) {
         const SystemConfig b = load_system_config(std::string(MAXMOUNT_CONFIG_DIR "/systems/") + name + "/system.yaml");
         EXPECT_EQ(b.find_axis("el")->bus, "canopen") << name;
         EXPECT_EQ(b.find_axis("el")->node, 2) << name;
     }
+    EXPECT_EQ(load_system_config(MAXMOUNT_CONFIG_DIR "/systems/bench-el-vcan/system.yaml").can_interface, "vcan0");
 }
 
 TEST(SystemConfig, ParsesZenohSection) {

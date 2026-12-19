@@ -77,3 +77,41 @@ TEST(SimDriveMemory, FiltersAndGainsAsOnTheIpos) {
     EXPECT_EQ(m.word(SimDriveMemory::kKPS), 0x4000);
     EXPECT_NEAR(m.servo().filters[0].a1, base.filters[0].a1, 1e-7);
 }
+
+// The data logger as decoded from EasyMotion (hardware/commissioning.md): a header at B, then
+// LOG_PTR = B + source starts it; [B+0] counts the points still to take.
+TEST(SimDriveMemory, DataLoggerAsDecoded) {
+    SimDriveMemory m{SimServoUpdate{}};
+    bool changed = false;
+    auto put = [&](std::uint16_t a, std::uint16_t v) {
+        ASSERT_TRUE(m.write_sdo(0x2064, 0, cfg(a, false), 4, changed));
+        ASSERT_TRUE(m.write_sdo(0x2065, 0, v, 4, changed));
+    };
+    const std::uint16_t b = 0xC100, n = 5, skip = 2;
+    // ATIME (32-bit: two words) and IQREF: 3 words a point.
+    const std::uint16_t hdr[] = {n, 1, skip, static_cast<std::uint16_t>(b + 5 + 3), 0x02C0, 0x02C1, 0x022F, 0};
+    for (std::uint16_t k = 0; k < 8; ++k) put(static_cast<std::uint16_t>(b + k), hdr[k]);
+    for (int i = 0; i < 3; ++i) m.step(100, 0, 7);  // not started: nothing taken
+    EXPECT_EQ(m.word(b), n);
+    put(SimDriveMemory::kLogPtr, b + 1);  // position-loop source
+    for (int i = 0; i < 20; ++i) m.step(100 + i, 0, static_cast<std::int16_t>(-i));
+    EXPECT_EQ(m.word(b), 0);  // all taken, then it stops
+    const std::uint16_t d = b + 8;
+    std::uint32_t prev = 0;
+    for (int p = 0; p < n; ++p) {
+        const std::uint32_t at = m.word(static_cast<std::uint16_t>(d + 3 * p)) |
+                                 static_cast<std::uint32_t>(m.word(static_cast<std::uint16_t>(d + 3 * p + 1))) << 16;
+        if (p > 0) EXPECT_EQ(at - prev, skip) << p;  // one sample every `skip` periods
+        prev = at;
+    }
+    EXPECT_EQ(m.word(static_cast<std::uint16_t>(d + 3 * n)), 0);  // nothing past the last point
+    // Stop (LOG_PTR = 0) and restart after a new count: it starts again at [B+3].
+    put(SimDriveMemory::kLogPtr, 0);
+    put(b, 1);
+    m.step(0, 0, 0);
+    EXPECT_EQ(m.word(b), 1);  // stopped
+    put(SimDriveMemory::kLogPtr, b + 1);
+    m.step(0, 0, 0);
+    m.step(0, 0, 0);
+    EXPECT_EQ(m.word(b), 0);
+}

@@ -72,11 +72,12 @@ class MemoryMap:
         self.gains = {str(k): _addr(v) for k, v in (mem.get("gains") or {}).items()}
 
 
-class DriveMemory:
-    """Word-addressed data memory of one axis's drive, through mount-rt."""
+class RawMemory:
+    """Word-addressed data memory of one axis's drive, through mount-rt: read and write only
+    (what drivelog needs; no memory map)."""
 
-    def __init__(self, client, axis: str, mem: dict):
-        self.client, self.axis, self.map = client, axis, MemoryMap(mem)
+    def __init__(self, client, axis: str):
+        self.client, self.axis = client, axis
         self.lock = _locks.setdefault(axis, threading.Lock())  # 0x2064 is one register per drive
 
     def _cfg(self, addr: int, b32: bool) -> int:
@@ -92,6 +93,15 @@ class DriveMemory:
         with self.lock:
             self.client.sdo_write(self.axis, 0x2064, self._cfg(addr, b32))
             self.client.sdo_write(self.axis, 0x2065, value & (0xFFFFFFFF if b32 else 0xFFFF))
+
+
+
+class DriveMemory(RawMemory):
+    """RawMemory with the descriptor's memory map (filters and gains)."""
+
+    def __init__(self, client, axis: str, mem: dict):
+        super().__init__(client, axis)
+        self.map = MemoryMap(mem)
 
     def write_checked(self, addr: int, value: int, b32: bool = False) -> None:
         self.write(addr, value, b32)

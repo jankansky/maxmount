@@ -70,6 +70,7 @@ std::optional<std::uint32_t> VirtualCanopenNode::read(std::uint16_t index, std::
         case 0x1013: return pvt_.timestamp_us();
         case 0x2072: return pvt_.status();
         case 0x6040: return cw_;
+        case 0x2064: case 0x2066: return mem_.read_sdo(index, sub, 4);
         case 0x6060:
         case 0x6061: return static_cast<std::uint8_t>(mode_);
         case 0x603F: return drive_.error_code();
@@ -86,6 +87,10 @@ std::uint32_t VirtualCanopenNode::write(std::uint16_t index, std::uint8_t sub, s
         case 0x6061: case 0x603F:
             return kAbortReadOnly;
         case 0x6040: cw_ = static_cast<std::uint16_t>(v); return 0;
+        case 0x2064: case 0x2065: {
+            bool changed = false;
+            return mem_.write_sdo(index, sub, v, 4, changed) ? 0 : kAbortMapping;
+        }
         case 0x6060: mode_ = static_cast<std::int8_t>(v); return 0;
         case 0x2074:  // one operation per write (verified on el: a combined write acted on the clear only)
             if (v & canopen::pvt_command::kClear) pvt_.clear();
@@ -129,6 +134,7 @@ void VirtualCanopenNode::reboot() {
     drive_ = SimCia402Drive(drive_params_, pos);
     pvt_ = SimPvtDrive(pvt_params_);
     pvt_.hold(static_cast<std::int64_t>(std::llround(pos)));
+    mem_ = SimDriveMemory(SimServoUpdate{});
     nmt_ = 0x7F;
     cw_ = 0;
     mode_ = 1;
@@ -268,6 +274,7 @@ void VirtualCanopenNode::step(nanos t, nanos dt) {
         out.target_position = static_cast<std::int32_t>(pvt_.demand());
         out.velocity_offset = pvt_.interpolating() ? static_cast<std::int32_t>(std::llround(pvt_.demand_velocity())) : 0;
         drive_.step(out, 0.001);
+        mem_.step(drive_.inputs().position_actual, out.target_position, drive_.inputs().torque_actual);
         const cia402::State now = drive_.state();
         if (now == cia402::State::FaultReactionActive && prev_state_ != cia402::State::FaultReactionActive &&
             prev_state_ != cia402::State::Fault) {

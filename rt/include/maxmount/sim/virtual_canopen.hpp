@@ -14,6 +14,7 @@
 
 #include "maxmount/canopen/can_port.hpp"
 #include "maxmount/sim/sim_fieldbus.hpp"
+#include "maxmount/sim/sim_memory.hpp"
 #include "maxmount/sim/sim_pvt.hpp"
 
 namespace maxmount::sim {
@@ -59,6 +60,7 @@ private:
     std::map<std::uint32_t, std::uint32_t> od_;
     SimCia402Drive drive_;
     SimPvtDrive pvt_;
+    mutable SimDriveMemory mem_{SimServoUpdate{}};  // 0x2064 / 0x2065 / 0x2066 and the data logger
     std::uint8_t nmt_ = 0x7F;  // pre-operational
     std::uint16_t cw_ = 0;
     std::int8_t mode_ = 1;

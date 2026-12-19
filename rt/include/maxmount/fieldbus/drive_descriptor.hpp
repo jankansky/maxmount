@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -73,7 +74,10 @@ struct ErrorRegister {
 
 // An object a client may read or write through mount-rt's Sdo command (service access, e.g.
 // the drive's filters and gains). A write must satisfy (value & mask) == equals when mask is
-// set, and with disabled_only the axis must not be enabled (power stage off).
+// set, and with disabled_only the axis must not be enabled (power stage off) — unless
+// while_enabled_after names an object whose last value written through mount-rt is one of
+// while_enabled_values (e.g. Technosoft 0x2065 while 0x2064 selects the logger's LOG_PTR, so
+// the drive's data logger can be started and stopped during a move).
 struct ServiceSdo {
     std::uint16_t index = 0;
     std::uint8_t subindex = 0;
@@ -83,6 +87,8 @@ struct ServiceSdo {
     std::uint32_t mask = 0;
     std::uint32_t equals = 0;
     bool disabled_only = false;
+    std::uint16_t while_enabled_after = 0;  // 0: none
+    std::vector<std::uint32_t> while_enabled_values;
 };
 
 struct DriveDescriptor {
@@ -113,9 +119,11 @@ struct DriveDescriptor {
     std::vector<SdoWrite> expect;
 };
 
-// Why a service SDO access is not allowed (empty = allowed).
+// Why a service SDO access is not allowed (empty = allowed). last_written(index) is the last
+// value written to that object (subindex 0) through mount-rt on this axis, if known.
 std::string check_service_sdo(const DriveDescriptor& d, std::uint16_t index, std::uint8_t subindex,
-                              std::uint8_t size, bool write, std::uint32_t value, bool axis_enabled);
+                              std::uint8_t size, bool write, std::uint32_t value, bool axis_enabled,
+                              const std::function<std::optional<std::uint32_t>(std::uint16_t)>& last_written = {});
 
 // Returns an empty string if the descriptor is usable, otherwise a description of the problem.
 std::string validate(const DriveDescriptor& d);
