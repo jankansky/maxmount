@@ -38,7 +38,13 @@ enum class CommandType : std::uint8_t {
     ReleaseBrake,     // axis = index, not enabled: Switched On, brake released, no torque
     EngageBrake,      // axis = index or kAllAxes: end ReleaseBrake (the drive applies the brake)
     CommutationFault, // axis = index: the non-RT Hall sector check failed (power stage off)
+    SetPosition,      // axis = index, disabled: the current position becomes hint_rad (a manual
+                      // reference, e.g. el levelled with a bubble level); marks the axis homed
 };
+
+// Inputs' error_code when the fieldbus saw the drive restart (CanopenFieldbus::kDriveRestarted):
+// its position counts started again, so a reference taken before (SetPosition) is gone.
+inline constexpr std::uint16_t kDriveRestartedError = 0xFF02;
 
 // The drive's motor-start phasing as mount-rt sees it (axes[].commutation).
 enum class CommutationState : std::uint8_t {
@@ -89,7 +95,7 @@ struct Command {
     std::uint8_t axis = 0;
     TrajPoint point{};
     ExcitationSpec excitation{};  // Excite
-    double hint_rad = std::numeric_limits<double>::quiet_NaN();  // Home, SetHomeHint
+    double hint_rad = std::numeric_limits<double>::quiet_NaN();  // Home, SetHomeHint, SetPosition
 };
 
 namespace axis_flags {
@@ -223,7 +229,8 @@ private:
         double home_expected = 0.0;  // mark only: predicted travel from the start to the mark
         double hint_saved = std::numeric_limits<double>::quiet_NaN();
         double hint_cmd = std::numeric_limits<double>::quiet_NaN();
-        bool homed = false;          // home_offset comes from a successful homing
+        bool homed = false;          // home_offset comes from a successful homing (or SetPosition)
+        double set_pos = std::numeric_limits<double>::quiet_NaN();  // SetPosition, applied in cycle()
         bool free = false;           // ReleaseBrake: Switched On without torque
         int on_cycles = 0;           // cycles in Switched On / Operation Enabled (brake release)
         int off_cycles = 0;          // cycles the drive kept torque on after being told to stop

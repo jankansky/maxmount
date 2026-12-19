@@ -348,14 +348,23 @@ TEST_F(CanopenTest, ALostBusIsAFaultUntilItIsBack) {
 }
 
 TEST_F(CanopenTest, ARestartedDriveIsSetUpAgainBySupervise) {
+    static_assert(CanopenFieldbus::kDriveRestarted == kDriveRestartedError);
     make();
     ASSERT_TRUE(start()) << fb->last_error();
     make_controller();
     step(500);
+    Command sp{CommandType::SetPosition, 0, {}};
+    sp.hint_rad = 0.25;
+    ctl->post(sp);
+    TelemetrySample s = step(5);
+    ASSERT_TRUE(s.axes[0].flags & axis_flags::Homed);
+    EXPECT_NEAR(s.axes[0].act_pos, 0.25, 1e-6);
     node->reboot();
-    TelemetrySample s = step(20);
+    s = step(20);
     EXPECT_EQ(s.axes[0].state, cia402::State::Fault);
     EXPECT_EQ(s.axes[0].error_code, CanopenFieldbus::kDriveRestarted);
+    EXPECT_FALSE(s.axes[0].flags & axis_flags::Homed);  // its counts started again: the reference is gone
+    EXPECT_EQ(s.axes[0].home_offset, 0.0);
     EXPECT_EQ(node->object(0x6060, 0), 1u);  // the RAM settings are gone
 
     // supervise() runs on another thread while the real-time loop goes on.

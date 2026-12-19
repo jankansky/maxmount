@@ -534,6 +534,20 @@ private:
                            "' has no saved position: give its approximate position (within " +
                            std::to_string(static_cast<int>(h.hint_tolerance / kDeg)) + " deg)";
                 }
+            } else if (c.type == CommandType::SetPosition) {
+                if (c.axis >= sys_.axes.size()) return "SetPosition: no such axis";
+                const std::string& nm = sys_.axes[c.axis].axis.name;
+                if (sys_.axes[c.axis].axis.homing.configured) {
+                    return "axis '" + nm + "' homes to its own reference: use Home";
+                }
+                const cia402::State st = last.axes[c.axis].state;
+                if (st == cia402::State::OperationEnabled || st == cia402::State::QuickStopActive ||
+                    (last.axes[c.axis].flags & axis_flags::Homing)) {
+                    return "axis '" + nm + "' is enabled: disable it first";
+                }
+                if (st == cia402::State::Fault || st == cia402::State::FaultReactionActive) {
+                    return "axis '" + nm + "' is in fault: reset it first";
+                }
             } else if (c.type == CommandType::ReleaseBrake) {
                 if (c.axis >= sys_.axes.size()) return "ReleaseBrake: no such axis";
                 const std::string& nm = sys_.axes[c.axis].axis.name;

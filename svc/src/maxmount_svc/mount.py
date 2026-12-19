@@ -163,6 +163,14 @@ class MountClient:
             m.home.hint_rad = float(hint_rad)
         return self.command(m)
 
+    def set_position(self, axis: str, position_rad: float) -> tuple[bool, str]:
+        """Makes a disabled axis's current position read position_rad (a manual reference, e.g.
+        el levelled with a bubble level, latched as 0). Lasts until mount-rt or the drive restarts."""
+        m = mpb.MountCommand()
+        m.set_position.axis = axis
+        m.set_position.position_rad = float(position_rad)
+        return self.command(m)
+
     def brake(self, axis: str, release: bool) -> tuple[bool, str]:
         """Releases (axis disabled, no torque: it turns freely) or engages an axis's brake."""
         m = mpb.MountCommand()

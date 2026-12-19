@@ -259,6 +259,19 @@ Decoded decode_command(std::string_view bytes, const std::vector<std::string>& a
                 c.hint_rad = m.home().hint_rad();
             }
             break;
+        case pb::MountCommand::kSetPosition:
+            c.type = CommandType::SetPosition;
+            axis = m.set_position().axis();
+            if (axis.empty()) {
+                d.error = "SetPosition: an axis is required";
+                return d;
+            }
+            if (!std::isfinite(m.set_position().position_rad())) {
+                d.error = "SetPosition: position_rad must be finite";
+                return d;
+            }
+            c.hint_rad = m.set_position().position_rad();
+            break;
         case pb::MountCommand::COMMAND_NOT_SET:
             d.error = "MountCommand: no command set";
             return d;

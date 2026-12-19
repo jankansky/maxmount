@@ -197,6 +197,10 @@ void Controller::apply(const Command& c) noexcept {
         case CommandType::SetHomeHint:
             if (c.axis < axes_.size()) axes_[c.axis].hint_saved = c.hint_rad;
             break;
+        case CommandType::SetPosition:
+            // Applied in cycle(), where the position is known; only a disabled axis at rest.
+            if (c.axis < axes_.size() && std::isfinite(c.hint_rad)) axes_[c.axis].set_pos = c.hint_rad;
+            break;
         case CommandType::ReleaseBrake:
             // Only a disabled axis with a brake, and not after a trip or quick stop.
             if (c.axis < axes_.size() && axes_[c.axis].cfg.brake.configured && !axes_[c.axis].enabled &&
@@ -555,6 +559,20 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         Cia402Outputs& out = bus_.outputs(i);
 
         const std::int64_t counts = ax.unwrap.update(in.position_actual);
+        if (in.error_code == kDriveRestartedError && ax.homed && !ax.cfg.homing.configured) {
+            // A manual reference (SetPosition) does not survive the drive's restart.
+            ax.home_offset = 0.0;
+            ax.homed = false;
+        }
+        if (!std::isnan(ax.set_pos)) {
+            const cia402::State st = ax.master.state();
+            if (!ax.enabled && !ax.free && ax.homing == HomingState::Idle && st != cia402::State::OperationEnabled &&
+                st != cia402::State::QuickStopActive) {
+                ax.home_offset += ax.set_pos - to_axis(ax, counts);
+                ax.homed = true;
+            }
+            ax.set_pos = std::numeric_limits<double>::quiet_NaN();
+        }
         const double act = to_axis(ax, counts);
 
         // Following-error trip. last_cmd (the command due now, as of the last cycle; for an axis

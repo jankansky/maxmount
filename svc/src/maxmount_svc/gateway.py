@@ -1010,6 +1010,11 @@ class Gateway:
             hint = args.get("hint_deg")
             ok, msg = self.client.home(axis, None if hint in (None, "") else math.radians(float(hint)))
             return ok, f"home {axis}: {msg}", None
+        if op == "set_position":
+            axis = str(args.get("axis", ""))
+            deg = float(args.get("position_deg", 0.0))
+            ok, msg = self.client.set_position(axis, math.radians(deg))
+            return ok, f"set {axis} to {deg:g} deg here: {msg}", None
         if op == "fault_reset":
             ok, msg = self.client.fault_reset()
             return ok, f"fault reset: {msg}", None

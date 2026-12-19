@@ -172,6 +172,7 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
   const svcBusy = !!status && ['SERVICE_STATE_WAITING', 'SERVICE_STATE_SLEWING', 'SERVICE_STATE_TRACKING'].includes(status.state) && status.target_kind !== 'jog';
   const di = a?.di ?? 0;
   const [hint, setHint] = useState('');
+  const [refDeg, setRefDeg] = useState('');
   return html`<section class="panel axis" aria-label=${`Axis ${cfg.name}`}>
     <div class="head">
       <div><span class="axisname">${cfg.name}</span> <span class="small">${cfg.vendor} ${cfg.model} · ${cfg.simulated && hello?.backend !== 'sim' ? 'simulated' : `bus ${cfg.bus_position ?? '—'}`}</span></div>
@@ -249,6 +250,17 @@ function AxisCard({ cfg, a, tel, send, status, history, now, hardware, lastFault
             <span class="small">Heads for the reference mark nearest that position and fails if the mark is more than
               ${cfg.homing.hint_tolerance_deg ?? 10}° from where expected. Disable aborts.</span>`
           : html`<span class="small">Moves up to ${cfg.homing.max_travel_deg}° to find the flag. Disable aborts.</span>`}`}
+        ${!cfg.homing && html`
+          <h3>Reference</h3>
+          <div class="grid2">
+            <button class="btn" disabled=${!a || enabled || !cfg.commissioned || a.state === 'FAULT' || a.state === 'FAULT_REACTION_ACTIVE'}
+              onClick=${() => send('set_position', { axis: cfg.name, position_deg: Number(refDeg || 0) })}
+              title="latch the current position as this value (e.g. level ${cfg.name} with a bubble level, then latch 0)">Set position here</button>
+            <span class="mono small">${!a ? '—' : bit(a.flags, 7) ? `set · offset ${f(a.home_offset_deg, 4)}°` : 'not set'}</span>
+          </div>
+          <label class="small">${cfg.name} now (°):
+            <input class="mono" type="number" step="0.01" value=${refDeg} onInput=${(e) => setRefDeg(e.target.value)} placeholder="0" style="width:6em" /></label>
+          <span class="small">Only while disabled. ${cfg.name} has no reference mark: the setting lasts until mount-rt or the drive restarts.</span>`}
         <h3>Configuration</h3>
         <div class="kv mono">
           <span class="k">counts/rev</span><span class="v">${cfg.counts_per_rev ?? html`<span class="warn">not set</span>`}</span>

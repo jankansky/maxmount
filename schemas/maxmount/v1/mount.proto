@@ -39,6 +39,7 @@ message MountCommand {
     Sdo sdo = 9;
     Home home = 10;
     Brake brake = 11;
+    SetPosition set_position = 12;
   }
 }
 
@@ -126,6 +127,15 @@ message Home {
 // torque, so the axis turns freely (e.g. by hand, to check the encoder). Only while the axis
 // is disabled; Enable, Home, Disable, quick stop, a fault or a trip end it. Engage with an
 // empty axis engages all.
+// Make the axis's current position read position_rad (a manual reference: e.g. el levelled
+// with a bubble level, then latched as 0). Only while the axis is disabled and not homing; the
+// axis then reports Homed. For an axis without a homing section the reference lasts until
+// mount-rt restarts or the drive does (its counts start again); it is not saved.
+message SetPosition {
+  string axis = 1;
+  double position_rad = 2;
+}
+
 message Brake {
   string axis = 1;
   bool release = 2;  // false: engage

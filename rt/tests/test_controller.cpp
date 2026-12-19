@@ -180,6 +180,29 @@ TEST_F(ControllerTest, FollowingErrorFaultNeedsReset) {
     EXPECT_EQ(s.axes[0].state, cia402::State::OperationEnabled);
 }
 
+// A manual reference (el levelled by eye, latched as 0): only while disabled.
+TEST_F(ControllerTest, SetPositionLatchesTheCurrentPositionWhileDisabled) {
+    TelemetrySample s = step(10);
+    const double before = s.axes[0].act_pos;
+    Command c{CommandType::SetPosition, 0, {}};
+    c.hint_rad = before + 0.1;
+    ctl->post(c);
+    s = step(5);
+    EXPECT_NEAR(s.axes[0].act_pos, before + 0.1, 1e-9);
+    EXPECT_TRUE(s.axes[0].flags & axis_flags::Homed);
+    EXPECT_NEAR(s.axes[0].home_offset, 0.1, 1e-9);
+    EXPECT_FALSE(s.axes[1].flags & axis_flags::Homed);  // the other axis untouched
+
+    ctl->post({CommandType::Enable, 0, {}});
+    s = step(100);
+    ASSERT_EQ(s.axes[0].state, cia402::State::OperationEnabled);
+    EXPECT_NEAR(s.axes[0].cmd_pos, s.axes[0].act_pos, 1e-6);  // enables in place, no jump
+    c.hint_rad = 0.0;
+    ctl->post(c);  // ignored while enabled
+    s = step(5);
+    EXPECT_NEAR(s.axes[0].home_offset, 0.1, 1e-9);
+}
+
 // The controller must be fed the scheduled cycle time, not the jittered wake-up time: then a
 // feasible trajectory passes through the limiter untouched on every cycle.
 TEST_F(ControllerTest, FeasibleTrajectoryIsNeverLimited) {
