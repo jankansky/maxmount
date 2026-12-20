@@ -371,3 +371,8 @@ a.btn { text-decoration: none; display: inline-flex; align-items: center; }
 canvas.field-chart { width: 100%; display: block; }
 .transit-screen pre.log { white-space: pre-wrap; max-height: 220px; overflow: auto; margin: 4px 0; }
 .transit-screen .tabs { margin: 4px 0 8px; }
+
+/* Aircraft map: zoom buttons over the canvas's top right corner. */
+.map-wrap { position: relative; }
+.map-zoom { position: absolute; top: 6px; right: 6px; display: flex; gap: 4px; }
+.map-zoom .btn { min-width: 30px; padding: 0 8px; opacity: 0.9; }

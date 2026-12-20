@@ -427,6 +427,15 @@ def test_aircraft_tab(gui_url, monkeypatch, served, tmp_path):  # noqa: F811
             page.wait_for_selector("[aria-label='Aircraft details'] table.kv", timeout=10000)
             assert "ICAO" in page.locator("[aria-label='Aircraft details']").text_content()
             page.get_by_text("Arrows: aircraft along their track").wait_for(timeout=5000)
+            # Zoom: the map's radius steps independently of the list's range, and back to auto.
+            views = page.locator(".pv-views")
+            views.get_by_role("button", name="Zoom in").click()
+            views.get_by_text("100 km around the site · list within 200 km").wait_for(timeout=5000)
+            views.locator("canvas").first.hover()
+            page.mouse.wheel(0, -200)
+            views.get_by_text("50 km around the site").wait_for(timeout=5000)
+            views.get_by_role("button", name="auto").click()
+            views.get_by_text("200 km around the site").wait_for(timeout=5000)
             page.wait_for_timeout(2500)  # a couple of refreshes keep the selection
             assert rows.locator("[aria-selected=true]").count() == 0 and panel.locator("tr.selected").count() == 1
             page.get_by_role("tab", name="Upcoming passes").first.click()

@@ -201,7 +201,7 @@ function drawAir(ctx, air, X, Y, w) {
   const pxPerDeg = X(slon + 1) - X(slon);
   ctx.strokeStyle = cssVar('--grid'); ctx.fillStyle = cssVar('--muted'); ctx.lineWidth = 1; ctx.setLineDash([4, 4]);
   ctx.font = SANS; ctx.textAlign = 'left'; ctx.textBaseline = 'bottom';
-  for (const r of [10, 25, 50, 100, 200].filter((r) => r <= air.radius_km * 1.4)) {
+  for (const r of [1, 2, 5, 10, 25, 50, 100, 200, 400].filter((r) => r <= air.radius_km * 1.4 && r >= air.radius_km / 12)) {
     const ry = (r / 111.2) * pxPerDeg, rx = ry / Math.cos(slat * DEG);
     ctx.beginPath(); ctx.ellipse(X(slon), Y(slat), rx, ry, 0, 0, 2 * Math.PI); ctx.stroke();
     ctx.fillText(`${r} km`, X(slon) + 3, Y(slat) - ry - 1);
@@ -352,7 +352,16 @@ export function drawMap(canvas, { land = null, track = null, now = new Date(), a
   // World copies needed to cover the view.
   const copies = [-360, 0, 360].filter((k) => lon0 < 180 + k && lon0 + span > -180 + k);
   ctx.fillStyle = cssVar('--sea'); ctx.fillRect(0, 0, w, h);
-  if (land) {
+  // The aircraft map uses the fine coastline around the site when the view lies inside it.
+  const local = air && land?.local && lon0 >= land.local.box[0] && lon0 + span <= land.local.box[2]
+    && top <= land.local.box[3] && top - span / 2 >= land.local.box[1] ? land.local : null;
+  if (local) {
+    const ring = (r) => { ctx.beginPath(); r.forEach(([lo, la], i) => (i ? ctx.lineTo(X(lo), Y(la)) : ctx.moveTo(X(lo), Y(la)))); };
+    ctx.fillStyle = cssVar('--land');
+    for (const r of local.rings) { ring(r); ctx.fill(); }
+    ctx.fillStyle = cssVar('--sea');
+    for (const r of local.holes || []) { ring(r); ctx.fill(); }
+  } else if (land) {
     ctx.fillStyle = cssVar('--land');
     for (const k of copies) for (const ring of land.rings) {
       ctx.beginPath();
@@ -364,7 +373,22 @@ export function drawMap(canvas, { land = null, track = null, now = new Date(), a
   const s = subsolar(now);
   ctx.drawImage(lightingLayer(canvas, w, h, s, (px) => lon0 + (px / w) * span, (py) => top - (py / h) * (span / 2), now), 0, 0, w, h);
   // Coastlines on top, so land and sea stay distinct at night and in the dim red theme.
-  if (land) {
+  if (local) {
+    // Outlines without the clip box's own edges (where a ring was cut, not a coast).
+    const [b0, b1, b2, b3] = local.box, e = 1e-6;
+    const onEdge = (a, b) => (Math.abs(a[0] - b0) < e && Math.abs(b[0] - b0) < e) || (Math.abs(a[0] - b2) < e && Math.abs(b[0] - b2) < e)
+      || (Math.abs(a[1] - b1) < e && Math.abs(b[1] - b1) < e) || (Math.abs(a[1] - b3) < e && Math.abs(b[1] - b3) < e);
+    ctx.strokeStyle = cssVar('--coast'); ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (const r of [...local.rings, ...(local.holes || [])]) {
+      for (let i = 0; i < r.length; i++) {
+        const a = r[i], b = r[(i + 1) % r.length];
+        if (onEdge(a, b)) continue;
+        ctx.moveTo(X(a[0]), Y(a[1])); ctx.lineTo(X(b[0]), Y(b[1]));
+      }
+    }
+    ctx.stroke();
+  } else if (land) {
     ctx.strokeStyle = cssVar('--coast'); ctx.lineWidth = 1;
     for (const k of copies) for (const ring of land.rings) {
       ctx.beginPath();

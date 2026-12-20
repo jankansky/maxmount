@@ -1236,13 +1236,42 @@ function SkyNow({ status, tel, hello, air }) {
 // The aircraft view's radius: the ring that holds the tracked aircraft with some margin.
 const airRadius = (a) => [10, 25, 50, 100, 200].find((r) => r >= 1.3 * (a?.horiz_km ?? 0)) ?? 200;
 
+// Aircraft map zoom: 'auto' (the view's own radius) or a fixed radius in km, remembered.
+const AIR_ZOOMS = [5, 10, 25, 50, 100, 200, 400];
+function useAirZoom(key) {
+  const [zoom, setZoomState] = useState(loadPref(key, 'auto'));
+  const setZoom = (z) => { savePref(key, z); setZoomState(z); };
+  // One step in (-1) or out (+1) from the radius shown now.
+  const step = (shown, dir) => {
+    const i = AIR_ZOOMS.findIndex((r) => r >= shown);
+    const at = i < 0 ? AIR_ZOOMS.length - 1 : i;
+    setZoom(AIR_ZOOMS[Math.max(0, Math.min(AIR_ZOOMS.length - 1, at + dir))]);
+  };
+  const radius = (auto) => (zoom === 'auto' ? auto : zoom);
+  return { zoom, setZoom, step, radius };
+}
+
+function MapZoom({ z, shown }) {
+  return html`<div class="map-zoom" role="group" aria-label="Map zoom">
+    <button class="btn small" aria-label="Zoom in" title="Zoom in" disabled=${shown <= AIR_ZOOMS[0]}
+      onClick=${() => z.step(shown, -1)}>+</button>
+    <button class="btn small" aria-label="Zoom out" title="Zoom out" disabled=${shown >= AIR_ZOOMS[AIR_ZOOMS.length - 1]}
+      onClick=${() => z.step(shown, +1)}>−</button>
+    <button class=${'btn small' + (z.zoom === 'auto' ? ' on' : '')} title="Fit the view (follow the range or the tracked aircraft)"
+      onClick=${() => z.setZoom('auto')}>auto</button>
+  </div>`;
+}
+const wheelZoom = (z, shown) => (e) => { e.preventDefault(); z.step(shown, e.deltaY > 0 ? 1 : -1); };
+
 function GroundNow({ status, track, land, air }) {
   const ref = useRef(null);
   const sel = air && air.aircraft.find((a) => a.icao === air.sel);
+  const z = useAirZoom('air_zoom_track');
+  const shown = z.radius(airRadius(sel));
   useEffect(() => {
     if (!ref.current) return;
     if (air) {
-      drawMap(ref.current, { land, now: new Date(), air: { site: air.site, radius_km: airRadius(sel),
+      drawMap(ref.current, { land, now: new Date(), air: { site: air.site, radius_km: shown,
         items: air.aircraft.map((a) => ({ lon: a.lon, lat: a.lat, track_deg: a.track_deg, label: a.label, sel: a.icao === air.sel })),
         trail: air.selected?.trail, path: air.selected?.path } });
     } else {
@@ -1251,8 +1280,11 @@ function GroundNow({ status, track, land, air }) {
   });
   const aircraft = status?.target_kind === 'aircraft';
   return html`<section class="panel" aria-label="Ground now">
-    <div class="head"><h2>Ground track</h2><span class="small">${air ? `within ${airRadius(sel)} km` : status?.tle_line1 ? 'live' : ''}</span></div>
-    <canvas ref=${ref} role="img" aria-label="Map: ground track of the target, site"></canvas>
+    <div class="head"><h2>Ground track</h2><span class="small">${air ? `within ${shown} km` : status?.tle_line1 ? 'live' : ''}</span></div>
+    <div class="map-wrap">
+      <canvas ref=${ref} role="img" aria-label="Map: ground track of the target, site" onWheel=${air ? wheelZoom(z, shown) : undefined}></canvas>
+      ${air && html`<${MapZoom} z=${z} shown=${shown} />`}
+    </div>
     <span class="small">${air ? 'tracked aircraft: trail (solid) and the next 10 min if it flies straight (dashed) · triangle: site'
       : aircraft ? 'Waiting for ADS-B data on the tracked aircraft…'
       : status?.tle_line1 ? 'solid: flown · dashed: next 50 min · circle: visible above the horizon mask'
@@ -1292,6 +1324,8 @@ function PassViews({ status, tel, hello, track, land, preview, air }) {
   // the pass being tracked, but not over some other (future) pass.
   const live = !preview || isTrackedPass(status, preview.row);
   const mapRef = useRef(null), skyRef = useRef(null);
+  const z = useAirZoom('air_zoom');
+  const shown = air ? z.radius(air.range) : 0;
   // Hover over a previewed pass: time, position, sunlit or in shadow, and the sky at the site.
   const hoverPts = useMemo(() => (!air && preview?.sky ? preview.sky.filter((p) => p.length >= 6).map((p) => ({ az: p[0], el: p[1],
     lines: [`${new Date(Number(p[4]) / 1e6).toISOString().slice(11, 19)} UTC`, `az ${p[0].toFixed(1)}° el ${p[1].toFixed(1)}°`,
@@ -1301,7 +1335,7 @@ function PassViews({ status, tel, hello, track, land, preview, air }) {
   useEffect(() => {
     if (air) {
       const sel = air.selected && air.selected.icao === air.sel ? air.selected : null;
-      if (mapRef.current) drawMap(mapRef.current, { land, now: new Date(), air: { site: air.site, radius_km: air.range,
+      if (mapRef.current) drawMap(mapRef.current, { land, now: new Date(), air: { site: air.site, radius_km: shown,
         items: air.aircraft.map((a) => ({ lon: a.lon, lat: a.lat, track_deg: a.track_deg, label: a.label, sel: a.icao === air.sel })),
         trail: sel?.trail, path: sel?.path } });
       if (skyRef.current) drawSky(skyRef.current, {
@@ -1332,9 +1366,12 @@ function PassViews({ status, tel, hello, track, land, preview, air }) {
   const conj = preview?.kind === 'conj';
   return html`<div class="pv-views">
     <section class="panel" aria-label="Ground track">
-      <div class="head"><h2>${air ? 'Aircraft' : 'Ground track'}</h2><span class="small">${air ? `within ${air.range} km` : preview ? preview.row.name : status?.tle_line1 ? status.target_name + ' (live)' : ''}</span></div>
-      <canvas ref=${mapRef} role="img" aria-label="Map: ground track, visibility circle, site"></canvas>
-      <span class="small">${air ? 'Arrows: aircraft along their track · selected: trail (solid) and the next 10 min if it flies straight (dashed) · rings: 10/25/50/100 km · triangle: site'
+      <div class="head"><h2>${air ? 'Aircraft' : 'Ground track'}</h2><span class="small">${air ? `${shown} km around the site${shown !== air.range ? ` · list within ${air.range} km` : ''}` : preview ? preview.row.name : status?.tle_line1 ? status.target_name + ' (live)' : ''}</span></div>
+      <div class="map-wrap">
+        <canvas ref=${mapRef} role="img" aria-label="Map: ground track, visibility circle, site" onWheel=${air ? wheelZoom(z, shown) : undefined}></canvas>
+        ${air && html`<${MapZoom} z=${z} shown=${shown} />`}
+      </div>
+      <span class="small">${air ? `Arrows: aircraft along their track · selected: trail (solid) and the next 10 min if it flies straight (dashed) · rings: range from the site · triangle: site · zoom: +/− or the mouse wheel${land?.local ? '' : ' · coarse coastline (run tools/coast_local.py on the Pi for a fine one)'}`
         : preview ? `Thick: above the horizon mask, AOS to LOS · thin: 15 min either side · circle: visible at culmination · triangle: site · shading: day, civil / nautical / astronomical twilight and night at ${utc(preview.row.culmination_ns)} UTC (max el)`
         : status?.tle_line1 ? 'solid: flown · dashed: next 50 min · circle: visible above the horizon mask'
         : 'Select a pass in the table to see its ground track.'}</span>
@@ -1514,7 +1551,12 @@ function App() {
   };
 
   useEffect(() => {
-    fetch('vendor/ne_110m_land.json').then((r) => r.json()).then(setLand).catch(() => setLand(null));
+    // The world map, plus the high-resolution coastline around the site if the Pi has one
+    // (tools/coast_local.py; the aircraft map uses it).
+    Promise.all([
+      fetch('vendor/ne_110m_land.json').then((r) => r.json()),
+      fetch('coast-local.json').then((r) => (r.status === 200 ? r.json() : null)).catch(() => null),
+    ]).then(([world, local]) => setLand(local ? { ...world, local } : world)).catch(() => setLand(null));
     link.current = connect({
       onOpen: () => { setConnected(true); setLine('connected'); },
       onClose: () => { setConnected(false); setLine('gateway connection lost; reconnecting…'); },

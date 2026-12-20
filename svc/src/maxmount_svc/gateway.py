@@ -56,7 +56,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from google.protobuf import json_format
 
-from . import acquire, adsb, astro, drivemem, ident, kinematics, neo, neomeasure, neosky, notify, planner, satcat, socrates, transients, transitfield, transitrun, transits, tuning
+from . import acquire, adsb, astro, drivemem, gnss, ident, kinematics, neo, neomeasure, neosky, notify, planner, satcat, socrates, transients, transitfield, transitrun, transits, tuning
 from .skyops import SkyOps
 from .config import SystemSettings
 from .mount import MountClient, MountError
@@ -2211,6 +2211,16 @@ class Gateway:
     async def _index(self, _request):
         return web.FileResponse(self.static_dir / "index.html")
 
+    async def _coast_local(self, _request):
+        """GET /coast-local.json: the high-resolution coastline around the site that
+        tools/coast_local.py builds (kept out of the repository: it gives away the site). 204
+        until it exists (not 404, which browsers log as an error), and the GUI then keeps the
+        1:110m world map."""
+        p = gnss.cache_path().parent / "coast-local.json"
+        if not p.is_file():
+            return web.Response(status=204)
+        return web.FileResponse(p, headers={"Content-Type": "application/json"})
+
     def _fits_roots(self) -> list[Path]:
         st = self.settings
         return [Path(d).expanduser().resolve() for d in {st.dslr.data_dir, st.zwo.data_dir, st.widefield.data_dir}]
@@ -2253,6 +2263,7 @@ class Gateway:
         app.router.add_get("/", self._index)
         app.router.add_get("/ws", self._ws)
         app.router.add_get("/fits", self._fits)
+        app.router.add_get("/coast-local.json", self._coast_local)
         app.router.add_static("/", self.static_dir, show_index=False)
         return app
 

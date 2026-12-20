@@ -68,6 +68,24 @@ def test_gateway_serves_the_gui_and_bridges_requests(stack):
                     assert r.status == 200 and r.headers["Cache-Control"] == "no-cache"  # no stale modules
                 async with http.get(f"http://127.0.0.1:{port}/vendor/ne_110m_land.json") as r:
                     assert r.status == 200
+                # The local coastline (tools/coast_local.py): 204 until built, then the file.
+                import os
+                import tempfile
+                old = os.environ.get("XDG_CACHE_HOME")
+                with tempfile.TemporaryDirectory() as d:
+                    os.environ["XDG_CACHE_HOME"] = d
+                    try:
+                        async with http.get(f"http://127.0.0.1:{port}/coast-local.json") as r:
+                            assert r.status == 204
+                        (Path(d) / "maxmount").mkdir()
+                        (Path(d) / "maxmount" / "coast-local.json").write_text('{"box":[0,0,1,1],"rings":[],"holes":[]}')
+                        async with http.get(f"http://127.0.0.1:{port}/coast-local.json") as r:
+                            assert r.status == 200 and (await r.json())["box"] == [0, 0, 1, 1]
+                    finally:
+                        if old is None:
+                            os.environ.pop("XDG_CACHE_HOME", None)
+                        else:
+                            os.environ["XDG_CACHE_HOME"] = old
                 async with http.ws_connect(f"http://127.0.0.1:{port}/ws") as ws:
                     hello = await _recv_until(ws, lambda m: m["type"] == "hello")
                     assert hello["limits"]["el"]["max_deg"] == 180
