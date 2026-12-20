@@ -304,7 +304,7 @@ axes:
     node: 2                  # canopen-node-sim on vcan0
     mechanics: Teknic Hudson M-2321P + Bell-Everman ServoBelt 5:1; Renishaw RGH41 + REE2000 load encoder
     counts_per_rev: 25679900 # load encoder, 6,419,975 lines x4 (hardware/commissioning.md)
-    invert: false            # VERIFY: el increases upward
+    invert: true             # verified 2026-12-19 at +-20 deg: with false, +20 put el at -20
     offset_deg: -0.063547    # horizontal = 4533 counts (2026-12-18)
     # Bench limits: within 10 deg of horizontal and at most 2 deg/s, as in the el PVT and
     # large-move tests (el is not yet balanced and has no brake). The drive's gains must be the

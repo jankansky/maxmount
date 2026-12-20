@@ -326,9 +326,11 @@ axes:
     torque_nm_per_unit: 4.58e-4
     invert: true             # the drive counts up CCW seen from above; azimuth increases CW (N through E)
     offset_deg: 0
+    # The cable wrap's neutral is az 146.2 (true; where az stood when homed, 2026-12-19, by
+    # the user): +-270 deg of wrap about it. Only one reference mark (146.2) lies inside.
     limits:
-      min_deg: -270
-      max_deg: 270
+      min_deg: -123.8
+      max_deg: 416.2
       max_vel_deg_s: 30
       max_acc_deg_s2: 20
       max_following_error_deg: 1.0
@@ -336,6 +338,19 @@ axes:
     # from Switch On, applied when the power stage turns off. mount-rt waits release_ms after
     # Operation Enabled before moving; Drives -> Brake releases it with the motor unpowered.
     brake: {release_ms: 100}
+    # Homing on the encoder ring's reference mark alone (hardware/commissioning.md, "Homing").
+    # home_deg from the first latch, 2026-12-19: the mark at -29.43 deg in the power-up frame,
+    # where the user estimated az ~170 deg true at a reading of -5.67 deg. Good to a few
+    # degrees: the pointing model refines it. The cable wrap's neutral is not yet placed in
+    # this frame: keep az moves short until it is.
+    homing:
+      flag: none
+      approach: positive
+      hint_tolerance_deg: 10
+      fast_deg_s: 5
+      slow_deg_s: 0.5
+      backoff_deg: 3
+      home_deg: 146.2
     # Checks on the drive's a/b motor-start search (hardware/commissioning.md): friction can
     # leave the rotor unmoved and the angle wrong, and a wrong angle runs away. A failed check
     # turns the power stage off until the drive is power-cycled and mount-rt restarted.
@@ -363,14 +378,13 @@ axes:
     node: 2                  # 1 Mbit/s (Innomaker USB2CAN as can0, txqueuelen 100)
     mechanics: Teknic Hudson M-2321P + Bell-Everman ServoBelt 5:1; Renishaw RGH41 + REE2000 load encoder
     counts_per_rev: 25679900 # load encoder, 6,419,975 lines x4 (hardware/commissioning.md)
-    invert: false            # VERIFY: el increases upward
+    invert: true             # verified 2026-12-19 at +-20 deg: with false, +20 put el at -20
     offset_deg: -0.063547    # horizontal = 4533 counts (2026-12-18)
-    # Bench limits: within 10 deg of horizontal and at most 2 deg/s, as in the el PVT and
-    # large-move tests (el is not yet balanced and has no brake). The drive's gains must be the
-    # 8 Hz set; mount-rt does not write them (docs/design.md).
+    # -10..+100 deg (the user's range, 2026-12-19, el rebalanced) at most 2 deg/s. The drive's
+    # gains must be the 8 Hz set; mount-rt does not write them (docs/design.md).
     limits:
       min_deg: -10
-      max_deg: 10
+      max_deg: 100
       max_vel_deg_s: 2
       max_acc_deg_s2: 2
       max_following_error_deg: 0.5

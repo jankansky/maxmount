@@ -81,9 +81,9 @@ def save(base: Path, summary: dict, arrays: dict | None = None) -> None:
     print(f"saved {base.with_suffix('.json')}" + (" (+ .npz)" if arrays else ""))
 
 
-def load_system(path: Path) -> tuple[dict, dict]:
+def load_system(path: Path, axis: str = AXIS) -> tuple[dict, dict]:
     doc = yaml.safe_load(path.read_text())
-    el = next(a for a in doc["axes"] if a["name"] == AXIS)
+    el = next(a for a in doc["axes"] if a["name"] == axis)
     return doc, el
 
 
@@ -185,8 +185,8 @@ def cmd_preflight(a) -> int:
         checks.append(("mount-rt capabilities (SCHED_FIFO)", "cap_sys_nice" in caps, caps or "none"))
     checks.append(("RS-232 /dev/ttyUSB0 (logger, gains)", Path("/dev/ttyUSB0").exists(), ""))
     lim = el["limits"]
-    checks.append(("bench limits", lim["min_deg"] >= -10 and lim["max_deg"] <= 10 and lim["max_vel_deg_s"] <= 2,
-                   f"{lim}"))
+    checks.append(("el limits", MECHANICAL[0] <= lim["min_deg"] < lim["max_deg"] <= MECHANICAL[1]
+                   and lim["max_vel_deg_s"] <= 2, f"{lim}"))
     el_text = system.read_text().split("- name: el", 1)[-1]
     checks.append(("el direction verified", "VERIFY" not in el_text.split("invert:")[1].split("\n")[0],
                    "invert: still marked VERIFY: check that el increases upward in `moves`"))
@@ -205,7 +205,8 @@ class Recorder:
 
     FIELDS = ("t", "cmd", "act", "fe", "torque", "state", "flags", "buffered")
 
-    def __init__(self, client, decimate: int = 1):
+    def __init__(self, client, decimate: int = 1, axis: str = AXIS):
+        self.axis = axis
         self.d = {k: array("d") for k in self.FIELDS}
         self.decimate, self.n, self.tripped = decimate, 0, False
         self.last = None
@@ -217,7 +218,7 @@ class Recorder:
             for s in batch.samples:
                 self.tripped |= s.tripped
                 for ax in s.axes:
-                    if ax.axis != AXIS:
+                    if ax.axis != self.axis:
                         continue
                     self.last = (s.t_ns, ax)
                     self.n += 1
@@ -268,13 +269,14 @@ def trapezoid(p0: float, p1: float, v: float, acc: float):
 
 
 class Session:
-    def __init__(self, a, system: Path):
+    def __init__(self, a, system: Path, axis: str = AXIS):
+        self.name = axis
         sys.path.insert(0, str(ROOT / "svc" / "src"))
         from maxmount_svc.config import ZenohSettings
         from maxmount_svc.mount import MountClient
         from maxmount_svc.proto import mpb
         self.mpb = mpb
-        doc, self.el = load_system(system)
+        doc, self.el = load_system(system, axis)
         z = doc.get("zenoh") or {}
         zs = ZenohSettings(site=z.get("site", "default"), mode=z.get("mode", "peer"),
                            connect=list(z.get("connect") or []), listen=list(z.get("listen") or []),
@@ -285,6 +287,7 @@ class Session:
         self.vmax, self.amax = float(lim["max_vel_deg_s"]), float(lim["max_acc_deg_s2"])
         self.lo, self.hi = float(lim["min_deg"]) + MARGIN_DEG, float(lim["max_deg"]) - MARGIN_DEG
         self.abort_counts = a.abort_arcsec * ARCSEC / 360 * self.cpr
+        self.plan_acc = 0.5  # deg/s^2: moves and sweeps; slew raises it
         self.rec: Recorder | None = None
         self.segments: list[dict] = []
         self.aborted = ""
@@ -295,7 +298,7 @@ class Session:
         self.c.close()
 
     def axis(self):
-        return self.c.axis(AXIS, timeout=3.0)
+        return self.c.axis(self.name, timeout=3.0)
 
     def pos_deg(self) -> float:
         return math.degrees(self.axis().act_position_rad)
@@ -320,7 +323,7 @@ class Session:
 
     def abort(self, why: str) -> None:
         self.aborted = why
-        print(f"ABORT: {why}: quick stop (el holds powered)", file=sys.stderr)
+        print(f"ABORT: {why}: quick stop ({self.name} holds powered)", file=sys.stderr)
         self.c.quick_stop()
 
     def enable(self) -> None:
@@ -328,23 +331,23 @@ class Session:
         a/b phasing search moves el (up to 9 deg at the load; 2026-12-19: +3.5 then -2.4 deg), so
         where el ends up is checked against the window again."""
         before = self.pos_deg()
-        ok, msg = self.c.enable(AXIS)
+        ok, msg = self.c.enable(self.name)
         if not ok:
             raise SystemExit(f"enable refused: {msg}")
         end = time.monotonic() + 5
         while self.state() != "OPERATION_ENABLED":
             if time.monotonic() > end:
-                raise SystemExit(f"el not enabled after 5 s: {self.state()}")
+                raise SystemExit(f"{self.name} not enabled after 5 s: {self.state()}")
             time.sleep(0.1)
         after = self.pos_deg()
         if abs(after - before) > 0.05:
-            print(f"el moved {after - before:+.3f} deg while enabling (phasing search): now at {after:+.4f}")
-        if not self.lo <= after <= self.hi:
-            self.abort(f"el at {after:+.3f} deg after enabling, outside {self.lo:+.2f}..{self.hi:+.2f}")
+            print(f"{self.name} moved {after - before:+.3f} deg while enabling (phasing search): now at {after:+.4f}")
+        if not self.lo - 0.01 <= after <= self.hi + 0.01:  # an axis parked at the window's edge is inside
+            self.abort(f"{self.name} at {after:+.3f} deg after enabling, outside {self.lo:+.2f}..{self.hi:+.2f}")
             raise SystemExit(self.aborted)
 
     def disable(self) -> None:
-        self.c.disable(AXIS)
+        self.c.disable(self.name)
 
     def run_plan(self, plan: list[tuple], label: str = "") -> None:
         """plan: [("move", to_deg, speed_deg_s, name) | ("dwell", seconds, name)], from where el
@@ -358,7 +361,7 @@ class Session:
                 if not self.lo <= to <= self.hi:
                     raise SystemExit(f"{name}: {to:+.3f} deg is outside {self.lo:+.2f}..{self.hi:+.2f} deg")
                 v = min(v, self.vmax)
-                T, at, cr = trapezoid(p, to, v, min(self.amax, 0.5))
+                T, at, cr = trapezoid(p, to, v, min(self.amax, self.plan_acc))
                 pieces.append((t, T, at, name, cr, v))
                 t += int(T * NS)
                 p = to
@@ -368,7 +371,7 @@ class Session:
                 pieces.append((t, secs, (lambda tt, h=hold: (h, 0.0)), name, (0, 0), 0.0))
                 t += int(secs * NS)
         t_end = t
-        self.c.clear_trajectory(AXIS)
+        self.c.clear_trajectory(self.name)
         sent = t0
         while True:
             now = time.time_ns()
@@ -384,7 +387,7 @@ class Session:
                         pos, vel = p, 0.0
                     pts.append((sent, math.radians(pos), math.radians(vel)))
                     sent += STEP_NS
-                self.c.send_points({AXIS: pts})
+                self.c.send_points({self.name: pts})
             why = self.check()
             if why:
                 self.abort(why)
@@ -649,6 +652,61 @@ def cmd_range(a) -> int:
     return 0
 
 
+# ---- slew: one axis to an angle ------------------------------------------------------------
+
+def cmd_slew(a) -> int:
+    """One axis (default el) from where it stands to --to, at --speed (deg/s, capped by the
+    system's limits), recording following error and current; it stays enabled and holding
+    unless --disable. Commands stay 0.5 deg inside the system's limits for that axis."""
+    need_yes(a, f"slew: enables {a.axis} and moves it to {a.to:+g} deg at up to {a.speed:g} deg/s. E-stop at hand.")
+    if not mount_rt_running():
+        raise SystemExit(f"mount-rt is not running: SYS={a.system} tools/mm start rt")
+    s = Session(a, Path(a.system), a.axis)
+    s.plan_acc = a.acc
+    try:
+        st, p0 = s.state(), s.pos_deg()
+        if "FAULT" in st:
+            raise SystemExit(f"{a.axis} in fault: look at it, then FaultReset and start again")
+        if not s.lo <= a.to <= s.hi:
+            raise SystemExit(f"{a.to:+g} deg is outside {s.lo:+.2f}..{s.hi:+.2f} deg ({a.system})")
+        print(f"{a.axis}: {st}, at {p0:+.4f} deg -> {a.to:+.4f} deg; limits {s.lo:+.2f}..{s.hi:+.2f} deg")
+        s.rec = Recorder(s.c, decimate=5, axis=a.axis)
+        s.enable()
+        time.sleep(0.5)
+        s.run_plan([("move", a.to, a.speed, "slew"), ("dwell", 2.0, "settle")])
+        time.sleep(0.5)
+        if a.disable and not s.aborted:
+            s.disable()
+        arr = s.rec.arrays()
+        p1 = s.pos_deg()
+    finally:
+        s.close()
+    import numpy as np
+    t = np.asarray(arr["t"])
+    fe = np.asarray(arr["fe"]) / s.cpr * 360 * 3600
+    if not fe.any():  # no 0x60F4 (simulated drive): command - actual, including the streaming delay
+        fe = np.degrees(np.asarray(arr["cmd"]) - np.asarray(arr["act"])) * 3600
+    iq = np.asarray(arr["torque"]) / IQ_PER_A
+    seg = s.segments[0]
+    k = (t >= seg["t0"]) & (t <= seg["t1"])
+    c0, c1 = seg["cruise"]
+    kc = (t > c0 + 0.5) & (t < c1)
+    res = {"system": a.system, "axis": a.axis, "from_deg": p0, "to_deg": a.to, "end_deg": p1,
+           "speed_deg_s": seg["speed_deg_s"], "aborted": s.aborted,
+           "fe_peak_arcsec": float(np.abs(fe[k]).max()) if k.any() else None,
+           "fe_cruise_rms_arcsec": float(np.sqrt(np.mean(fe[kc] ** 2))) if kc.sum() > 10 else None,
+           "current_peak_a": float(np.abs(iq[k]).max()) if k.any() else None,
+           "current_cruise_mean_a": float(iq[kc].mean()) if kc.sum() > 10 else None}
+    nan = lambda v: float("nan") if v is None else v
+    print(f"{a.axis}: {p0:+.3f} -> {p1:+.4f} deg at {seg['speed_deg_s']:g} deg/s; "
+          f"following error peak {nan(res['fe_peak_arcsec']):.0f}\" "
+          f"(cruise rms {nan(res['fe_cruise_rms_arcsec']):.1f}\"); "
+          f"current peak {nan(res['current_peak_a']):.2f} A, cruise mean {nan(res['current_cruise_mean_a']):+.2f} A; "
+          f"{'ABORTED: ' + s.aborted if s.aborted else ('disabled' if a.disable else 'holding, enabled')}")
+    save(out_path(a, f"slew-{a.axis}"), res, arr)
+    return 1 if s.aborted else 0
+
+
 # ---- zero: el's manual reference -----------------------------------------------------------
 
 def cmd_zero(a) -> int:
@@ -815,6 +873,16 @@ def main(argv: list[str]) -> int:
     zp.add_argument("--system", default=str(SYS_CAN))
     zp.add_argument("--abort-arcsec", type=float, default=120.0)
     zp.add_argument("--out")
+    sp = sub.add_parser("slew", help="one axis to an angle (stays enabled unless --disable)")
+    sp.add_argument("--axis", default=AXIS)
+    sp.add_argument("--to", type=float, required=True, help="target, deg (the axis frame)")
+    sp.add_argument("--speed", type=float, default=2.0, help="deg/s (capped by the system's limit)")
+    sp.add_argument("--acc", type=float, default=2.0, help="deg/s^2 (capped by the system's limit)")
+    sp.add_argument("--disable", action="store_true", help="disable at the end (default: hold)")
+    sp.add_argument("--yes", action="store_true")
+    sp.add_argument("--system", default=str(SYS_CAN))
+    sp.add_argument("--abort-arcsec", type=float, default=120.0)
+    sp.add_argument("--out")
     for name in ("preflight", "rehearse", "monitor", "moves", "sweep", "logger"):
         p = sub.add_parser(name)
         p.add_argument("--out", help="output base path (no suffix)")
@@ -831,7 +899,7 @@ def main(argv: list[str]) -> int:
         p.add_argument("--system", default=str(SYS_CAN),
                        help="moves/sweep: the running mount-rt's system file (after `range`: its session file)")
     a = ap.parse_args(argv)
-    return {"range": cmd_range, "zero": cmd_zero, "preflight": cmd_preflight, "rehearse": cmd_rehearse, "monitor": cmd_monitor, "moves": cmd_moves,
+    return {"range": cmd_range, "zero": cmd_zero, "slew": cmd_slew, "preflight": cmd_preflight, "rehearse": cmd_rehearse, "monitor": cmd_monitor, "moves": cmd_moves,
             "sweep": cmd_sweep, "logger": cmd_logger}[a.step](a)
 
 

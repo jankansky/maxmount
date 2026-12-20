@@ -1240,14 +1240,14 @@ again with `--compare`):
 ## Next bench session: az and el together (bench-mixed), az braked
 
 `config/systems/bench-mixed/system.yaml`: az on the BX-CAT over EtherCAT (eth0), el on the
-MY-CAN-STO over CAN (can0), one mount-rt. az stays **disabled with its brake on**: the steps
-below never enable it (enabling releases the brake, so az's own steps come later, each with a
-go-ahead). `tools/bench_el_can.py` with `--system config/systems/bench-mixed/system.yaml`:
+MY-CAN-STO over CAN (can0), one mount-rt. az stays **disabled**: the steps below never enable
+it (az's own steps come later, each with a go-ahead). With its brake released (as on
+2026-12-19) a disabled az turns freely: nothing holds it, but its encoder still counts. `tools/bench_el_can.py` with `--system config/systems/bench-mixed/system.yaml`:
 
 | # | Step | Drive | Pass when |
 |---|---|---|---|
 | 1 | `preflight` | reads only | the EtherCAT link has carrier; can0 as before |
-| 2 | `monitor --yes` (**go-ahead**) | start-up tables to RAM on both drives; never enabled | az at OP with distributed clocks, el operational; no lost frames, no alarms; az brake engaged (0x2102) |
+| 2 | `monitor --yes` (**go-ahead**) | start-up tables to RAM on both drives; never enabled | az at OP with distributed clocks, el operational; no lost frames, no alarms; az's brake state (0x2102) as expected |
 | 3 | `SYS=… tools/mm start`, level el with a bubble level, then `zero --yes` (or Drives → Reference → Set position here) | none (mount-rt only) | el reads 0.000° |
 | 4 | `moves --yes` (**go-ahead**) | enables el only | as on bench-el-can, with EtherCAT cycling: no lost frames or overruns |
 
@@ -1256,6 +1256,28 @@ lasts until mount-rt restarts or the drive restarts (then mount-rt drops it and 
 homed). The phasing search at the first enable moves el, but the encoder counts it, so a zero
 latched before then stays right. The pointing model refines the zero later; a bubble level
 puts it within a few arcminutes.
+
+**Bench session 2026-12-19, evening (bench-mixed):** preflight clean; `monitor` clean on both
+buses (az's EtherCAT at OP, el's CAN; 20,566 cycles, no overruns or lost frames, worst latency
+33 µs); keep-out active (site from the GNSS fix). az disabled with its brake released, not yet
+homed, so the keep-out's az is relative to az's power-up position. el **rebalanced** and
+levelled by the user, then latched as 0 (`zero`). `moves` with EtherCAT cycling: following
+error 0.2–0.6″ rms (peak 4.7″ on the slow reversal), no overruns or lost frames, worst latency
+86 µs. From the moves' currents the imbalance is now −0.34 to −0.45 A (was −0.69 A) and
+friction about 0.7 A. **Direction: `invert: true`.** A 0.1° move was misjudged as up; a move to
++20° later that evening put el at −20° (seen by the user), so with `invert: false` mount-rt's el
+increased downward. Every el angle and sign in the el notes before this line is in that
+mirrored frame: the imbalance pulls el *down* (disabled, it crept down 0.11° and 0.14°).
+
+**az homed, same evening.** With `--probe-watch` and az turned by hand across its mark, the mark
+latched at −29.43° in the power-up frame. The user's estimate (az ≈ 170° true at −5.67°) puts
+it at 146.2° true: `home_deg: 146.2` in bench-mixed, good to a few degrees until the pointing
+model refines it. First Home: az's first enable ran the motor-start search, which left az
+20.8° from where it was, so the hint was 20° stale and homing stopped with "the mark is not
+where the hint puts it" (as designed: no wrong turn). The second Home (no new search) found
+the mark: offset +175.63°. mount-rt now corrects the hint by how far the axis moved between
+Home and Operation Enabled. **Still to do:** place the cable wrap's neutral in the true-az
+frame (the soft limits ±270° assume it is at az 0); until then keep az moves short.
 
 ## After commissioning, in maxmount
 
@@ -1429,3 +1451,13 @@ under the notches, use the preset **High band, notches off**, or tick **Notches 
 Use a small amplitude (the preset's 0.75″): nothing holds the torque at the modes down any more.
 Design then models such a measurement with the controller that actually ran, and places the
 notches on the modes it finds.
+
+**Later on 2026-12-19: quick stop released el; lost counts.** Twice a quick stop ended with el
+disabled 2 s later and swinging under its imbalance (45° → 53°, then 34° → 59.5°, in the
+mirrored frame): mount-rt turned the power stage off of any axis left in Quick Stop Active after
+2 s (meant for az, whose brake then holds). Fixed: an axis without a brake keeps holding in
+Quick Stop Active until Disable, Enable or FaultReset. After the second swing, el levelled by
+hand read +28° off its zero: about 28° of travel went uncounted, probably during the fast
+uncontrolled swing (the interpolator's speed limit) or across the tape blank. Re-zero el after
+any uncontrolled motion. az: the cable wrap's neutral is az 146.2° (where the mark is);
+slews from −86.7° to +313° were fine.

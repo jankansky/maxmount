@@ -99,3 +99,27 @@ TEST(PositionUnwrapper, HandlesInt32Wrap) {
     EXPECT_EQ(u.update(-2147483000), 2147483000LL + 1296);  // wrapped forward by 1296 counts
     EXPECT_EQ(u.update(2147483000), 2147483000);            // and back
 }
+
+// An axis enabled outside its soft limits (az before homing, 21 deg below min_pos) holds where
+// it is, may move back inside, and never moves further out or jumps to the limit.
+TEST(MotionLimiter, OutsideTheLimitsHoldsAndOnlyMovesBackInside) {
+    const double dt = 0.001;
+    maxmount::MotionLimiter lim({-1.0, 1.0, 0.5, 1.0});
+    lim.reset(-1.4);
+    for (int i = 0; i < 100; ++i) {
+        const auto o = lim.stop(dt);
+        ASSERT_DOUBLE_EQ(o.pos, -1.4);
+    }
+    double p = -1.4;
+    for (int i = 0; i < 100; ++i) {  // a target further out is clamped to the limit: back inside
+        const auto o = lim.track(-2.0, 0.0, dt);
+        ASSERT_GE(o.pos, p);
+        p = o.pos;
+    }
+    for (int i = 0; i < 5000; ++i) {
+        const auto o = lim.track(0.0, 0.0, dt);
+        ASSERT_LE(std::abs(o.pos - p), 0.5 * dt + 1e-12);  // within the speed limit: no jump
+        p = o.pos;
+    }
+    EXPECT_NEAR(p, 0.0, 1e-6);
+}

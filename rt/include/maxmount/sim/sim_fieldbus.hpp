@@ -24,9 +24,11 @@ struct SimDriveParams {
     int fault_reaction_cycles = 10;        // minimum cycles in Fault Reaction Active
     // Motor-start search (like a Technosoft a/b start): at the first Enable Operation after
     // boot the drive stays in Switched On for search_s while it moves the axis by search_move
-    // counts and back. 0 = no search.
+    // counts and back, ending search_end counts from where it started (a real search can leave
+    // the axis tens of degrees away). 0 = no search.
     double search_s = 0.0;
     double search_move = 0.0;
+    double search_end = 0.0;
     // A wrong commutation angle: the simple servo pushes the other way (a runaway). Either way
     // the simple model reports a torque, (velocity command - velocity) x torque_per_count_s,
     // with the sign the servo asked for.

@@ -73,7 +73,7 @@ void SimCia402Drive::step(const Cia402Outputs& out, double dt_s) noexcept {
                     if (search_t_ == 0.0) search_origin_ = pos_;
                     search_t_ += dt_s;
                     const double f = std::min(1.0, search_t_ / p_.search_s);
-                    pos_ = search_origin_ + p_.search_move * (1.0 - std::abs(2.0 * f - 1.0));
+                    pos_ = search_origin_ + p_.search_move * (1.0 - std::abs(2.0 * f - 1.0)) + p_.search_end * f;
                     if (f >= 1.0) {
                         searched_ = true;
                         enter(State::OperationEnabled);

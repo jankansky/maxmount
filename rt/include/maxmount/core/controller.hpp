@@ -253,9 +253,14 @@ private:
         double home_expected = 0.0;  // mark only: predicted travel from the start to the mark
         double hint_saved = std::numeric_limits<double>::quiet_NaN();
         double hint_cmd = std::numeric_limits<double>::quiet_NaN();
+        // The position when Home was sent (first cycle after it, before the drive is enabled):
+        // a hint describes that position, and the motor-start search may move the axis before
+        // homing starts.
+        double hint_act = std::numeric_limits<double>::quiet_NaN();
         bool homed = false;          // home_offset comes from a successful homing (or SetPosition)
         double set_pos = std::numeric_limits<double>::quiet_NaN();  // SetPosition, applied in cycle()
         bool free = false;           // ReleaseBrake: Switched On without torque
+        bool qs_off = false;         // Disable after a quick stop: power off even without a brake
         int on_cycles = 0;           // cycles in Switched On / Operation Enabled (brake release)
         int off_cycles = 0;          // cycles the drive kept torque on after being told to stop
         std::uint16_t probe = 0;     // 0x60B8 probe bits sent this cycle

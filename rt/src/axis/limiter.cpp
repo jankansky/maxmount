@@ -53,12 +53,17 @@ LimiterOutput MotionLimiter::finish(double v_des, double dt) noexcept {
     const double dv = lim_.max_acc * dt;
     v = std::clamp(v, v_ - dv, v_ + dv);
 
+    // Outside its soft limits (an axis enabled there: az before homing, 2026-12-19, 21 deg
+    // below min_pos) the axis holds or moves back inside, never further out, and never jumps
+    // to the limit: the bounds widen to include where it is.
+    const double hi = std::max(lim_.max_pos, p_);
+    const double lo = std::min(lim_.min_pos, p_);
     double p = p_ + v * dt;
-    if (p > lim_.max_pos) {
-        p = lim_.max_pos;
+    if (p > hi) {
+        p = hi;
         v = (p - p_) / dt;
-    } else if (p < lim_.min_pos) {
-        p = lim_.min_pos;
+    } else if (p < lo) {
+        p = lo;
         v = (p - p_) / dt;
     }
 

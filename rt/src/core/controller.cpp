@@ -122,7 +122,10 @@ void Controller::apply(const Command& c) noexcept {
             break;
         case CommandType::Disable:
             for (std::size_t i = 0; i < axes_.size(); ++i) {
-                if (c.axis == kAllAxes || c.axis == i) axes_[i].free = false;
+                if (c.axis == kAllAxes || c.axis == i) {
+                    axes_[i].free = false;
+                    axes_[i].qs_off = true;
+                }
                 if ((c.axis == kAllAxes || c.axis == i) && axes_[i].enabled) {
                     axes_[i].stopping = true;
                     AxisRuntime& ax = axes_[i];
@@ -142,6 +145,7 @@ void Controller::apply(const Command& c) noexcept {
                 ax.enabled = false;
                 ax.stopping = false;
                 ax.free = false;
+                ax.qs_off = false;
                 abort_homing(ax);
             }
             break;
@@ -204,6 +208,7 @@ void Controller::apply(const Command& c) noexcept {
             ax.homing = HomingState::Starting;
             ax.homing_pending = HomingResult::None;
             ax.hint_cmd = c.hint_rad;
+            ax.hint_act = std::numeric_limits<double>::quiet_NaN();
             ax.probe = 0;
             break;
         }
@@ -333,7 +338,14 @@ LimiterOutput Controller::start_mark_only(AxisRuntime& ax, double act, double dt
     const HomingConfig& h = ax.cfg.homing;
     // The best hint: the operator's, else this run's own frame once homed, else the saved one.
     double hint = ax.hint_cmd;
-    if (hint != hint) hint = ax.homed ? act : ax.hint_saved;
+    if (hint == hint || !ax.homed) {
+        if (hint != hint) hint = ax.hint_saved;
+        // The operator's or the saved hint describes the position before the drive was enabled;
+        // the motor-start search can have moved the axis since (az: 21 deg on 2026-12-19).
+        if (ax.hint_act == ax.hint_act) hint += act - ax.hint_act;
+    } else {
+        hint = act;
+    }
     if (hint != hint) {
         ax.homing = HomingState::Idle;
         ax.homing_result = HomingResult::NoHint;
@@ -702,6 +714,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             for (auto& other : axes_) {
                 other.enabled = false;
                 other.stopping = false;
+                other.qs_off = false;
             }
         }
 
@@ -716,8 +729,16 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
         // never finishes its own disable-operation ramp or stays in Quick Stop Active (seen with
         // an axis oscillating at full current) gets Disable Voltage, which turns the power
         // stage off at once (the drive then applies the brake).
+        // Not after a quick stop on an axis without a brake: turning its power stage off lets it
+        // fall (el, 2026-12-19: released 2 s after a quick stop at 34 deg, it swung to 59 deg).
+        // It holds in Quick Stop Active until a Disable, an Enable or a FaultReset; the
+        // commutation checks still turn it off on a runaway.
         const bool torque_on = st_now == cia402::State::OperationEnabled || st_now == cia402::State::QuickStopActive;
-        ax.off_cycles = target == cia402::Master::Target::Off && torque_on ? std::min(ax.off_cycles + 1, 1 << 30) : 0;
+        const bool hold_unbraked =
+            quick_stop_ && !ax.qs_off && !ax.cfg.brake.configured && st_now == cia402::State::QuickStopActive;
+        ax.off_cycles = target == cia402::Master::Target::Off && torque_on && !hold_unbraked
+                            ? std::min(ax.off_cycles + 1, 1 << 30)
+                            : 0;
         if (ax.off_cycles * dt > kForceOffAfterS) controlword = cia402::cw::DisableVoltage;
         // Commutation checks; after a failed one the power stage stays off.
         check_commutation(ax, in, counts, st_now, dt);
@@ -743,6 +764,7 @@ void Controller::cycle(nanos t_now, double dt) noexcept {
             ax.past_n = 0;  // nothing earlier is still on its way to the drive
             step.source = Source::None;
             // Homing waits for Operation Enabled; anything else ends it.
+            if (ax.homing == HomingState::Starting && ax.hint_act != ax.hint_act) ax.hint_act = act;
             const cia402::State st = ax.master.state();
             if (ax.homing != HomingState::Idle &&
                 (ax.homing != HomingState::Starting || !ax.enabled || quick_stop_ ||

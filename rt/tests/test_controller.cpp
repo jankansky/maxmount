@@ -268,8 +268,16 @@ TEST_F(ControllerTest, FollowingErrorTripQuickStopsAndLatches) {
 namespace {
 
 // A drive that stays in Quick Stop Active (as a Technosoft drive does with its quick-stop
-// option) must not keep torque on indefinitely: mount-rt turns the power stage off.
+// option) must not keep torque on indefinitely: mount-rt turns the power stage off of an axis
+// with a brake (the brake then holds it).
 TEST_F(ControllerTest, QuickStopActiveEndsInDisableVoltage) {
+    std::vector<AxisConfig> axes(2);
+    for (auto& a : axes) {
+        a.counts_per_rad = kCountsPerRad;
+        a.limits = {-3.0, 3.0, 1.0, 1.0};
+        a.brake.configured = true;
+    }
+    ctl = std::make_unique<Controller>(*bus, axes);
     ctl->post({CommandType::Enable, kAllAxes, {}});
     TelemetrySample s = step(300);
     ASSERT_EQ(s.axes[0].state, cia402::State::OperationEnabled);
@@ -283,6 +291,33 @@ TEST_F(ControllerTest, QuickStopActiveEndsInDisableVoltage) {
     ctl->post({CommandType::Enable, 0, {}});  // a later enable still works
     s = step(300);
     EXPECT_EQ(s.axes[0].state, cia402::State::OperationEnabled);
+}
+
+// An axis without a brake (el) keeps holding after a quick stop: powered off it would fall.
+// A Disable then turns it off; an axis with a brake is turned off as before.
+TEST_F(ControllerTest, QuickStopKeepsAnUnbrakedAxisHolding) {
+    std::vector<AxisConfig> axes(2);
+    for (auto& a : axes) {
+        a.counts_per_rad = kCountsPerRad;
+        a.limits = {-3.0, 3.0, 1.0, 1.0};
+    }
+    axes[0].brake.configured = true;  // az: braked
+    ctl = std::make_unique<Controller>(*bus, axes);
+    ctl->post({CommandType::Enable, kAllAxes, {}});
+    TelemetrySample s = step(300);
+    ASSERT_EQ(s.axes[1].state, cia402::State::OperationEnabled);
+    ctl->post({CommandType::QuickStop, kAllAxes, {}});
+    s = step(5000);
+    EXPECT_EQ(s.axes[0].state, cia402::State::SwitchOnDisabled);
+    EXPECT_EQ(s.axes[1].state, cia402::State::QuickStopActive);
+
+    ctl->post({CommandType::Disable, 1, {}});
+    s = step(2500);
+    EXPECT_EQ(s.axes[1].state, cia402::State::SwitchOnDisabled);
+
+    ctl->post({CommandType::Enable, 1, {}});
+    s = step(300);
+    EXPECT_EQ(s.axes[1].state, cia402::State::OperationEnabled);
 }
 
 }  // namespace

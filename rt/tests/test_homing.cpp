@@ -201,7 +201,7 @@ namespace {
 class MarkOnlyTest : public ::testing::Test {
 protected:
     // The marks are at drive count angle mark_deg + k x 360; home_deg 0 makes them az 0 (+k turns).
-    void make(double mark_deg) {
+    void make(double mark_deg, sim::SimDriveParams p = {}) {
         AxisConfig a;
         a.name = "az";
         a.counts_per_rad = kCountsPerRad;
@@ -217,7 +217,7 @@ protected:
         h.backoff = 3 * kDeg;
         h.max_travel = 360 * kDeg;
         h.index_max_travel = 360 * kDeg;
-        bus = std::make_unique<sim::SimFieldbus>(1, kDt);
+        bus = std::make_unique<sim::SimFieldbus>(1, kDt, p);
         sim::SimSensorParams s;
         s.index_period = 360 * kDeg * kCountsPerRad;
         s.index_phase = mark_deg * kDeg * kCountsPerRad;
@@ -256,6 +256,19 @@ TEST_F(MarkOnlyTest, HeadsForTheMarkTheHintPredicts) {
     ASSERT_EQ(s.axes[0].homing_result, HomingResult::Homed);
     EXPECT_NEAR(s.axes[0].home_offset, -40 * kDeg, 2.0 / kCountsPerRad);
     EXPECT_TRUE(s.axes[0].flags & axis_flags::Homed);
+}
+
+TEST_F(MarkOnlyTest, TheHintAllowsForTheMotorStartSearch) {
+    // The hint is the position when Home is sent; the drive's motor-start search then leaves
+    // the axis 20 deg further on (as az's did on the bench), so the mark is 20 deg closer.
+    sim::SimDriveParams p;
+    p.search_s = 1.0;
+    p.search_move = 5 * kDeg * kCountsPerRad;
+    p.search_end = 20 * kDeg * kCountsPerRad;
+    make(40.0, p);  // the start is at az -40
+    const TelemetrySample s = home(-40.0);
+    ASSERT_EQ(s.axes[0].homing_result, HomingResult::Homed);
+    EXPECT_NEAR(s.axes[0].home_offset, -40 * kDeg, 2.0 / kCountsPerRad);
 }
 
 TEST_F(MarkOnlyTest, TheHintPicksTheTurnWithinTheLimits) {
